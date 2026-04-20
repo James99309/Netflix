@@ -1,0 +1,145 @@
+/* ============================================
+   NETFLEX DESIGN TOKENS — Anthropic Style
+   ============================================ */
+:root {
+  --bg:              #faf9f0;
+  --surface:         #f5f3ea;
+  --surface-hover:   #efeee5;
+  --border:          #e5e3da;
+  --border-light:    #eceadf;
+  --text:            #191919;
+  --text-2:          #5f5e5a;
+  --text-3:          #9c9a93;
+  --accent:          #d97757;
+  --accent-hover:    #c5674a;
+  --accent-bg:       rgba(217,119,87,0.07);
+  --black:           #191919;
+  --white:           #ffffff;
+  --success:         #3d8c5c;
+  --success-bg:      rgba(61,140,92,0.07);
+  --warning:         #b88630;
+  --warning-bg:      rgba(184,134,48,0.07);
+  --danger:          #b84a4a;
+  --danger-bg:       rgba(184,74,74,0.07);
+  --card-bg:         #eae7de;
+  --nav-bg:          rgba(250,249,240,0.88);
+
+  --radius-sm:  8px;
+  --radius-md:  12px;
+  --radius-lg:  16px;
+  --radius-btn: 12px;
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.05), 0 1px 2px rgba(0,0,0,0.03);
+  --shadow-dropdown: 0 8px 30px rgba(0,0,0,0.08), 0 2px 8px rgba(0,0,0,0.04);
+  --shadow-panel: 0 4px 24px rgba(0,0,0,0.08), 0 1px 4px rgba(0,0,0,0.04);
+
+  --font-cn:  "Heiti SC", "PingFang SC", "Microsoft YaHei", "SimHei", sans-serif;
+  --font-num: 'Calibri', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --duration: 200ms;
+  --topnav-h: 60px;
+  --sidebar-w: 220px;
+  --sidebar-collapsed-w: 64px;
+}
+
+html.dark {
+  --bg:              #1a1a1a;
+  --surface:         #242424;
+  --surface-hover:   #2e2e2e;
+  --border:          #333333;
+  --border-light:    #2a2a2a;
+  --text:            #e8e6e1;
+  --text-2:          #a0a0a0;
+  --text-3:          #6b6b6b;
+  --accent:          #e08b6d;
+  --accent-hover:    #d97757;
+  --accent-bg:       rgba(224,139,109,0.1);
+  --black:           #e8e6e1;
+  --white:           #1e1e1e;
+  --success:         #5aad78;
+  --success-bg:      rgba(90,173,120,0.12);
+  --warning:         #d4a24a;
+  --warning-bg:      rgba(212,162,74,0.12);
+  --danger:          #d06060;
+  --danger-bg:       rgba(208,96,96,0.12);
+  --card-bg:         #2a2a2a;
+  --nav-bg:          rgba(26,26,26,0.92);
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.3);
+  --shadow-dropdown: 0 8px 30px rgba(0,0,0,0.4);
+  --shadow-panel: 0 4px 24px rgba(0,0,0,0.3);
+}
+
+/* ── Reset ── */
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: var(--font-cn);
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: inherit; text-decoration: none; }
+button { font-family: var(--font-cn); }
+
+/* ============================================
+   控件尺寸规范 — 所有 form 控件一致高度
+   ============================================ */
+:root {
+  --ctrl-h: 32px;
+  --ctrl-radius: 6px;
+  --ctrl-gap: 8px;
+  --ctrl-padding-x: 12px;
+  --ctrl-font: 13px;
+}
+
+/* 基础控件 — 输入框/下拉/按钮统一高度 */
+.ctrl {
+  height: var(--ctrl-h);
+  font-size: var(--ctrl-font);
+  font-family: var(--font-cn);
+  border-radius: var(--ctrl-radius);
+  padding: 0 var(--ctrl-padding-x);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1;
+  transition: border-color var(--duration) var(--ease), background var(--duration) var(--ease);
+}
+
+/* 输入框 */
+input.ctrl, select.ctrl {
+  border: 1px solid var(--border);
+  background: var(--white);
+  color: var(--text);
+  outline: none;
+}
+input.ctrl::placeholder { color: var(--text-3); }
+input.ctrl:focus, select.ctrl:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+
+/* 按钮基础 */
+button.ctrl { border: 1px solid transparent; cursor: pointer; font-weight: 500; }
+button.ctrl:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 主色按钮 */
+.ctrl.ctrl-primary { background: var(--black); color: var(--bg); border-color: var(--black); }
+.ctrl.ctrl-primary:hover:not(:disabled) { opacity: 0.85; }
+
+/* 次色按钮 */
+.ctrl.ctrl-ghost { background: var(--white); color: var(--text); border-color: var(--border); }
+.ctrl.ctrl-ghost:hover:not(:disabled) { background: var(--surface); }
+
+/* 危险按钮 */
+.ctrl.ctrl-danger { background: var(--white); color: var(--danger); border-color: var(--border); }
+.ctrl.ctrl-danger:hover:not(:disabled) { background: var(--danger-bg); border-color: var(--danger); }
+
+/* 方形图标按钮 */
+.ctrl.ctrl-square { width: var(--ctrl-h); padding: 0; justify-content: center; }
+
+/* 带左图标的输入（如搜索） */
+.ctrl.ctrl-with-icon { padding-left: 32px; }
+.ctrl-wrap { position: relative; display: inline-block; }
+.ctrl-wrap .ctrl-icon {
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+  color: var(--text-3); pointer-events: none;
+}

@@ -1,0 +1,603 @@
+import os
+from flask import Flask
+from flask_cors import CORS
+from config import Config
+from app.extensions import db, jwt
+
+
+def create_app():
+    app = Flask(__name__, static_folder=None)
+    app.config.from_object(Config)
+    CORS(app)
+    db.init_app(app)
+    jwt.init_app(app)
+
+    os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+
+    from app.routes import register_blueprints
+    register_blueprints(app)
+
+    from app.cli import register_cli
+    register_cli(app)
+
+    # Auto-migrate: add new columns if missing (skip on fresh database)
+    with app.app_context():
+        _auto_migrate()
+
+    return app
+
+
+def _auto_migrate():
+    """Add new columns/tables if missing. Extracted from original app.py lines 436-493."""
+    from sqlalchemy import inspect, text
+    from app.models import (
+        ProductType, DeviceBinding, DeviceParamValue,
+        PatrolCheckpoint, PatrolRoute,
+        PatrolRoutePoint, PatrolPlan, PatrolTask, PatrolCheckin, PatrolException,
+        AlarmCode, Alarm, AlarmRule,
+        WorkUnit, Project, System, Department,
+        LoginLog, OperationLog, CommLog,
+    )
+
+    insp = inspect(db.engine)
+    if not insp.has_table('areas'):
+        # Fresh database — skip auto-migration, use `flask init-db` instead
+        return
+
+    # Foundation (multi-tenant): work_units → projects → systems/departments
+    if not insp.has_table('work_units'):
+        WorkUnit.__table__.create(db.engine)
+    if not insp.has_table('projects'):
+        Project.__table__.create(db.engine)
+    if not insp.has_table('systems'):
+        System.__table__.create(db.engine)
+    if not insp.has_table('departments'):
+        Department.__table__.create(db.engine)
+
+    # Partial unique index on systems.code (skip empty codes, soft-delete aware)
+    insp = inspect(db.engine)
+    sys_indexes = [i['name'] for i in insp.get_indexes('systems')]
+    if 'uq_systems_code_active' not in sys_indexes:
+        db.session.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_systems_code_active "
+            "ON systems (code) WHERE deleted_at IS NULL AND code <> ''"
+        ))
+        db.session.commit()
+
+    # Partial unique index on projects.code (soft-delete aware)
+    proj_indexes = [i['name'] for i in inspect(db.engine).get_indexes('projects')]
+    if 'uq_projects_code_active' not in proj_indexes:
+        db.session.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_projects_code_active "
+            "ON projects (code) WHERE deleted_at IS NULL"
+        ))
+        db.session.commit()
+
+    # Audit tables for user module
+    if not insp.has_table('user_login_logs'):
+        LoginLog.__table__.create(db.engine)
+    if not insp.has_table('operation_logs'):
+        OperationLog.__table__.create(db.engine)
+
+    # Area: add boundary_polygon if missing
+    if insp.has_table('areas'):
+        cols = [c['name'] for c in insp.get_columns('areas')]
+        if 'boundary_polygon' not in cols:
+            db.session.execute(text('ALTER TABLE areas ADD COLUMN boundary_polygon JSON'))
+            db.session.commit()
+
+    # ProductType: create table if missing
+    if not insp.has_table('product_types'):
+        ProductType.__table__.create(db.engine)
+
+    # Device: rename legacy-aligned columns, then add product_type_id + legacy-compatible columns if missing
+    if insp.has_table('devices'):
+        cols = [c['name'] for c in insp.get_columns('devices')]
+
+        # Legacy-alignment renames (idempotent). See docs/migration/netflex30-devices.md.
+        # Python attribute names now match DB column names = old NetFlex30 schema.
+        for old_col, new_col in [
+            ('icon', 'device_image'),
+            ('location_desc', 'location'),
+            ('product_type_id', 'device_type_id'),
+        ]:
+            if old_col in cols and new_col not in cols:
+                db.session.execute(text(f'ALTER TABLE devices RENAME COLUMN {old_col} TO {new_col}'))
+        db.session.commit()
+        cols = [c['name'] for c in inspect(db.engine).get_columns('devices')]
+
+        # Back-compat: if some very old DB still lacks device_type_id entirely (old name was product_type_id — handled above;
+        # this branch covers the even-older case where neither column exists yet).
+        if 'device_type_id' not in cols:
+            db.session.execute(text(
+                'ALTER TABLE devices ADD COLUMN device_type_id INTEGER REFERENCES product_types(id) ON DELETE SET NULL'
+            ))
+            db.session.commit()
+            cols = [c['name'] for c in inspect(db.engine).get_columns('devices')]
+
+        # Legacy-compatible fields from old NetFlex30 devices table
+        for col_name, col_sql in [
+            ('parent_id', 'INTEGER REFERENCES devices(id) ON DELETE SET NULL'),
+            ('sn', 'VARCHAR(255)'),
+            ('device_code', 'VARCHAR(255)'),
+            ('device_ip', 'VARCHAR(255)'),
+            ('device_port', 'INTEGER'),
+            ('device_channel_id', 'VARCHAR(255)'),
+            ('address', 'VARCHAR(255)'),
+            ('location_index', 'VARCHAR(255)'),
+            ('location_image', 'VARCHAR(255)'),
+            ('is_online', 'BOOLEAN DEFAULT FALSE'),
+            ('active_time', 'BIGINT'),
+            ('remark', 'VARCHAR(255)'),
+            ('tag', 'VARCHAR(255)'),
+            ('sort_order', 'INTEGER DEFAULT 50'),
+            ('project_id', 'INTEGER REFERENCES projects(id) ON DELETE SET NULL'),
+            ('system_id', 'INTEGER REFERENCES systems(id) ON DELETE SET NULL'),
+            ('zone_id', 'INTEGER'),
+            ('alarm_type_config', 'JSON'),
+            ('cabinet_no', 'VARCHAR(128)'),
+            ('cabinet_sub_no', 'VARCHAR(128)'),
+            ('cradle_charger_type', 'INTEGER'),
+        ]:
+            if col_name not in cols:
+                db.session.execute(text(f'ALTER TABLE devices ADD COLUMN {col_name} {col_sql}'))
+        db.session.commit()
+
+        # Partial unique index on device_code (soft-delete aware, skip NULLs)
+        insp = inspect(db.engine)
+        dev_indexes = [i['name'] for i in insp.get_indexes('devices')]
+        if 'uq_devices_code_active' not in dev_indexes:
+            db.session.execute(text(
+                'CREATE UNIQUE INDEX IF NOT EXISTS uq_devices_code_active '
+                'ON devices (device_code) WHERE deleted_at IS NULL AND device_code IS NOT NULL'
+            ))
+            db.session.commit()
+
+    # Personnel: add new columns if missing
+    if insp.has_table('personnel'):
+        cols = [c['name'] for c in insp.get_columns('personnel')]
+        for col_name, col_sql in [
+            ('phone', 'VARCHAR(20)'),
+            ('gender', 'VARCHAR(10)'),
+            ('age', 'INTEGER'),
+            ('employee_id', 'VARCHAR(50)'),
+            ('bound_device_id', 'INTEGER REFERENCES devices(id) ON DELETE SET NULL'),
+            ('nickname', 'VARCHAR(50)'),
+            ('avatar', 'VARCHAR(255)'),
+            ('email', 'VARCHAR(100)'),
+            ('birthday', 'DATE'),
+            ("role", "VARCHAR(20) DEFAULT 'engineer'"),
+            ("status", "VARCHAR(20) DEFAULT 'active'"),
+            ('remark', 'TEXT'),
+            ('last_active_at', 'TIMESTAMP'),
+        ]:
+            if col_name not in cols:
+                db.session.execute(text(f'ALTER TABLE personnel ADD COLUMN {col_name} {col_sql}'))
+        db.session.commit()
+
+    # Create patrol tables if missing
+    if not insp.has_table('device_bindings'):
+        DeviceBinding.__table__.create(db.engine)
+    if not insp.has_table('device_param_values'):
+        DeviceParamValue.__table__.create(db.engine)
+    if not insp.has_table('comm_logs'):
+        CommLog.__table__.create(db.engine)
+    if not insp.has_table('patrol_checkpoints'):
+        PatrolCheckpoint.__table__.create(db.engine)
+    if not insp.has_table('patrol_routes'):
+        PatrolRoute.__table__.create(db.engine)
+    if not insp.has_table('patrol_route_points'):
+        PatrolRoutePoint.__table__.create(db.engine)
+
+    # PatrolRoutePoint: add waypoints if missing
+    if insp.has_table('patrol_route_points'):
+        cols = [c['name'] for c in insp.get_columns('patrol_route_points')]
+        if 'waypoints' not in cols:
+            db.session.execute(text('ALTER TABLE patrol_route_points ADD COLUMN waypoints JSON'))
+            db.session.commit()
+
+    if not insp.has_table('patrol_plans'):
+        PatrolPlan.__table__.create(db.engine)
+    if not insp.has_table('patrol_tasks'):
+        PatrolTask.__table__.create(db.engine)
+    if not insp.has_table('patrol_checkins'):
+        PatrolCheckin.__table__.create(db.engine)
+
+    # Guard against duplicate plan-driven tasks (ensure_daily_tasks race)
+    task_indexes = [i['name'] for i in inspect(db.engine).get_indexes('patrol_tasks')]
+    if 'uq_patrol_tasks_plan_date' not in task_indexes:
+        db.session.execute(text(
+            'CREATE UNIQUE INDEX IF NOT EXISTS uq_patrol_tasks_plan_date '
+            'ON patrol_tasks (plan_id, task_date) WHERE plan_id IS NOT NULL'
+        ))
+        db.session.commit()
+
+    # Patrol alignment (old NetFlex30 → Netflex):
+    # see docs/migration/netflex30-patrol.md and docs/plans/2026-04-11-patrol-old-alignment.md
+    insp = inspect(db.engine)
+
+    # PatrolPlan: add new columns, then drop legacy personnel_id after last-chance backfill.
+    if insp.has_table('patrol_plans'):
+        cols = [c['name'] for c in insp.get_columns('patrol_plans')]
+        for col_name, col_sql in [
+            ('serial_number', 'VARCHAR(32)'),
+            ('member_ids', 'JSON'),
+        ]:
+            if col_name not in cols:
+                db.session.execute(text(f'ALTER TABLE patrol_plans ADD COLUMN {col_name} {col_sql}'))
+        if 'personnel_id' in cols:
+            # Last-chance backfill, then drop the deprecated single-FK column.
+            db.session.execute(text('ALTER TABLE patrol_plans ALTER COLUMN personnel_id DROP NOT NULL'))
+            db.session.execute(text(
+                "UPDATE patrol_plans SET member_ids = json_build_array(personnel_id) "
+                "WHERE member_ids IS NULL AND personnel_id IS NOT NULL"
+            ))
+            db.session.execute(text('ALTER TABLE patrol_plans DROP COLUMN personnel_id'))
+        # Status normalization: 'active' → 'running', 'done' → 'completed'
+        db.session.execute(text(
+            "UPDATE patrol_plans SET status = CASE status "
+            "WHEN 'active' THEN 'running' "
+            "WHEN 'done' THEN 'completed' "
+            "ELSE status END"
+        ))
+        db.session.commit()
+
+    # PatrolTask: add new columns, then drop legacy personnel_id after last-chance backfill.
+    if insp.has_table('patrol_tasks'):
+        cols = [c['name'] for c in insp.get_columns('patrol_tasks')]
+        for col_name, col_sql in [
+            ('serial_number', 'VARCHAR(32)'),
+            ('member_ids', 'JSON'),
+            ('completion_pct', 'NUMERIC(5,2)'),
+            ('execution_time', 'INTEGER'),
+            ('started_at', 'TIMESTAMP'),
+            ('finished_at', 'TIMESTAMP'),
+            ('is_notified', 'BOOLEAN DEFAULT FALSE NOT NULL'),
+        ]:
+            if col_name not in cols:
+                db.session.execute(text(f'ALTER TABLE patrol_tasks ADD COLUMN {col_name} {col_sql}'))
+        if 'personnel_id' in cols:
+            db.session.execute(text('ALTER TABLE patrol_tasks ALTER COLUMN personnel_id DROP NOT NULL'))
+            db.session.execute(text(
+                "UPDATE patrol_tasks SET member_ids = json_build_array(personnel_id) "
+                "WHERE member_ids IS NULL AND personnel_id IS NOT NULL"
+            ))
+            db.session.execute(text('ALTER TABLE patrol_tasks DROP COLUMN personnel_id'))
+        # Status normalization: 'in_progress' → 'running', 'done' → 'completed'
+        db.session.execute(text(
+            "UPDATE patrol_tasks SET status = CASE status "
+            "WHEN 'in_progress' THEN 'running' "
+            "WHEN 'done' THEN 'completed' "
+            "ELSE status END"
+        ))
+        db.session.commit()
+
+    # PatrolException: new table (forward reference for FK from patrol_checkins.exception_id)
+    insp = inspect(db.engine)
+    if not insp.has_table('patrol_exceptions'):
+        PatrolException.__table__.create(db.engine)
+
+    # PatrolCheckin: event_type, is_success, exception_id
+    insp = inspect(db.engine)
+    if insp.has_table('patrol_checkins'):
+        cols = [c['name'] for c in insp.get_columns('patrol_checkins')]
+        for col_name, col_sql in [
+            ('event_type', "VARCHAR(20) DEFAULT 'checkpoint' NOT NULL"),
+            ('is_success', 'BOOLEAN DEFAULT TRUE NOT NULL'),
+            ('exception_id', 'INTEGER REFERENCES patrol_exceptions(id) ON DELETE SET NULL'),
+        ]:
+            if col_name not in cols:
+                db.session.execute(text(f'ALTER TABLE patrol_checkins ADD COLUMN {col_name} {col_sql}'))
+        db.session.commit()
+
+    # Soft-delete: add deleted_at to entities that need it
+    # (areas/floors/product_types 新增:2026-04-16 修孤立 FK 根因——
+    #  它们历史上走物理删除,导致 pg_dump 出来子表有孤立行)
+    for table_name in ('devices', 'personnel', 'patrol_checkpoints', 'patrol_routes',
+                       'patrol_plans', 'areas', 'floors', 'product_types'):
+        if insp.has_table(table_name):
+            cols = [c['name'] for c in insp.get_columns(table_name)]
+            if 'deleted_at' not in cols:
+                db.session.execute(text(f'ALTER TABLE {table_name} ADD COLUMN deleted_at TIMESTAMP'))
+                db.session.commit()
+
+    # Users table
+    from app.models.user import User
+    if not insp.has_table('users'):
+        User.__table__.create(db.engine)
+        # Create default admin account
+        admin = User(account='admin', realname='系统管理员', role='admin')
+        admin.set_password('admin123')
+        db.session.add(admin)
+        db.session.commit()
+    elif insp.has_table('users'):
+        cols = [c['name'] for c in insp.get_columns('users')]
+        if 'deleted_at' not in cols:
+            db.session.execute(text('ALTER TABLE users ADD COLUMN deleted_at TIMESTAMP'))
+            # Replace unique constraint with partial unique index (only active records)
+            db.session.execute(text('ALTER TABLE users DROP CONSTRAINT IF EXISTS users_account_key'))
+            db.session.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS uq_users_account_active ON users (account) WHERE deleted_at IS NULL'))
+            db.session.commit()
+        else:
+            # Ensure partial index exists even if deleted_at was already added
+            indexes = [i['name'] for i in insp.get_indexes('users')]
+            if 'uq_users_account_active' not in indexes:
+                db.session.execute(text('ALTER TABLE users DROP CONSTRAINT IF EXISTS users_account_key'))
+                db.session.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS uq_users_account_active ON users (account) WHERE deleted_at IS NULL'))
+                db.session.commit()
+
+        # Supplement fields imported from old users schema
+        cols = [c['name'] for c in insp.get_columns('users')]
+        for col_name, col_sql in [
+            ('nickname', "VARCHAR(100) DEFAULT ''"),
+            ('email', 'VARCHAR(100)'),
+            ('avatar', "VARCHAR(255) DEFAULT ''"),
+            ('gender', "VARCHAR(10) DEFAULT ''"),
+            ('summary', "VARCHAR(255) DEFAULT ''"),
+            ('province', "VARCHAR(20) DEFAULT ''"),
+            ('city', "VARCHAR(20) DEFAULT ''"),
+            ('county', "VARCHAR(20) DEFAULT ''"),
+            ('push_enabled', 'BOOLEAN DEFAULT FALSE'),
+            ("type", "VARCHAR(20) DEFAULT 'user'"),
+            ('work_unit_type', 'INTEGER DEFAULT 0'),
+            ('work_unit_id', 'INTEGER'),
+            ('is_vip', 'BOOLEAN DEFAULT FALSE'),
+            ('vip_mode', "VARCHAR(50) DEFAULT ''"),
+            ('is_vip_auto_renew', 'BOOLEAN DEFAULT FALSE'),
+            ('vip_auto_renew_mode', 'INTEGER DEFAULT 0'),
+            ('vip_overtime', 'TIMESTAMP'),
+        ]:
+            if col_name not in cols:
+                db.session.execute(text(f'ALTER TABLE users ADD COLUMN {col_name} {col_sql}'))
+        db.session.commit()
+
+        # Partial unique index on email (soft-delete aware, skip NULLs)
+        indexes = [i['name'] for i in insp.get_indexes('users')]
+        if 'uq_users_email_active' not in indexes:
+            db.session.execute(text(
+                'CREATE UNIQUE INDEX IF NOT EXISTS uq_users_email_active '
+                'ON users (email) WHERE deleted_at IS NULL AND email IS NOT NULL'
+            ))
+            db.session.commit()
+
+        # Upgrade users.work_unit_id to a real FK (runs after the column is guaranteed to exist)
+        insp = inspect(db.engine)
+        user_fks = [fk['constrained_columns'] for fk in insp.get_foreign_keys('users')]
+        if ['work_unit_id'] not in user_fks:
+            db.session.execute(text(
+                'ALTER TABLE users ADD CONSTRAINT fk_users_work_unit '
+                'FOREIGN KEY (work_unit_id) REFERENCES work_units(id) ON DELETE SET NULL'
+            ))
+            db.session.commit()
+
+    # Alarm system: alarm_codes / alarms / alarm_rules
+    if not insp.has_table('alarm_codes'):
+        AlarmCode.__table__.create(db.engine)
+    if not insp.has_table('alarms'):
+        Alarm.__table__.create(db.engine)
+    if not insp.has_table('alarm_rules'):
+        AlarmRule.__table__.create(db.engine)
+
+    # Alarm indexes (partial unique + composites). Use IF NOT EXISTS so it's idempotent.
+    db.session.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_alarms_active_per_device "
+        "ON alarms (device_id, alarm_type) WHERE status = 'pending'"
+    ))
+    db.session.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_alarms_status_created "
+        "ON alarms (status, created_at DESC)"
+    ))
+    db.session.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_alarms_device_created "
+        "ON alarms (device_id, created_at DESC)"
+    ))
+    db.session.execute(text(
+        "CREATE INDEX IF NOT EXISTS idx_alarms_system_created "
+        "ON alarms (system_id, created_at DESC)"
+    ))
+    db.session.commit()
+
+    # Work order system
+    from app.models.workorder import (
+        WorkOrder, WorkOrderAlarmItem, WorkOrderMaintenanceItem, WorkOrderHistory,
+    )
+    for tbl, cls in [
+        ('work_orders', WorkOrder),
+        ('work_order_alarm_items', WorkOrderAlarmItem),
+        ('work_order_maintenance_items', WorkOrderMaintenanceItem),
+        ('work_order_history', WorkOrderHistory),
+    ]:
+        if not insp.has_table(tbl):
+            cls.__table__.create(db.engine)
+    db.session.execute(text(
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_work_orders_order_no '
+        'ON work_orders (order_no) WHERE deleted_at IS NULL'
+    ))
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_work_orders_status_type '
+        'ON work_orders (status, type, created_at DESC)'
+    ))
+    db.session.commit()
+
+    # Notification system
+    from app.models.notification import Notification
+    if not insp.has_table('notifications'):
+        Notification.__table__.create(db.engine)
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_notifications_user_unread '
+        'ON notifications (user_id, created_at DESC) WHERE read_at IS NULL'
+    ))
+    db.session.commit()
+
+    # Service accounts (edge gateway etc. machine identities)
+    from app.models.service_account import ServiceAccount
+    if not insp.has_table('service_accounts'):
+        ServiceAccount.__table__.create(db.engine)
+        db.session.execute(text(
+            'CREATE UNIQUE INDEX IF NOT EXISTS uq_service_accounts_name_active '
+            'ON service_accounts (name) WHERE deleted_at IS NULL'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS idx_service_accounts_prefix '
+            'ON service_accounts (api_key_prefix) WHERE deleted_at IS NULL'
+        ))
+        db.session.commit()
+
+    # Recording system
+    from app.models.recording import Recording
+    if not insp.has_table('recordings'):
+        Recording.__table__.create(db.engine)
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_recordings_device_start '
+        'ON recordings (device_id, start_time DESC)'
+    ))
+    db.session.commit()
+
+    # Talkie report (对讲机位置/电量上报) — edge gateway push target
+    from app.models.talkie_report import TalkieReport
+    if not insp.has_table('talkie_reports'):
+        TalkieReport.__table__.create(db.engine)
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_talkie_reports_device_time '
+        'ON talkie_reports (device_id, reported_at DESC)'
+    ))
+    db.session.commit()
+
+    # Driver registry (cloud-authoritative driver versions + per-edge targets)
+    from app.models.driver import Driver, DriverAlarmCode, DriverParam, DriverTarget
+    for model in (Driver, DriverAlarmCode, DriverParam, DriverTarget):
+        if not insp.has_table(model.__tablename__):
+            model.__table__.create(db.engine)
+    db.session.execute(text(
+        'CREATE UNIQUE INDEX IF NOT EXISTS uq_drivers_name_version_active '
+        "ON drivers (name, version) WHERE deleted_at IS NULL"
+    ))
+    # driver_targets: 边缘 probe 上报字段(2026-04-14 PID-free 改造)
+    if insp.has_table('driver_targets'):
+        tcols = [c['name'] for c in insp.get_columns('driver_targets')]
+        if 'applied_spring_port' not in tcols:
+            db.session.execute(text(
+                'ALTER TABLE driver_targets ADD COLUMN applied_spring_port INTEGER'
+            ))
+        if 'port_conflict_with' not in tcols:
+            db.session.execute(text(
+                'ALTER TABLE driver_targets ADD COLUMN port_conflict_with VARCHAR(255)'
+            ))
+    db.session.commit()
+
+    # Multi-project context: add project_id FK to tables that lack it
+    for tbl in ('personnel', 'recordings', 'patrol_routes', 'patrol_plans',
+                'patrol_tasks', 'work_orders', 'alarms',
+                'areas', 'floors', 'patrol_checkpoints'):
+        if insp.has_table(tbl):
+            cols = [c['name'] for c in insp.get_columns(tbl)]
+            if 'project_id' not in cols:
+                db.session.execute(text(
+                    f'ALTER TABLE {tbl} ADD COLUMN project_id INTEGER '
+                    f'REFERENCES projects(id) ON DELETE SET NULL'
+                ))
+    db.session.commit()
+
+    # ---------- project_id backfill (idempotent: WHERE project_id IS NULL) ----------
+    # Data sourced from old NetFlex30 heyuan_cloud.sql dump.
+
+    # 1) personnel: 38 records with NULL project_id are core employees → project 1 (虹桥)
+    db.session.execute(text(
+        'UPDATE personnel SET project_id = 1 WHERE project_id IS NULL'
+    ))
+
+    # 2) recordings: mapped from old system's project_id field
+    #    old pid 16,32,35 → new 35 (办公室平台);  old 17 → 17;  old 19 → 19
+    #    pid=17: 96 records in 3 contiguous ranges
+    db.session.execute(text(
+        'UPDATE recordings SET project_id = 17 '
+        'WHERE project_id IS NULL AND ('
+        '  (id BETWEEN 1013 AND 1028) OR '
+        '  (id BETWEEN 1343 AND 1413) OR '
+        '  (id BETWEEN 1440 AND 1448))'
+    ))
+    #    pid=19: 8 records
+    db.session.execute(text(
+        'UPDATE recordings SET project_id = 19 '
+        'WHERE project_id IS NULL AND id IN (1465,1466,1479,1480,1481,1482,1483,1527)'
+    ))
+    #    Everything else → pid=35 (covers old pid=16, 32, 35)
+    db.session.execute(text(
+        'UPDATE recordings SET project_id = 35 WHERE project_id IS NULL'
+    ))
+
+    # 3) patrol_routes: from old patrol_path.project_id
+    #    old pid=25 → 25;  old pid=32 → 35;  old pid=35 → 35;  id=36 → 19 (海外演示)
+    db.session.execute(text(
+        'UPDATE patrol_routes SET project_id = 25 '
+        'WHERE id IN (7,15,16,17,18,19,20,21,23,24) AND project_id IS NULL'
+    ))
+    db.session.execute(text(
+        'UPDATE patrol_routes SET project_id = 35 '
+        'WHERE id IN (22,25,26,33,34,35) AND project_id IS NULL'
+    ))
+    db.session.execute(text(
+        'UPDATE patrol_routes SET project_id = 19 '
+        'WHERE id = 36 AND project_id IS NULL'
+    ))
+
+    # 4) patrol_plans: all 3 plans → pid=35 (from old system)
+    db.session.execute(text(
+        'UPDATE patrol_plans SET project_id = 35 WHERE project_id IS NULL'
+    ))
+
+    # 5) patrol_tasks: inherit from plan; fall back to route for ad-hoc tasks (plan_id NULL)
+    db.session.execute(text(
+        'UPDATE patrol_tasks SET project_id = ('
+        '  SELECT pp.project_id FROM patrol_plans pp WHERE pp.id = patrol_tasks.plan_id'
+        ') WHERE project_id IS NULL AND plan_id IS NOT NULL'
+    ))
+    db.session.execute(text(
+        'UPDATE patrol_tasks SET project_id = ('
+        '  SELECT pr.project_id FROM patrol_routes pr WHERE pr.id = patrol_tasks.route_id'
+        ') WHERE project_id IS NULL AND route_id IS NOT NULL'
+    ))
+
+    # 6) work_orders: id 2,3,13 → 19 (海外演示); rest → 1 (虹桥)
+    db.session.execute(text(
+        'UPDATE work_orders SET project_id = 19 '
+        'WHERE id IN (2, 3, 13) AND project_id IS NULL'
+    ))
+    db.session.execute(text(
+        'UPDATE work_orders SET project_id = 1 WHERE project_id IS NULL'
+    ))
+
+    # 7) Map data: areas / floors / patrol_checkpoints → project 35 (办公室平台)
+    db.session.execute(text(
+        'UPDATE areas SET project_id = 35 WHERE project_id IS NULL'
+    ))
+    db.session.execute(text(
+        'UPDATE floors SET project_id = 35 WHERE project_id IS NULL'
+    ))
+    db.session.execute(text(
+        'UPDATE patrol_checkpoints SET project_id = 35 WHERE project_id IS NULL'
+    ))
+
+    db.session.commit()
+
+    for tbl in ['project_engineering_users', 'project_maintenance_users', 'project_contact_users']:
+        if not insp.has_table(tbl):
+            db.session.execute(db.text(f"""
+                CREATE TABLE {tbl} (
+                    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    PRIMARY KEY (project_id, user_id)
+                )
+            """))
+            db.session.commit()
+
+    # Seed alarm_codes once (idempotent: skip if table already populated)
+    if AlarmCode.query.count() == 0:
+        from app.utils.alarm_codes import ALARM_CODES
+        for entry in ALARM_CODES:
+            db.session.add(AlarmCode(
+                code=entry['code'],
+                name=entry['name'],
+                level=entry['level'],
+            ))
+        db.session.commit()

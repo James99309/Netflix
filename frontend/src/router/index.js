@@ -1,0 +1,52 @@
+import { createRouter, createWebHistory } from 'vue-router'
+
+const routes = [
+  {
+    path: '/login',
+    name: 'Login',
+    component: () => import('../views/Login.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/',
+    component: () => import('../layouts/MainLayout.vue'),
+    children: [
+      { path: '', redirect: '/dashboard' },
+      { path: 'dashboard', name: 'Dashboard', component: () => import('../views/DashboardRouter.vue'), meta: { title: '工作台' } },
+      { path: 'devices', name: 'Devices', component: () => import('../views/Devices.vue'), meta: { title: '设备管理' } },
+      { path: 'device-bindings', name: 'DeviceBindings', component: () => import('../views/DeviceBindings.vue'), meta: { title: '设备绑定' } },
+      { path: 'personnel', name: 'Personnel', component: () => import('../views/Personnel.vue'), meta: { title: '人员管理' } },
+      { path: 'map', name: 'MapView', component: () => import('../views/MapView.vue'), meta: { title: '设备/人员地图' } },
+      { path: 'map-management', name: 'MapManagement', component: () => import('../views/MapManagement.vue'), meta: { title: '区域管理' } },
+      { path: 'patrol-routes', name: 'PatrolRoutes', component: () => import('../views/PatrolRoutes.vue'), meta: { title: '巡更点位/路线' } },
+      { path: 'patrol-plans', name: 'PatrolPlans', component: () => import('../views/PatrolPlans.vue'), meta: { title: '巡更计划' } },
+      { path: 'patrol-tasks', name: 'PatrolTasks', component: () => import('../views/PatrolTasks.vue'), meta: { title: '巡更任务' } },
+      { path: 'patrol-exceptions', name: 'PatrolExceptions', component: () => import('../views/PatrolExceptions.vue'), meta: { title: '巡更异常' } },
+      { path: 'work-orders', name: 'WorkOrders', component: () => import('../views/WorkOrders.vue'), meta: { title: '服务工单' } },
+      { path: 'alarms/realtime', name: 'AlarmsRealtime', component: () => import('../views/AlarmsRealtime.vue'), meta: { title: '实时告警' } },
+      { path: 'alarms/history', name: 'AlarmsHistory', component: () => import('../views/AlarmsHistory.vue'), meta: { title: '历史告警' } },
+      { path: 'alarms/rules', name: 'AlarmRules', component: () => import('../views/AlarmRules.vue'), meta: { title: '告警规则', role: 'admin' } },
+      { path: 'recordings', name: 'Recordings', component: () => import('../views/Recordings.vue'), meta: { title: '录音管理' } },
+      { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
+      { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
+      { path: 'units', name: 'UnitManagement', component: () => import('../views/UnitManagement.vue'), meta: { title: '单位管理', role: 'admin' } },
+      { path: 'projects', name: 'ProjectManagement', component: () => import('../views/ProjectManagement.vue'), meta: { title: '项目管理', role: 'admin' } },
+      { path: 'drivers', name: 'Drivers', component: () => import('../views/Drivers.vue'), meta: { title: '驱动仓库', role: 'admin' } },
+      { path: 'edge-targets', name: 'EdgeTargets', component: () => import('../views/EdgeTargets.vue'), meta: { title: '驱动指派', role: 'admin' } },
+    ],
+  },
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+})
+
+router.beforeEach((to) => {
+  const token = localStorage.getItem('netflex_token')
+  if (!to.meta.public && !token) {
+    return { name: 'Login' }
+  }
+})
+
+export default router

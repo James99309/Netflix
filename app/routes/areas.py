@@ -1,0 +1,244 @@
+import json
+import os
+from datetime import datetime, timezone
+
+from flask import Blueprint, request, jsonify, abort, send_file, current_app
+from app.extensions import db
+from app.models import Area, Floor, Device
+from app.utils.image import save_floor_image, delete_floor_image
+from app.utils.auth import login_required
+
+bp = Blueprint('areas', __name__)
+
+
+# ── Areas ────────────────────────────────────────────────────────────
+
+@bp.route('/api/areas', methods=['GET'])
+def list_areas():
+    q = Area.query.filter(Area.deleted_at.is_(None))
+    if request.args.get('project_id'):
+        q = q.filter_by(project_id=int(request.args['project_id']))
+    areas = q.order_by(Area.sort_order, Area.id).all()
+    # When filtering by project, also scope nested floors to that project
+    project_id = int(request.args['project_id']) if request.args.get('project_id') else None
+    result = []
+    for a in areas:
+        d = a.to_dict(include_floors=False)
+        active_floors = [f for f in a.floors if f.deleted_at is None]
+        if project_id is not None:
+            d['floors'] = [f.to_dict() for f in active_floors if f.project_id == project_id]
+        else:
+            d['floors'] = [f.to_dict() for f in active_floors]
+        result.append(d)
+    return jsonify(result)
+
+
+@bp.route('/api/areas', methods=['POST'])
+@login_required
+def create_area():
+    data = request.get_json()
+    center = data.get('center', [0, 0])
+    bounds = data.get('bounds', {})
+    sw = bounds.get('sw', [center[0] - 0.0005, center[1] - 0.0005])
+    ne = bounds.get('ne', [center[0] + 0.0005, center[1] + 0.0005])
+
+    area = Area(
+        name=data['name'],
+        project_id=data.get('project_id'),
+        center_lng=center[0], center_lat=center[1],
+        bounds_sw_lng=sw[0], bounds_sw_lat=sw[1],
+        bounds_ne_lng=ne[0], bounds_ne_lat=ne[1],
+        layer_transform=data.get('layerTransform', {
+            'opacity': 100, 'scale': 100, 'x': 0, 'y': 0, 'rotate': 0
+        }),
+        sort_order=data.get('sort_order', 0),
+    )
+    db.session.add(area)
+    db.session.commit()
+    return jsonify(area.to_dict()), 201
+
+
+def _get_active_area_or_404(area_id):
+    return Area.query.filter_by(id=area_id).filter(
+        Area.deleted_at.is_(None)
+    ).first_or_404()
+
+
+def _get_active_floor_or_404(floor_id):
+    return Floor.query.filter_by(id=floor_id).filter(
+        Floor.deleted_at.is_(None)
+    ).first_or_404()
+
+
+@bp.route('/api/areas/<int:area_id>', methods=['PUT'])
+@login_required
+def update_area(area_id):
+    area = _get_active_area_or_404(area_id)
+    data = request.get_json()
+
+    if 'name' in data:
+        area.name = data['name']
+    if 'center' in data:
+        area.center_lng, area.center_lat = data['center']
+    if 'bounds' in data:
+        b = data['bounds']
+        if 'sw' in b:
+            area.bounds_sw_lng, area.bounds_sw_lat = b['sw']
+        if 'ne' in b:
+            area.bounds_ne_lng, area.bounds_ne_lat = b['ne']
+    if 'layerTransform' in data:
+        area.layer_transform = data['layerTransform']
+    if 'sort_order' in data:
+        area.sort_order = data['sort_order']
+    if 'boundaryPolygon' in data:
+        area.boundary_polygon = data['boundaryPolygon']
+
+    db.session.commit()
+    return jsonify(area.to_dict())
+
+
+@bp.route('/api/areas/<int:area_id>', methods=['DELETE'])
+@login_required
+def delete_area(area_id):
+    """软删除区域。
+
+    历史上这里是物理删除 + floors cascade 物理删除，导致
+    `devices.area_id` / `devices.floor_id` 出现孤立行，pg_dump 带出来
+    新实例初始化时 FK 校验失败（见 测试问题及建议记录.md 2026-04-15）。
+    改为软删：devices.area_id 保持不变（前端查询走软删过滤），
+    图片文件保留以便将来恢复——真正的磁盘清理走后台任务。
+    """
+    area = _get_active_area_or_404(area_id)
+
+    # 还有未软删的设备绑在本区域 → 拒绝
+    bound = Device.query.filter(
+        Device.area_id == area_id,
+        Device.deleted_at.is_(None),
+    ).first()
+    if bound:
+        return jsonify({'error': f'仍有设备「{bound.name}」绑定在本区域，无法删除'}), 400
+
+    now = datetime.now(timezone.utc)
+    area.deleted_at = now
+    # 同步软删未删的 floor
+    for floor in area.floors:
+        if floor.deleted_at is None:
+            floor.deleted_at = now
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+# ── Floors ───────────────────────────────────────────────────────────
+
+@bp.route('/api/areas/<int:area_id>/floors', methods=['POST'])
+@login_required
+def create_floor(area_id):
+    area = _get_active_area_or_404(area_id)
+
+    # Support both JSON and multipart
+    if request.content_type and 'multipart' in request.content_type:
+        name = request.form.get('name', 'New Floor')
+        scale = request.form.get('scale')
+        ruler_data = request.form.get('ruler_data')
+        sort_order = request.form.get('sort_order', 0)
+        image = request.files.get('image')
+    else:
+        data = request.get_json()
+        name = data.get('name', 'New Floor')
+        scale = data.get('scale')
+        ruler_data = data.get('rulerData')
+        sort_order = data.get('sort_order', 0)
+        image = None
+
+    floor = Floor(
+        area_id=area_id,
+        project_id=area.project_id,  # inherit from parent area
+        name=name,
+        sort_order=int(sort_order),
+        scale=float(scale) if scale else None,
+        ruler_data=json.loads(ruler_data) if isinstance(ruler_data, str) else ruler_data,
+    )
+    db.session.add(floor)
+    db.session.flush()  # get floor.id
+
+    if image:
+        save_floor_image(floor, image)
+
+    db.session.commit()
+    return jsonify(floor.to_dict()), 201
+
+
+@bp.route('/api/floors/<int:floor_id>', methods=['PUT'])
+@login_required
+def update_floor(floor_id):
+    floor = _get_active_floor_or_404(floor_id)
+    data = request.get_json()
+
+    if 'name' in data:
+        floor.name = data['name']
+    if 'scale' in data:
+        floor.scale = data['scale']
+    if 'rulerData' in data:
+        floor.ruler_data = data['rulerData']
+    if 'sort_order' in data:
+        floor.sort_order = data['sort_order']
+
+    db.session.commit()
+    return jsonify(floor.to_dict())
+
+
+@bp.route('/api/floors/<int:floor_id>/image', methods=['PUT'])
+@login_required
+def replace_floor_image(floor_id):
+    floor = _get_active_floor_or_404(floor_id)
+    image = request.files.get('image')
+    if not image:
+        return jsonify({'error': 'No image provided'}), 400
+
+    delete_floor_image(floor)
+    save_floor_image(floor, image)
+    db.session.commit()
+    return jsonify(floor.to_dict())
+
+
+@bp.route('/api/floors/<int:floor_id>/image', methods=['GET'])
+def get_floor_image(floor_id):
+    floor = _get_active_floor_or_404(floor_id)
+    if not floor.image_path:
+        abort(404)
+    full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], floor.image_path)
+    if not os.path.isfile(full_path):
+        abort(404)
+    return send_file(full_path)
+
+
+@bp.route('/api/floors/<int:floor_id>', methods=['DELETE'])
+@login_required
+def delete_floor(floor_id):
+    """软删除楼层。图片文件保留，不再物理删 Floor 行。"""
+    floor = _get_active_floor_or_404(floor_id)
+    # 还有未软删的设备绑在这层 → 拒绝
+    bound = Device.query.filter(
+        Device.floor_id == floor_id,
+        Device.deleted_at.is_(None),
+    ).first()
+    if bound:
+        return jsonify({'error': f'仍有设备「{bound.name}」绑定在本楼层，无法删除'}), 400
+    floor.deleted_at = datetime.now(timezone.utc)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+@bp.route('/api/floors/reorder', methods=['PUT'])
+@login_required
+def reorder_floors():
+    """Batch update floor sort_order. Body: {orders: [{id, sort_order}, ...]}"""
+    data = request.get_json()
+    for item in data.get('orders', []):
+        floor = Floor.query.filter_by(id=item['id']).filter(
+            Floor.deleted_at.is_(None)
+        ).first()
+        if floor:
+            floor.sort_order = item['sort_order']
+    db.session.commit()
+    return jsonify({'ok': True})

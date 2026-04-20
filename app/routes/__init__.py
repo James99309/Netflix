@@ -1,0 +1,38 @@
+def register_blueprints(app):
+    from app.routes.areas import bp as areas_bp
+    from app.routes.devices import bp as devices_bp
+    from app.routes.personnel import bp as personnel_bp
+    from app.routes.patrol import bp as patrol_bp
+    from app.routes.patrol_applet import bp as patrol_applet_bp
+    from app.routes.static_files import bp as static_bp
+    from app.routes.auth import bp as auth_bp
+    from app.routes.alarms import bp as alarms_bp
+    from app.routes.logs import bp as logs_bp
+    from app.routes.org import bp as org_bp
+    from app.routes.workorders import bp as workorders_bp
+    from app.routes.notifications import bp as notifications_bp
+    from app.routes.export import bp as export_bp
+    from app.routes.recordings import bp as recordings_bp
+    from app.routes.talkie_reports import bp as talkie_reports_bp
+    from app.routes.drivers import bp as drivers_bp
+    from app.routes.service_accounts import bp as service_accounts_bp
+    from app.routes.comm_logs import bp as comm_logs_bp
+
+    app.register_blueprint(areas_bp)
+    app.register_blueprint(devices_bp)
+    app.register_blueprint(personnel_bp)
+    app.register_blueprint(patrol_bp)
+    app.register_blueprint(patrol_applet_bp)
+    app.register_blueprint(static_bp)
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(alarms_bp)
+    app.register_blueprint(logs_bp)
+    app.register_blueprint(org_bp)
+    app.register_blueprint(workorders_bp)
+    app.register_blueprint(notifications_bp)
+    app.register_blueprint(export_bp)
+    app.register_blueprint(recordings_bp)
+    app.register_blueprint(talkie_reports_bp)
+    app.register_blueprint(drivers_bp)
+    app.register_blueprint(service_accounts_bp)
+    app.register_blueprint(comm_logs_bp)

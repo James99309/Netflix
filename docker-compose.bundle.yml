@@ -1,0 +1,37 @@
+services:
+  db:
+    image: postgres:16
+    container_name: netflex-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: netflex
+      POSTGRES_PASSWORD: netflex_dev_pw
+      POSTGRES_DB: netflex
+    volumes:
+      - netflex-pgdata:/var/lib/postgresql/data
+      - ./db/netflex-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netflex -d netflex"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    container_name: netflex-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "5003:5001"
+    environment:
+      DATABASE_URL: postgresql://netflex:netflex_dev_pw@db:5432/netflex
+      JWT_SECRET_KEY: change-me-in-production
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./uploads:/app/uploads
+
+volumes:
+  netflex-pgdata:

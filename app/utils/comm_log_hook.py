@@ -1,0 +1,147 @@
+"""通信日志 hook — 平台入站接口装饰器。
+
+给接收"边缘网关→平台"的端点(alarms/batch, devices/by-code PATCH, recordings,
+talkie-reports, drivers/me/report-status, devices/by-code/<code>/params)加上
+@log_edge_inbound,自动记录 payload + 响应码 → comm_logs(source=platform,
+target=edge, direction=recv)。
+
+只有 JWT 身份是 edge_gateway 时才记录(避免 admin 直接调接口也被记)。
+"""
+import json
+import logging
+from datetime import datetime, timezone
+from functools import wraps
+
+from flask import request, g
+from flask_jwt_extended import verify_jwt_in_request, get_jwt
+
+logger = logging.getLogger(__name__)
+
+_PAYLOAD_MAX = 4096
+
+
+def log_edge_inbound(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        # Pre: capture body + identify edge_gateway caller
+        try:
+            verify_jwt_in_request(optional=True)
+            claims = get_jwt() or {}
+        except Exception:
+            claims = {}
+
+        is_edge = (claims.get('role') == 'edge_gateway'
+                   and claims.get('type') == 'service_account')
+        if is_edge:
+            try:
+                raw = request.get_data(cache=True, as_text=False) or b''
+                body_text = raw[:_PAYLOAD_MAX].decode('utf-8', errors='replace')
+                body_size = len(raw)
+            except Exception:
+                body_text = ''
+                body_size = 0
+            edge_sa_id = claims.get('sub')
+            try:
+                edge_sa_id = int(edge_sa_id) if edge_sa_id is not None else None
+            except Exception:
+                edge_sa_id = None
+            g._comm_inbound = {
+                'edge_sa_id': edge_sa_id,
+                'body_text': body_text,
+                'body_size': body_size,
+                'start_ts': datetime.now(timezone.utc),
+            }
+
+        # Execute handler
+        resp = func(*args, **kwargs)
+
+        # Post: record only if we captured edge request
+        rec = g.pop('_comm_inbound', None)
+        if rec is not None:
+            try:
+                _record_inbound(resp, rec)
+            except Exception as e:
+                logger.warning('comm_log inbound record failed: %s', e)
+        return resp
+    return wrapper
+
+
+def _extract_status_code(resp) -> int | None:
+    """Flask handler 返回可能是 Response / tuple / str / dict。"""
+    try:
+        if resp is None:
+            return 200
+        if isinstance(resp, tuple):
+            # (body, status) 或 (body, status, headers)
+            if len(resp) >= 2 and isinstance(resp[1], int):
+                return resp[1]
+            return 200
+        if hasattr(resp, 'status_code'):
+            return resp.status_code
+        return 200
+    except Exception:
+        return None
+
+
+def _record_inbound(resp, rec: dict):
+    from app.extensions import db
+    from app.models import CommLog, Device
+
+    # Try to extract devCode from json body for device_id linkage
+    dev_code = None
+    device_id = None
+    try:
+        if request.is_json:
+            data = request.get_json(silent=True) or {}
+            for k in ('devCode', 'device_code', 'code'):
+                v = data.get(k)
+                if v:
+                    dev_code = str(v)
+                    break
+            # batch events may carry devCode in first item
+            if not dev_code:
+                for k in ('events', 'logs', 'params'):
+                    arr = data.get(k)
+                    if isinstance(arr, list) and arr and isinstance(arr[0], dict):
+                        v = arr[0].get('devCode') or arr[0].get('device_code')
+                        if v:
+                            dev_code = str(v)
+                            break
+    except Exception:
+        pass
+    # URL-embedded code (PATCH /devices/by-code/<code> ...)
+    if not dev_code:
+        try:
+            path_parts = (request.path or '').split('/')
+            if 'by-code' in path_parts:
+                idx = path_parts.index('by-code')
+                if idx + 1 < len(path_parts):
+                    dev_code = path_parts[idx + 1]
+        except Exception:
+            pass
+    if dev_code:
+        try:
+            dev = Device.query.filter_by(device_code=dev_code).filter(Device.deleted_at.is_(None)).first()
+            if dev:
+                device_id = dev.id
+        except Exception:
+            pass
+
+    log = CommLog(
+        ts=rec.get('start_ts') or datetime.now(timezone.utc),
+        edge_sa_id=rec.get('edge_sa_id'),
+        driver_name=None,   # 平台侧暂不解析驱动名(edge sa 通常一对一绑 driver 集)
+        device_code=dev_code,
+        device_id=device_id,
+        source='platform',
+        target='edge',
+        direction='recv',
+        protocol='http',
+        endpoint=f'{request.method} {request.path}',
+        payload=rec.get('body_text'),
+        payload_size=rec.get('body_size'),
+        status_code=_extract_status_code(resp),
+        error=None,
+    )
+    db.session.add(log)
+    db.session.commit()

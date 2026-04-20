@@ -1,0 +1,640 @@
+<template>
+  <div class="layout">
+    <!-- Top Nav -->
+    <header class="topnav">
+      <div class="topnav-left">
+        <button class="sidebar-toggle" @click="sidebarCollapsed = !sidebarCollapsed">
+          <component :is="sidebarCollapsed ? PanelLeftOpen : PanelLeftClose" :size="20" />
+        </button>
+        <div class="brand">
+          <Radio :size="20" class="brand-icon" />
+          <span class="brand-name">NETFLEX</span>
+        </div>
+        <NfSelect
+          v-if="projectOptions.length"
+          :modelValue="projectStore.currentProjectId"
+          :options="projectOptions"
+          placeholder="选择项目"
+          compact
+          @update:modelValue="onProjectChange"
+        />
+      </div>
+      <div class="topnav-right">
+        <span class="user-role">{{ roleLabel }}</span>
+        <div class="notif-wrap" @click="toggleNotifPanel">
+          <button class="theme-btn" :title="'通知'">
+            <Bell :size="18" />
+          </button>
+          <span class="notif-badge" v-if="unreadCount > 0">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+          <div class="notif-panel" v-show="showNotifPanel" @click.stop>
+            <div class="notif-panel-header">
+              <span class="notif-panel-title">通知</span>
+              <button v-if="unreadCount > 0" class="notif-mark-all" @click="markAllRead">全部已读</button>
+            </div>
+            <div class="notif-list" v-if="notifications.length > 0">
+              <div
+                v-for="n in notifications"
+                :key="n.id"
+                class="notif-item"
+                :class="{ unread: !n.read }"
+                @click="handleNotifClick(n)"
+              >
+                <div class="notif-icon-wrap" :class="n.type">
+                  <component :is="notifIcon(n.type)" :size="14" />
+                </div>
+                <div class="notif-body">
+                  <div class="notif-title">{{ n.title }}</div>
+                  <div class="notif-time">{{ fmtTime(n.created_at) }}</div>
+                </div>
+                <span class="notif-dot" v-if="!n.read"></span>
+              </div>
+            </div>
+            <div class="notif-empty" v-else>暂无通知</div>
+          </div>
+        </div>
+        <button class="theme-btn" @click="toggleTheme" :title="isDark ? '浅色模式' : '深色模式'">
+          <component :is="isDark ? Sun : Moon" :size="18" />
+        </button>
+        <div class="user-menu" @click="showUserMenu = !showUserMenu">
+          <div class="avatar">{{ userInitial }}</div>
+          <span class="user-name">{{ auth.user?.realname || auth.user?.account }}</span>
+          <ChevronDown :size="16" />
+          <div class="dropdown" v-show="showUserMenu">
+            <div class="dropdown-item" @click="handleLogout">
+              <LogOut :size="16" />
+              退出登录
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Sidebar -->
+    <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
+      <nav class="sidebar-nav">
+        <router-link
+          v-for="item in menuItems"
+          :key="item.path"
+          :to="item.path"
+          class="nav-item"
+          :class="{ active: $route.path === item.path }"
+        >
+          <component :is="item.icon" :size="20" />
+          <span class="nav-label" v-show="!sidebarCollapsed">{{ item.label }}</span>
+        </router-link>
+      </nav>
+    </aside>
+
+    <!-- Content -->
+    <main class="content" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+      <router-view />
+    </main>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
+import { useProjectStore } from '../stores/project'
+import { api } from '../api'
+import NfSelect from '../components/NfSelect.vue'
+import {
+  Radio, PanelLeftClose, PanelLeftOpen, Sun, Moon,
+  ChevronDown, LogOut, Bell,
+  LayoutDashboard, Users, MapPin, Shield, Radio as RadioIcon,
+  ClipboardList, UserCog, Link, Package, CalendarClock, Route,
+  Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
+  HardDrive, Server,
+} from 'lucide-vue-next'
+
+const router = useRouter()
+const auth = useAuthStore()
+const projectStore = useProjectStore()
+
+const sidebarCollapsed = ref(false)
+const showUserMenu = ref(false)
+const showNotifPanel = ref(false)
+const isDark = ref(document.documentElement.classList.contains('dark'))
+
+// ── Notifications ──
+const unreadCount = ref(0)
+const notifications = ref([])
+let pollTimer = null
+
+function notifIcon(type) {
+  if (type === 'alarm') return AlertTriangle
+  if (type === 'work_order') return Wrench
+  if (type === 'patrol') return ClipboardList
+  return Bell
+}
+
+function fmtTime(s) {
+  if (!s) return ''
+  return s.replace('T', ' ').replace(/:\d{2}(\.\d+)?Z?$/, '')
+}
+
+async function fetchUnreadCount() {
+  try {
+    const res = await api.get('/api/notifications/unread-count')
+    unreadCount.value = res.count || 0
+  } catch { /* ignore */ }
+}
+
+async function fetchNotifications() {
+  try {
+    const res = await api.get('/api/notifications?page_size=20')
+    notifications.value = res.items || []
+  } catch { notifications.value = [] }
+}
+
+function toggleNotifPanel() {
+  showNotifPanel.value = !showNotifPanel.value
+  if (showNotifPanel.value) fetchNotifications()
+}
+
+async function handleNotifClick(n) {
+  if (!n.read) {
+    try {
+      await api.put(`/api/notifications/${n.id}/read`)
+      n.read = true
+      unreadCount.value = Math.max(0, unreadCount.value - 1)
+    } catch { /* ignore */ }
+  }
+  showNotifPanel.value = false
+  if (n.ref_type === 'work_order') router.push('/work-orders')
+  else if (n.ref_type === 'alarm') router.push('/alarms/realtime')
+  else if (n.ref_type === 'patrol_exception') router.push('/patrol-exceptions')
+}
+
+async function markAllRead() {
+  try {
+    await api.put('/api/notifications/read-all')
+    unreadCount.value = 0
+    notifications.value.forEach(n => n.read = true)
+  } catch { /* ignore */ }
+}
+
+const userInitial = computed(() => {
+  const name = auth.user?.realname || auth.user?.account || '?'
+  return name.charAt(0).toUpperCase()
+})
+
+const roleLabels = { admin: '管理员', service: '服务单位', fire: '消防单位', operator: '运营单位' }
+const roleLabel = computed(() => roleLabels[auth.user?.role] || '')
+
+const menuItems = computed(() => {
+  const items = [
+    { path: '/dashboard', label: '工作台', icon: LayoutDashboard },
+    { path: '/alarms/realtime', label: '实时告警', icon: AlertTriangle },
+    { path: '/alarms/history', label: '历史告警', icon: History },
+    { path: '/devices', label: '设备管理', icon: RadioIcon },
+    { path: '/device-bindings', label: '设备绑定', icon: Link },
+    { path: '/personnel', label: '人员管理', icon: Users },
+    { path: '/map', label: '设备/人员地图', icon: Map },
+    { path: '/map-management', label: '区域管理', icon: Building },
+    { path: '/patrol-routes', label: '巡更点位/路线', icon: Route },
+    { path: '/patrol-plans', label: '巡更计划', icon: CalendarClock },
+    { path: '/patrol-tasks', label: '巡更任务', icon: ClipboardList },
+    { path: '/patrol-exceptions', label: '巡更异常', icon: AlertTriangle },
+    { path: '/work-orders', label: '服务工单', icon: Wrench },
+    { path: '/recordings', label: '录音管理', icon: Mic },
+  ]
+  if (auth.isAdmin) {
+    items.push({ path: '/product-types', label: '产品类型库', icon: Package })
+    items.push({ path: '/alarms/rules', label: '告警规则', icon: SlidersHorizontal })
+    items.push({ path: '/users', label: '账户管理', icon: UserCog })
+    items.push({ path: '/units', label: '单位管理', icon: Building2 })
+    items.push({ path: '/projects', label: '项目管理', icon: Briefcase })
+    items.push({ path: '/drivers', label: '驱动仓库', icon: HardDrive })
+    items.push({ path: '/edge-targets', label: '驱动指派', icon: Server })
+  }
+  return items
+})
+
+function toggleTheme() {
+  isDark.value = !isDark.value
+  document.documentElement.classList.toggle('dark', isDark.value)
+  localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
+}
+
+function handleLogout() {
+  auth.logout()
+  router.push('/login')
+}
+
+// Restore theme
+if (localStorage.getItem('theme') === 'dark') {
+  document.documentElement.classList.add('dark')
+  isDark.value = true
+}
+
+// Close dropdowns on outside click
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.user-menu')) showUserMenu.value = false
+  if (!e.target.closest('.notif-wrap')) showNotifPanel.value = false
+})
+
+const projectOptions = computed(() =>
+  projectStore.projects.map(p => ({ value: p.id, label: p.name }))
+)
+
+function onProjectChange(id) {
+  projectStore.setProject(id)
+}
+
+// Poll unread count every 30s
+onMounted(() => {
+  fetchUnreadCount()
+  pollTimer = setInterval(fetchUnreadCount, 30000)
+  projectStore.fetchProjects()
+})
+onUnmounted(() => {
+  if (pollTimer) clearInterval(pollTimer)
+})
+</script>
+
+<style scoped>
+.layout {
+  min-height: 100vh;
+}
+
+/* ── TopNav ── */
+.topnav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--topnav-h);
+  background: var(--nav-bg);
+  backdrop-filter: blur(20px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  z-index: 100;
+}
+
+.topnav-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.sidebar-toggle {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--duration) var(--ease);
+}
+
+.sidebar-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-icon { color: var(--accent); }
+
+.brand-name {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 2px;
+}
+
+.topnav-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.user-role {
+  font-size: 13px;
+  color: var(--text-3);
+  padding: 4px 10px;
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+}
+
+.theme-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--duration) var(--ease);
+}
+
+.theme-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.user-menu {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  position: relative;
+  transition: background var(--duration) var(--ease);
+}
+
+.user-menu:hover { background: var(--surface); }
+
+.avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.user-name {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.dropdown {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 8px;
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dropdown);
+  min-width: 150px;
+  padding: 6px;
+  z-index: 200;
+}
+
+.dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: all var(--duration) var(--ease);
+}
+
+.dropdown-item:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* ── Sidebar ── */
+.sidebar {
+  position: fixed;
+  top: var(--topnav-h);
+  left: 0;
+  bottom: 0;
+  width: var(--sidebar-w);
+  background: var(--bg);
+  border-right: 1px solid var(--border-light);
+  padding: 16px 12px;
+  transition: width var(--duration) var(--ease);
+  z-index: 90;
+  overflow-x: hidden;
+}
+
+.sidebar.collapsed {
+  width: var(--sidebar-collapsed-w);
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  color: var(--text-2);
+  transition: all var(--duration) var(--ease);
+  white-space: nowrap;
+}
+
+.nav-item:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.nav-item.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.nav-label {
+  overflow: hidden;
+}
+
+/* ── Content ── */
+/* 固定视口:window 不滚,内部 PageLayout 自己管滚动 */
+.content {
+  position: fixed;
+  top: var(--topnav-h);
+  left: var(--sidebar-w);
+  right: 0;
+  bottom: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: left var(--duration) var(--ease);
+  background: var(--bg);
+}
+
+.content.sidebar-collapsed {
+  left: var(--sidebar-collapsed-w);
+}
+
+/* 让直接子 view (router-view 的组件) 占满 content */
+.content > * {
+  flex: 1;
+  min-height: 0;
+}
+
+/* ── Notification Bell ── */
+.notif-wrap {
+  position: relative;
+}
+
+.notif-badge {
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--danger, #ef4444);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  line-height: 1;
+}
+
+.notif-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 360px;
+  max-height: 440px;
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dropdown);
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+}
+
+.notif-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.notif-panel-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.notif-mark-all {
+  font-size: 13px;
+  color: var(--accent);
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.notif-mark-all:hover {
+  background: var(--accent-bg);
+}
+
+.notif-list {
+  overflow-y: auto;
+  flex: 1;
+}
+
+.notif-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  cursor: pointer;
+  transition: background var(--duration) var(--ease);
+  position: relative;
+}
+
+.notif-item:hover {
+  background: var(--surface);
+}
+
+.notif-item.unread {
+  background: var(--surface-hover, rgba(0,0,0,0.02));
+}
+
+.notif-icon-wrap {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.notif-icon-wrap.alarm {
+  background: var(--danger-bg, #fef2f2);
+  color: var(--danger, #ef4444);
+}
+
+.notif-icon-wrap.work_order {
+  background: var(--accent-bg, #eff6ff);
+  color: var(--accent, #3b82f6);
+}
+
+.notif-icon-wrap.patrol {
+  background: var(--warning-bg, #fffbeb);
+  color: var(--warning, #f59e0b);
+}
+
+.notif-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.notif-title {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notif-time {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+
+.notif-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, #3b82f6);
+  flex-shrink: 0;
+  margin-top: 6px;
+}
+
+.notif-empty {
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 14px;
+}
+</style>

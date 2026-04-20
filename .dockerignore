@@ -1,0 +1,10 @@
+__pycache__
+*.pyc
+.git
+screenshots
+docs
+venv
+.env
+.claude
+frontend/node_modules
+frontend/dist

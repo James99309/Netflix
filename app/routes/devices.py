@@ -1,0 +1,439 @@
+from datetime import datetime, timezone
+from flask import Blueprint, request, jsonify
+from flask_jwt_extended import verify_jwt_in_request, get_jwt
+from app.extensions import db
+from app.models import Device, ProductType, DeviceBinding, DeviceParamValue, Driver, DriverParam, DriverAlarmCode
+from app.utils.auth import login_required, role_required
+from app.utils.comm_log_hook import log_edge_inbound
+from app.utils.data_scope import apply_project_scope
+from sqlalchemy import and_, or_
+
+bp = Blueprint('devices', __name__)
+
+
+# ── Devices ──────────────────────────────────────────────────────────
+
+@bp.route('/api/devices', methods=['GET'])
+def list_devices():
+    # Optional JWT: edge_gateway tokens get auto-scoped to their project_id
+    # and receive soft-deleted rows when ?since= is used (so they can prune).
+    verify_jwt_in_request(optional=True)
+    claims = get_jwt() or {}
+    is_edge = claims.get('role') == 'edge_gateway' and claims.get('type') == 'service_account'
+
+    since = request.args.get('since')  # ISO-8601; edges use this for incremental sync
+
+    q = Device.query
+    if since and is_edge:
+        # Edge incremental pull: include soft-deleted rows so edge can mirror deletes.
+        try:
+            since_dt = datetime.fromisoformat(since)
+        except ValueError:
+            return jsonify({'error': 'invalid since timestamp'}), 400
+        q = q.filter(or_(Device.updated_at > since_dt, Device.deleted_at > since_dt))
+    else:
+        q = q.filter(Device.deleted_at.is_(None))
+
+    if is_edge:
+        # Ignore client-supplied project_id — edge sees only its own project.
+        if claims.get('project_id') is None:
+            return jsonify({'error': 'edge service account missing project_id'}), 403
+        q = q.filter(Device.project_id == claims['project_id'])
+    else:
+        if request.args.get('project_id'):
+            q = q.filter_by(project_id=int(request.args['project_id']))
+        q = apply_project_scope(q, Device.project_id)
+
+    if request.args.get('system_id'):
+        q = q.filter_by(system_id=int(request.args['system_id']))
+    if request.args.get('area_id'):
+        q = q.filter_by(area_id=int(request.args['area_id']))
+    if request.args.get('type'):
+        q = q.filter_by(device_type=request.args['type'])
+    if request.args.get('status'):
+        q = q.filter_by(status=request.args['status'])
+    return jsonify([d.to_dict() for d in q.all()])
+
+
+LEGACY_DEVICE_FIELDS = (
+    'parent_id', 'sn', 'device_code', 'device_ip', 'device_port',
+    'device_channel_id', 'address', 'location_index', 'location_image',
+    'is_online', 'active_time', 'remark', 'tag', 'sort_order',
+    'project_id', 'system_id', 'zone_id', 'alarm_type_config',
+    'cabinet_no', 'cabinet_sub_no', 'cradle_charger_type',
+)
+
+
+@bp.route('/api/devices', methods=['POST'])
+@role_required('admin', 'service', 'edge_gateway')
+def create_device():
+    data = request.get_json() or {}
+    for req in ('name', 'type'):
+        if not data.get(req):
+            return jsonify({'error': f'{req} required'}), 400
+    pos = data.get('pos', [None, None])
+    indoor = data.get('indoorPos')
+    # API key → DB column aliases: the frontend still sends 'icon',
+    # 'location_desc', 'product_type_id' but the DB columns are renamed.
+    d = Device(
+        name=data['name'],
+        device_type=data['type'],
+        status=data.get('status', 'offline'),
+        device_image=data.get('icon', 'radio'),
+        location=data.get('location_desc'),
+        position_lng=pos[0], position_lat=pos[1],
+        area_id=data.get('area_id'),
+        floor_id=data.get('floor_id'),
+        indoor_pos_x=indoor[0] if indoor else None,
+        indoor_pos_y=indoor[1] if indoor else None,
+        device_type_id=data.get('product_type_id'),
+    )
+    for key in LEGACY_DEVICE_FIELDS:
+        if key in data:
+            setattr(d, key, data[key])
+    db.session.add(d)
+    db.session.commit()
+    return jsonify(d.to_dict()), 201
+
+
+@bp.route('/api/devices/<int:did>', methods=['PUT'])
+@role_required('admin', 'service', 'edge_gateway')
+def update_device(did):
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first_or_404()
+    data = request.get_json()
+    if 'name' in data:
+        d.name = data['name']
+    if 'status' in data:
+        d.status = data['status']
+    if 'icon' in data:                   # API 'icon' → DB device_image
+        d.device_image = data['icon']
+    if 'location_desc' in data:          # API 'location_desc' → DB location
+        d.location = data['location_desc']
+    if 'type' in data:
+        d.device_type = data['type']
+    if 'pos' in data:
+        d.position_lng, d.position_lat = data['pos']
+    if 'area_id' in data:
+        d.area_id = data['area_id']
+    if 'floor_id' in data:
+        d.floor_id = data['floor_id']
+    if 'indoorPos' in data:
+        ip = data['indoorPos']
+        d.indoor_pos_x = ip[0] if ip else None
+        d.indoor_pos_y = ip[1] if ip else None
+    if 'product_type_id' in data:        # API 'product_type_id' → DB device_type_id
+        d.device_type_id = data['product_type_id']
+    for key in LEGACY_DEVICE_FIELDS:
+        if key in data:
+            setattr(d, key, data[key])
+    db.session.commit()
+    return jsonify(d.to_dict())
+
+
+@bp.route('/api/devices/<int:did>', methods=['DELETE'])
+@login_required
+def delete_device(did):
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first_or_404()
+    d.deleted_at = datetime.now(timezone.utc)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+# Edge gateway heartbeat: update by device_code (cloud-side id unknown to edge).
+# Only status fields are writable — no schema-level mutation over this path.
+_BY_CODE_ALLOWED = {'is_online', 'status', 'active_time', 'sn', 'mn'}
+
+
+@bp.route('/api/devices/by-code/<string:code>', methods=['PATCH'])
+@role_required('admin', 'service', 'edge_gateway')
+@log_edge_inbound
+def patch_device_by_code(code):
+    d = Device.query.filter_by(device_code=code).filter(Device.deleted_at.is_(None)).first()
+    if not d:
+        return jsonify({'error': 'device not found'}), 404
+    data = request.get_json() or {}
+    touched = []
+    for k, v in data.items():
+        if k in _BY_CODE_ALLOWED:
+            setattr(d, k, v)
+            touched.append(k)
+    if not touched:
+        return jsonify({'error': 'no allowed fields provided', 'allowed': sorted(_BY_CODE_ALLOWED)}), 400
+    db.session.commit()
+    return jsonify(d.to_dict())
+
+
+# Edge gateway uploads per-device param values (upsert by param_code).
+# Expected body:
+#   {"params": [{"paramCode": "V_XDDK", "paramName": "...", "value": "25000", "unit": "Hz"}, ...],
+#    "device_ip":  "192.168.2.21",     // 可选, 用于 code 自愈
+#    "device_type": "channel_machine"  // 可选, 辅助去歧义}
+@bp.route('/api/devices/by-code/<string:code>/params', methods=['POST'])
+@role_required('admin', 'service', 'edge_gateway')
+@log_edge_inbound
+def upsert_device_params_by_code(code):
+    body = request.get_json(silent=True) or {}
+    params = body.get('params') or []
+    if not isinstance(params, list):
+        return jsonify({'error': 'params must be array'}), 400
+
+    d = Device.query.filter_by(device_code=code).filter(Device.deleted_at.is_(None)).first()
+
+    # Fallback 自愈:code 找不到时,按 device_ip(body 提供) 回查已有设备并更新 device_code。
+    # 场景:边缘 device 记录重建/uuid 变化 → 平台 device_code 不再对齐 → 原本 404,现在自动对齐。
+    if not d:
+        fallback_ip = body.get('device_ip')
+        if fallback_ip:
+            q = Device.query.filter_by(device_ip=fallback_ip).filter(Device.deleted_at.is_(None))
+            matched = q.all()
+            if len(matched) == 1:
+                d = matched[0]
+                old_code = d.device_code
+                d.device_code = code
+                d.updated_at = datetime.now(timezone.utc)
+                db.session.flush()
+                import logging
+                logging.getLogger(__name__).info(
+                    'device_code self-heal id=%s ip=%s: %s → %s',
+                    d.id, fallback_ip, old_code, code,
+                )
+            elif len(matched) > 1:
+                # 同 IP 多条,无法自动选 — 保守返回 404 让人介入
+                import logging
+                logging.getLogger(__name__).warning(
+                    'device_code self-heal ambiguous: ip=%s matched %d devices, need manual align',
+                    fallback_ip, len(matched),
+                )
+
+    if not d:
+        return jsonify({'error': 'device not found', 'code': code,
+                        'fallback_ip': body.get('device_ip')}), 404
+
+    upserted = 0
+    for item in params:
+        if not isinstance(item, dict):
+            continue
+        code_v = item.get('paramCode') or item.get('param_code')
+        if not code_v:
+            continue
+        pv = DeviceParamValue.query.filter_by(device_id=d.id, param_code=code_v).first()
+        if pv is None:
+            pv = DeviceParamValue(device_id=d.id, param_code=code_v)
+            db.session.add(pv)
+        # Non-None update only — skip keys absent to avoid wiping.
+        if 'paramName' in item or 'param_name' in item:
+            pv.param_name = item.get('paramName') or item.get('param_name') or pv.param_name
+        if 'value' in item:
+            pv.value = None if item.get('value') is None else str(item.get('value'))
+        if 'unit' in item:
+            pv.unit = item.get('unit') or pv.unit
+        upserted += 1
+    db.session.commit()
+    return jsonify({'upserted': upserted})
+
+
+# Aggregate driver + params (defs + current values) + alarm types for a device.
+# Used by the device detail drawer's 驱动基本信息 / 设备参数 / 告警 tabs.
+@bp.route('/api/devices/<int:did>/driver-info', methods=['GET'])
+@login_required
+def device_driver_info(did):
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first_or_404()
+
+    # Resolve product model → find driver whose device_models JSON contains this model
+    model = None
+    if d.device_type_id:
+        pt = ProductType.query.get(d.device_type_id)
+        if pt:
+            model = pt.model or pt.name
+
+    driver = None
+    params_def = []
+    alarms_def = []
+    if model:
+        # Latest non-deleted Driver whose device_models array contains `model`.
+        drivers = Driver.query.filter(Driver.deleted_at.is_(None)).order_by(Driver.uploaded_at.desc()).all()
+        matched = next((drv for drv in drivers if (drv.device_models or []) and model in drv.device_models), None)
+        if matched:
+            driver = matched
+            params_def = DriverParam.query.filter_by(driver_id=matched.id).all()
+            alarms_def = DriverAlarmCode.query.filter_by(driver_id=matched.id).all()
+
+    # Current values for this device (keyed by param_code)
+    pvs = {pv.param_code: pv for pv in DeviceParamValue.query.filter_by(device_id=d.id).all()}
+
+    # Optionally attach XML drive metadata by quick parse (same as driver_manifest).
+    xml_drive = {}
+    if driver:
+        try:
+            import tempfile as _tempfile
+            import shutil as _shutil
+            from app.utils.driver_xml import extract_meta_from_zip, parse_device_xml
+            scratch = _tempfile.mkdtemp(prefix='drv-devinfo-')
+            try:
+                meta = extract_meta_from_zip(driver.file_path, scratch)
+                if meta.get('device_xml'):
+                    parsed = parse_device_xml(meta['device_xml'])
+                    xml_drive = parsed.get('drive', {}) or {}
+            finally:
+                _shutil.rmtree(scratch, ignore_errors=True)
+        except Exception:
+            pass
+
+    driver_out = None
+    if driver:
+        driver_out = {
+            'id': driver.id,
+            'name': driver.name,
+            'version': driver.version,
+            'description': driver.description,
+            'spring_port': driver.spring_port,
+            'application_name': driver.application_name,
+            'device_models': driver.device_models or [],
+            'xml_name': xml_drive.get('name') or driver.name,
+            'xml_code': xml_drive.get('code'),
+            'unique_key': xml_drive.get('uniqueKey'),
+            'driver_version': xml_drive.get('driVersion') or driver.version,
+            'xml_port': xml_drive.get('port'),
+            'drive_type': xml_drive.get('driveType'),
+            'xml_description': xml_drive.get('description') or driver.description,
+        }
+
+    params_out = []
+    for p in params_def:
+        pv = pvs.get(p.param_code)
+        d_ = p.to_dict()
+        d_['current_value'] = pv.value if pv else None
+        d_['value_updated_at'] = pv.updated_at.isoformat() if pv and pv.updated_at else None
+        params_out.append(d_)
+
+    return jsonify({
+        'device_id': d.id,
+        'matched_model': model,
+        'driver': driver_out,
+        'params': params_out,
+        'alarms': [a.to_dict() for a in alarms_def],
+    })
+
+
+# ── Product Types ─────────────────────────────────────────────────
+
+@bp.route('/api/product-types', methods=['GET'])
+def list_product_types():
+    q = ProductType.query.filter(ProductType.deleted_at.is_(None))
+    if request.args.get('product_type'):
+        q = q.filter_by(product_type=request.args['product_type'])
+    if request.args.get('brand'):
+        q = q.filter(ProductType.brand.ilike(f"%{request.args['brand']}%"))
+    if request.args.get('q'):
+        search = f"%{request.args['q']}%"
+        q = q.filter(
+            db.or_(
+                ProductType.name.ilike(search),
+                ProductType.model.ilike(search),
+                ProductType.mn.ilike(search),
+                ProductType.brand.ilike(search),
+            )
+        )
+    return jsonify([p.to_dict() for p in q.order_by(ProductType.id).all()])
+
+
+@bp.route('/api/product-types', methods=['POST'])
+@role_required('admin')
+def create_product_type():
+    data = request.get_json()
+    pt = ProductType(
+        product_type=data['product_type'],
+        name=data['name'],
+        model=data.get('model'),
+        brand=data.get('brand'),
+        mn=data.get('mn'),
+        spec=data.get('spec'),
+        description=data.get('description'),
+    )
+    db.session.add(pt)
+    db.session.commit()
+    return jsonify(pt.to_dict()), 201
+
+
+@bp.route('/api/product-types/<int:pt_id>', methods=['PUT'])
+@role_required('admin')
+def update_product_type(pt_id):
+    pt = ProductType.query.filter_by(id=pt_id).filter(
+        ProductType.deleted_at.is_(None)
+    ).first_or_404()
+    data = request.get_json()
+    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description'):
+        if key in data:
+            setattr(pt, key, data[key])
+    db.session.commit()
+    return jsonify(pt.to_dict())
+
+
+@bp.route('/api/product-types/<int:pt_id>', methods=['DELETE'])
+@role_required('admin')
+def delete_product_type(pt_id):
+    """软删除产品型号。
+
+    历史上这里是物理删除，导致 `devices.device_type_id` 出现孤立行。
+    改软删后由查询端过滤。
+    """
+    pt = ProductType.query.filter_by(id=pt_id).filter(
+        ProductType.deleted_at.is_(None)
+    ).first_or_404()
+    pt.deleted_at = datetime.now(timezone.utc)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+# ── Device Bindings ───────────────────────────────────────────
+
+@bp.route('/api/device-bindings', methods=['GET'])
+def list_device_bindings():
+    q = DeviceBinding.query.filter(DeviceBinding.unbound_at.is_(None))
+    if request.args.get('personnel_id'):
+        q = q.filter_by(personnel_id=int(request.args['personnel_id']))
+    if request.args.get('device_id'):
+        q = q.filter_by(device_id=int(request.args['device_id']))
+    return jsonify([b.to_dict() for b in q.order_by(DeviceBinding.bound_at.desc()).all()])
+
+
+@bp.route('/api/device-bindings', methods=['POST'])
+@login_required
+def create_device_binding():
+    data = request.get_json()
+    personnel_id = data['personnel_id']
+    device_id = data['device_id']
+    existing = DeviceBinding.query.filter_by(
+        device_id=device_id, unbound_at=None
+    ).first()
+    if existing:
+        return jsonify({'error': 'Device already bound', 'binding_id': existing.id}), 409
+    binding = DeviceBinding(
+        personnel_id=personnel_id,
+        device_id=device_id,
+    )
+    db.session.add(binding)
+    db.session.commit()
+    return jsonify(binding.to_dict()), 201
+
+
+@bp.route('/api/device-bindings/<int:bid>', methods=['PUT'])
+@login_required
+def update_device_binding(bid):
+    binding = DeviceBinding.query.get_or_404(bid)
+    data = request.get_json()
+    if 'personnel_id' in data:
+        binding.personnel_id = data['personnel_id']
+    if 'device_id' in data:
+        binding.device_id = data['device_id']
+    db.session.commit()
+    return jsonify(binding.to_dict())
+
+
+@bp.route('/api/device-bindings/<int:bid>/unbind', methods=['POST'])
+@login_required
+def unbind_device(bid):
+    binding = DeviceBinding.query.get_or_404(bid)
+    binding.unbound_at = datetime.now(timezone.utc)
+    db.session.commit()
+    return jsonify(binding.to_dict())
