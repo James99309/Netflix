@@ -174,6 +174,24 @@ def create_service_account():
     return jsonify(resp), 201
 
 
+@bp.route('/api/admin/service-accounts/<int:sa_id>', methods=['PATCH'])
+@role_required('admin')
+def update_service_account(sa_id):
+    """更新 service_account 的可变字段 (当前支持 enabled).
+
+    body: {"enabled": true|false}
+    """
+    sa = ServiceAccount.query.filter_by(id=sa_id, deleted_at=None).first_or_404()
+    data = request.get_json(silent=True) or {}
+    if 'enabled' in data:
+        sa.enabled = bool(data['enabled'])
+        db.session.commit()
+        _audit('toggle_service_account',
+               f'sa={sa.id} name={sa.name} enabled={sa.enabled}',
+               sa.id)
+    return jsonify(sa.to_dict())
+
+
 @bp.route('/api/admin/service-accounts/<int:sa_id>', methods=['DELETE'])
 @role_required('admin')
 def disable_service_account(sa_id):

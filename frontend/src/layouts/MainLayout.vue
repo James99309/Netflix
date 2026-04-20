@@ -206,6 +206,7 @@ const menuItems = computed(() => {
     items.push({ path: '/users', label: '账户管理', icon: UserCog })
     items.push({ path: '/units', label: '单位管理', icon: Building2 })
     items.push({ path: '/projects', label: '项目管理', icon: Briefcase })
+    items.push({ path: '/gateways', label: '网关列表', icon: Server })
     items.push({ path: '/drivers', label: '驱动仓库', icon: HardDrive })
     items.push({ path: '/edge-targets', label: '驱动指派', icon: Server })
   }

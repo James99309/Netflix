@@ -31,6 +31,9 @@ const routes = [
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
       { path: 'units', name: 'UnitManagement', component: () => import('../views/UnitManagement.vue'), meta: { title: '单位管理', role: 'admin' } },
       { path: 'projects', name: 'ProjectManagement', component: () => import('../views/ProjectManagement.vue'), meta: { title: '项目管理', role: 'admin' } },
+      // G-010: 网关管理模块
+      { path: 'gateways', name: 'Gateways', component: () => import('../views/Gateways.vue'), meta: { title: '网关列表', role: 'admin' } },
+      { path: 'gateways/:id', name: 'GatewayDetail', component: () => import('../views/GatewayDetail.vue'), meta: { title: '网关详情', role: 'admin' } },
       { path: 'drivers', name: 'Drivers', component: () => import('../views/Drivers.vue'), meta: { title: '驱动仓库', role: 'admin' } },
       { path: 'edge-targets', name: 'EdgeTargets', component: () => import('../views/EdgeTargets.vue'), meta: { title: '驱动指派', role: 'admin' } },
     ],

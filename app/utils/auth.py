@@ -1,5 +1,6 @@
+from datetime import datetime, timezone
 from functools import wraps
-from flask import jsonify
+from flask import jsonify, request
 from flask_jwt_extended import get_jwt, verify_jwt_in_request
 
 
@@ -52,6 +53,20 @@ def role_required(*roles):
                 ).first()
                 if not sa:
                     return jsonify({'error': 'service account disabled'}), 403
+                # G-009: 每次 API 调用更新 last_used_at (去抖: >30s 才 commit,避免每请求 UPDATE)
+                # 修复之前只在换 token 时更新的 bug,这导致 last_used_at 是 12h 粒度,
+                # UI 用它判定在线/离线会误报离线。
+                now = datetime.now(timezone.utc)
+                last = sa.last_used_at
+                # DB 里 TIMESTAMP WITHOUT TIME ZONE 存的是 naive UTC,
+                # 比较前必须统一时区 (naive-naive 或 aware-aware)
+                if last and last.tzinfo is None:
+                    last = last.replace(tzinfo=timezone.utc)
+                if not last or (now - last).total_seconds() > 10:
+                    sa.last_used_at = now
+                    sa.last_used_ip = request.remote_addr or sa.last_used_ip
+                    from app.extensions import db
+                    db.session.commit()
             return fn(*args, **kwargs)
         return wrapper
     return decorator
