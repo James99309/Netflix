@@ -22,6 +22,11 @@
             />
           </span>
 
+          <select class="ctrl" v-model="filters.type_id" @change="reload">
+            <option :value="''">全部类型</option>
+            <option v-for="t in options.types" :key="t.id" :value="t.id">{{ t.name }}</option>
+          </select>
+
           <select class="ctrl" v-model="filters.edge_id" @change="reload">
             <option :value="''">全部网关</option>
             <option v-for="e in options.edges" :key="e.id" :value="e.id">{{ e.name }}</option>
@@ -50,10 +55,16 @@
           </button>
         </div>
 
-        <button class="ctrl ctrl-primary" @click="openUploadDialog()">
-          <Plus :size="14" />
-          上传驱动
-        </button>
+        <div style="display:flex; gap:8px">
+          <button class="ctrl ctrl-ghost" @click="typesDialogVisible = true">
+            <SlidersHorizontal :size="14" />
+            类型管理
+          </button>
+          <button class="ctrl ctrl-primary" @click="openUploadDialog()">
+            <Plus :size="14" />
+            上传驱动
+          </button>
+        </div>
       </div>
 
       <!-- 工具栏:第二行(可折叠) -->
@@ -100,8 +111,10 @@
         <thead>
           <tr>
             <th class="col-toggle"></th>
+            <th class="col-type">类型</th>
             <th class="col-name">驱动名</th>
             <th class="col-latest">最新版本</th>
+            <th class="col-desc">版本描述</th>
             <th class="col-num">版本数</th>
             <th class="col-model">设备型号</th>
             <th class="col-port">端口</th>
@@ -111,24 +124,32 @@
         </thead>
         <tbody>
           <template v-if="loading">
-            <tr><td colspan="9" class="state-cell">加载中…</td></tr>
+            <tr><td colspan="10" class="state-cell">加载中…</td></tr>
           </template>
           <template v-else-if="!items.length">
-            <tr><td colspan="9" class="state-cell">
+            <tr><td colspan="10" class="state-cell">
               <HardDrive :size="32" style="opacity:0.4" />
               <p style="margin-top:8px">暂无数据</p>
             </td></tr>
           </template>
+          <!-- 列数合计 10: toggle/type/name/latest/desc/num/model/port/time/targets -->
           <template v-else>
             <template v-for="row in items" :key="row.name">
-              <tr class="row-main" :class="{ expanded: expanded[row.name] }">
+              <tr class="row-main" :class="{ expanded: expanded[row.driver_id] }">
                 <td class="col-toggle">
-                  <button class="toggle-btn" @click="toggleRow(row.name)">
-                    <ChevronRight :size="14" :class="{ 'rot-90': expanded[row.name] }" />
+                  <button class="toggle-btn" @click="toggleRow(row.driver_id)">
+                    <ChevronRight :size="14" :class="{ 'rot-90': expanded[row.driver_id] }" />
                   </button>
                 </td>
+                <td class="col-type">
+                  <span class="pill">{{ row.type_name || '—' }}</span>
+                </td>
                 <td class="col-name"><strong>{{ row.name }}</strong></td>
-                <td class="col-latest num">v{{ row.latest_version }}</td>
+                <td class="col-latest num">v{{ fmtVer(row.latest_version) }}</td>
+                <td class="col-desc">
+                  <span v-if="row.latest_description" :title="row.latest_description" class="desc-text">{{ row.latest_description }}</span>
+                  <span v-else class="muted">—</span>
+                </td>
                 <td class="col-num num">{{ row.version_count }}</td>
                 <td class="col-model">
                   <span v-if="row.device_models?.length" class="pill">{{ row.device_models.join(', ') }}</span>
@@ -147,21 +168,26 @@
               </tr>
 
               <!-- 展开区:每个版本一行,与主行列对齐,无子表头 -->
-              <template v-if="expanded[row.name]">
-                <tr v-if="!detail[row.name]" class="row-version">
+              <template v-if="expanded[row.driver_id]">
+                <tr v-if="!detail[row.driver_id]" class="row-version">
                   <td class="col-toggle"></td>
-                  <td colspan="7" class="exp-loading">加载中…</td>
+                  <td colspan="9" class="exp-loading">加载中…</td>
                 </tr>
                 <template v-else>
-                  <tr v-if="!detail[row.name].versions.length" class="row-version">
+                  <tr v-if="!detail[row.driver_id].versions.length" class="row-version">
                     <td class="col-toggle"></td>
-                    <td colspan="7" class="muted">暂无版本</td>
+                    <td colspan="9" class="muted">暂无版本</td>
                   </tr>
-                  <tr v-for="v in detail[row.name].versions" :key="v.id" class="row-version">
+                  <tr v-for="v in detail[row.driver_id].versions" :key="v.id" class="row-version">
                     <td class="col-toggle"></td>
+                    <td class="col-type muted">{{ row.type_name }}</td>
                     <td class="col-name">{{ row.name }}</td>
-                    <td class="col-latest num">v{{ v.version }}</td>
-                    <td class="col-num num">{{ targetsOfVersion(row.name, v.version).length }}</td>
+                    <td class="col-latest num">v{{ fmtVer(v.version) }}</td>
+                    <td class="col-desc">
+                      <span v-if="v.description" :title="v.description" class="desc-text">{{ v.description }}</span>
+                      <span v-else class="muted">—</span>
+                    </td>
+                    <td class="col-num num">{{ targetsOfVersion(row.driver_id, v.version).length }}</td>
                     <td class="col-model">
                       <span v-if="row.device_models?.length" class="pill">{{ row.device_models.join(', ') }}</span>
                       <span v-else class="muted">—</span>
@@ -171,12 +197,12 @@
                     <td class="col-targets">
                       <div class="targets-with-ops">
                         <span class="gateway-list">
-                          <template v-if="targetsOfVersion(row.name, v.version).length">
-                            <span v-for="(t, i) in targetsOfVersion(row.name, v.version)"
+                          <template v-if="targetsOfVersion(row.driver_id, v.version).length">
+                            <span v-for="(t, i) in targetsOfVersion(row.driver_id, v.version)"
                                   :key="t.id" class="gw-item">
                               <span class="status-dot" :class="statusClass(t.status)"
                                     :title="statusLabel(t.status)"></span>
-                              {{ t.edge_name || '—' }}<span v-if="i < targetsOfVersion(row.name, v.version).length - 1">, </span>
+                              {{ t.edge_name || '—' }}<span v-if="i < targetsOfVersion(row.driver_id, v.version).length - 1">, </span>
                             </span>
                           </template>
                           <span v-else class="muted">—</span>
@@ -184,7 +210,7 @@
                         <span class="row-actions">
                           <button class="action-link" @click="viewDetailById(v.id)">详情</button>
                           <button class="action-link" @click="downloadById(v.id)">下载</button>
-                          <button class="action-link danger" @click="confirmDelete(v, row.name)">删除</button>
+                          <button class="action-link danger" @click="confirmDelete(v, row.driver_id)">删除</button>
                         </span>
                       </div>
                     </td>
@@ -208,104 +234,110 @@
       />
     </template>
 
-    <!-- 上传对话框 -->
-    <div class="dialog-mask" v-if="uploadDialogVisible" @click.self="uploadDialogVisible = false">
+    <!-- 驱动版本详情抽屉 -->
+    <DriverDetailDrawer
+      v-model:visible="detailVisible"
+      :data="detailData"
+      @download="downloadById"
+    />
+
+    <!-- 严格删除对话框 -->
+    <div class="dialog-mask" v-if="deleteConfirmVisible" @click.self="closeDelete()">
       <div class="dialog">
         <div class="dialog-header">
-          <h3>上传驱动</h3>
-          <button class="btn-icon" @click="uploadDialogVisible = false"><X :size="18" /></button>
-        </div>
-        <form @submit.prevent="doUpload" class="dialog-body">
-          <div class="form-row">
-            <label>驱动名称 <span class="required">*</span></label>
-            <input v-model="upload.name" class="ctrl" style="width:100%; height:36px"
-                   placeholder="如 channel_machine" :disabled="!!upload.lockedName" />
-            <p class="hint-sm">同名驱动新版本会并存,不覆盖。</p>
-          </div>
-          <div class="form-row">
-            <label>版本号 <span class="required">*</span></label>
-            <input v-model="upload.version" class="ctrl" style="width:100%; height:36px" placeholder="如 1.0.0" />
-          </div>
-          <div class="form-row">
-            <label>描述</label>
-            <input v-model="upload.description" class="ctrl" style="width:100%; height:36px" placeholder="可选" />
-          </div>
-          <div class="form-row">
-            <label>.driver ZIP <span class="required">*</span></label>
-            <input ref="fileInput" type="file" accept=".zip,.driver"
-                   @change="onFile" class="ctrl" style="width:100%; height:36px; padding-top:6px" />
-            <p class="hint-sm" v-if="upload.fileName">已选: {{ upload.fileName }}</p>
-          </div>
-          <div class="dialog-footer">
-            <button type="button" class="ctrl ctrl-ghost" @click="uploadDialogVisible = false">取消</button>
-            <button type="submit" class="ctrl ctrl-primary" :disabled="uploading">
-              {{ uploading ? '上传中…' : '上传' }}
-            </button>
-          </div>
-          <div class="form-error" v-if="formError">{{ formError }}</div>
-        </form>
-      </div>
-    </div>
-
-    <!-- 详情对话框 -->
-    <div class="dialog-mask" v-if="detailVisible" @click.self="detailVisible = false">
-      <div class="dialog dialog-wide">
-        <div class="dialog-header">
-          <h3>{{ detailData?.name }} <span class="num muted">v{{ detailData?.version }}</span></h3>
-          <button class="btn-icon" @click="detailVisible = false"><X :size="18" /></button>
+          <h3>删除驱动版本</h3>
+          <button class="btn-icon" @click="closeDelete()"><X :size="18" /></button>
         </div>
         <div class="dialog-body">
-          <div class="meta-grid">
-            <div><label>SHA256</label><div class="num mono">{{ detailData?.sha256 }}</div></div>
-            <div>
-              <label>Spring Port</label>
-              <div class="num">{{ detailData?.spring_port || '—' }}</div>
-              <div class="hint-sm">驱动声明值;以边缘实际监听为准</div>
-            </div>
-            <div><label>App Name</label><div class="mono">{{ detailData?.application_name || '—' }}</div></div>
-            <div><label>文件大小</label><div class="num">{{ formatBytes(detailData?.file_size) }}</div></div>
+          <div class="del-head">
+            <span class="del-name">{{ deletingDriver?.name }}</span>
+            <span class="num del-ver">v{{ deletingDriver?.version }}</span>
           </div>
 
-          <h4 class="section-title">告警码 ({{ detailData?.alarms?.length || 0 }})</h4>
-          <div class="sub-table" v-if="detailData?.alarms?.length">
-            <div class="sub-row sub-head"><span>code</span><span>name</span></div>
-            <div v-for="a in detailData.alarms" :key="a.id" class="sub-row">
-              <span class="mono">{{ a.code }}</span>
-              <span>{{ a.name }}</span>
-            </div>
+          <div v-if="deletePreviewLoading" class="hint-sm" style="padding:16px 0">
+            正在加载影响范围…
           </div>
-          <div v-else class="hint-sm">无</div>
 
-          <h4 class="section-title">参数 ({{ detailData?.params?.length || 0 }})</h4>
-          <div class="sub-table" v-if="detailData?.params?.length">
-            <div class="sub-row sub-head sub-row-5">
-              <span>code</span><span>name</span><span>type</span><span>r/w</span><span>unit</span>
+          <template v-else-if="deletePreview">
+            <div class="del-stat" :class="{ clean: deletePreview.affected_count === 0 }">
+              <template v-if="deletePreview.affected_count === 0">
+                <span class="dot ok"></span> 该版本当前未被任何网关指派,可直接删除。
+              </template>
+              <template v-else>
+                <span class="dot warn"></span>
+                该版本正被
+                <strong>{{ deletePreview.affected_count }}</strong>
+                个网关引用,强制删除将同步取消下列指派。
+              </template>
             </div>
-            <div v-for="p in detailData.params" :key="p.id" class="sub-row sub-row-5">
-              <span class="mono">{{ p.param_code }}</span>
-              <span>{{ p.param_name || '—' }}</span>
-              <span>{{ p.val_type || '—' }}</span>
-              <span>{{ p.power_rw || '—' }}</span>
-              <span>{{ p.unit || '—' }}</span>
+
+            <div v-if="deletePreview.is_only_version" class="del-stat" style="margin-top:8px">
+              <span class="dot warn"></span> 这是 <strong>{{ deletePreview.name }}</strong> 的唯一版本,删除后该驱动将整体不可用。
             </div>
+
+            <div v-if="deletePreview.affected.length" class="del-list">
+              <div class="del-list-head">受影响网关</div>
+              <div v-for="a in deletePreview.affected" :key="a.target_id" class="del-list-row">
+                <span class="status-dot" :class="statusClass(a.status)"></span>
+                <span class="del-edge">{{ a.edge_name }}</span>
+                <span class="num muted">#{{ a.edge_sa_id }}</span>
+                <span class="pill">{{ statusLabel(a.status) }}</span>
+              </div>
+            </div>
+
+            <div v-if="deletePreview.affected_count > 0" class="del-confirm">
+              <label class="del-check">
+                <input type="checkbox" v-model="deleteAck" />
+                我已知悉并将同步取消上述网关上的指派
+              </label>
+              <div class="form-row" style="margin-bottom:0">
+                <label>请输入驱动名 <span class="mono">{{ deletePreview.name }}</span> 以确认</label>
+                <input v-model="deleteNameEcho" class="ctrl" style="width:100%; height:36px"
+                       :placeholder="deletePreview.name" />
+              </div>
+            </div>
+          </template>
+
+          <div v-if="deleteError" class="form-error" style="margin-top:12px">{{ deleteError }}</div>
+
+          <div class="dialog-footer">
+            <button type="button" class="ctrl ctrl-ghost" :disabled="deleting" @click="closeDelete()">取消</button>
+            <button v-if="deletePreview?.affected_count === 0"
+                    type="button" class="ctrl ctrl-danger"
+                    :disabled="deleting || !deletePreview"
+                    @click="doDelete(false)">
+              {{ deleting ? '删除中…' : '删除' }}
+            </button>
+            <button v-else
+                    type="button" class="ctrl ctrl-danger"
+                    :disabled="deleting || !canForceDelete"
+                    @click="doDelete(true)">
+              {{ deleting ? '执行中…' : '强制删除并级联取消指派' }}
+            </button>
           </div>
-          <div v-else class="hint-sm">无</div>
         </div>
       </div>
     </div>
 
-    <NfConfirm
-      v-model:visible="deleteConfirmVisible"
-      title="确认删除驱动"
-      :message="`确定删除 ${deletingDriver?.name} v${deletingDriver?.version}？已被任何边缘指派则会拒绝。`"
-      confirm-text="删除"
-      @confirm="doDelete"
+    <!-- 驱动类型管理抽屉 -->
+    <DriverTypesDrawer
+      :visible="typesDialogVisible"
+      @update:visible="onTypesVisibleChange"
+      @changed="onTypesChanged"
+    />
+
+    <!-- 上传驱动抽屉 -->
+    <UploadDriverDrawer
+      v-model:visible="uploadDialogVisible"
+      :types="options.types"
+      @uploaded="onUploaded"
+      @open-types="onOpenTypesFromUpload"
     />
   </PageLayout>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { api, download } from '../api'
 import {
   Plus, Search, X, HardDrive, SlidersHorizontal,
@@ -314,7 +346,9 @@ import {
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
 import NfPagination from '../components/NfPagination.vue'
-import NfConfirm from '../components/NfConfirm.vue'
+import DriverTypesDrawer from '../components/DriverTypesDrawer.vue'
+import UploadDriverDrawer from '../components/UploadDriverDrawer.vue'
+import DriverDetailDrawer from '../components/DriverDetailDrawer.vue'
 
 // ─── state ───
 const items = ref([])
@@ -326,6 +360,7 @@ const loading = ref(false)
 const moreOpen = ref(false)
 const filters = reactive({
   search: '',
+  type_id: '',
   edge_id: '',
   version: '',
   device_model: '',
@@ -336,27 +371,38 @@ const filters = reactive({
   date_to: '',
 })
 
-const options = ref({ edges: [], versions: [], device_models: [], uploaders: [] })
+const options = ref({ types: [], edges: [], versions: [], device_models: [], uploaders: [] })
 
-// 主行展开 & 子详情缓存
+// 类型管理抽屉
+const typesDialogVisible = ref(false)
+// 从上传抽屉跳到类型管理后,类型抽屉关闭时是否自动恢复上传抽屉
+const resumeUploadAfterTypes = ref(false)
+
+// 主行展开 & 子详情缓存 (key = type_slug)
 const expanded = reactive({})
-const detail = reactive({})  // name → { versions, targets }
+const detail = reactive({})  // type_slug → { versions, targets }
 
-// 上传对话框
+// 上传抽屉
 const uploadDialogVisible = ref(false)
-const uploading = ref(false)
-const formError = ref('')
-const fileInput = ref(null)
-const upload = ref({ name: '', lockedName: false, version: '', description: '', file: null, fileName: '' })
 
 // 详情对话框
 const detailVisible = ref(false)
 const detailData = ref(null)
 
-// 删除确认
+// 删除确认(多步严格流程)
 const deleteConfirmVisible = ref(false)
 const deletingDriver = ref(null)
-const deletingContext = ref(null)  // 记录所属 driver_name,便于删除后局部刷新
+const deletingContext = ref(null)  // driver_id,删除后清缓存
+const deletePreview = ref(null)
+const deletePreviewLoading = ref(false)
+const deleteAck = ref(false)
+const deleteNameEcho = ref('')
+const deleteError = ref('')
+const deleting = ref(false)
+const canForceDelete = computed(() => {
+  if (!deletePreview.value) return false
+  return deleteAck.value && deleteNameEcho.value.trim() === deletePreview.value.name
+})
 
 // ─── 加载 ───
 async function reload() {
@@ -397,55 +443,54 @@ function resetFilters() {
   reload()
 }
 
-// ─── 展开子行 ───
-async function toggleRow(name) {
-  if (expanded[name]) {
-    expanded[name] = false
+// ─── 展开子行 (按 driver_id 聚合,不再按 type.slug) ───
+async function toggleRow(driverId) {
+  if (expanded[driverId]) {
+    expanded[driverId] = false
     return
   }
-  expanded[name] = true
-  if (!detail[name]) {
+  expanded[driverId] = true
+  if (!detail[driverId]) {
     try {
-      detail[name] = await api.get(`/api/drivers/name/${encodeURIComponent(name)}/targets`)
+      detail[driverId] = await api.get(`/api/drivers/by-id/${driverId}/versions`)
     } catch (e) {
-      alert(e.message || '加载派发明细失败')
-      expanded[name] = false
+      alert(e.message || '加载版本明细失败')
+      expanded[driverId] = false
     }
   }
 }
 
-// ─── 上传 ───
-function openUploadDialog(presetName = '') {
-  formError.value = ''
-  upload.value = { name: presetName, lockedName: !!presetName, version: '', description: '', file: null, fileName: '' }
+// ─── 打开上传抽屉 ───
+function openUploadDialog() {
   uploadDialogVisible.value = true
 }
-function onFile(e) {
-  const f = e.target.files?.[0]
-  if (!f) return
-  upload.value.file = f
-  upload.value.fileName = f.name
+
+// 抽屉上传完成后:清空展开缓存 + 刷新
+async function onUploaded() {
+  for (const k of Object.keys(detail)) delete detail[k]
+  await Promise.all([loadOptions(), reload()])
 }
-async function doUpload() {
-  formError.value = ''
-  if (!upload.value.name.trim()) { formError.value = '请填写驱动名称'; return }
-  if (!upload.value.version.trim()) { formError.value = '请填写版本号'; return }
-  if (!upload.value.file) { formError.value = '请选择 ZIP 文件'; return }
-  uploading.value = true
-  try {
-    const fd = new FormData()
-    fd.append('name', upload.value.name.trim())
-    fd.append('version', upload.value.version.trim())
-    if (upload.value.description) fd.append('description', upload.value.description.trim())
-    fd.append('file', upload.value.file)
-    await api.upload('/api/drivers', fd)
-    uploadDialogVisible.value = false
-    delete detail[upload.value.name.trim()]  // 让展开区下次重新拉
-    await Promise.all([loadOptions(), reload()])
-  } catch (e) {
-    formError.value = e.message || '上传失败'
-  } finally {
-    uploading.value = false
+
+// 类型管理变更后:同步更新筛选选项 + 主列表
+async function onTypesChanged() {
+  for (const k of Object.keys(detail)) delete detail[k]
+  await Promise.all([loadOptions(), reload()])
+}
+
+// 上传抽屉里点"去类型管理新建" → 先关闭上传抽屉(保留状态)再打开类型抽屉
+function onOpenTypesFromUpload() {
+  resumeUploadAfterTypes.value = true
+  uploadDialogVisible.value = false
+  typesDialogVisible.value = true
+}
+
+// 类型抽屉关闭 → 如果之前是从上传抽屉跳来的,恢复上传抽屉
+function onTypesVisibleChange(v) {
+  typesDialogVisible.value = v
+  if (!v && resumeUploadAfterTypes.value) {
+    resumeUploadAfterTypes.value = false
+    // onTypesChanged 已同步刷新过 options.types, 此时下拉里能看到新建的类型
+    uploadDialogVisible.value = true
   }
 }
 
@@ -463,25 +508,53 @@ function downloadById(id) {
 }
 
 // ─── 删除 ───
-function confirmDelete(v, parentName) {
+async function confirmDelete(v, parentDriverId) {
   deletingDriver.value = v
-  deletingContext.value = parentName
+  deletingContext.value = parentDriverId
+  deletePreview.value = null
+  deleteAck.value = false
+  deleteNameEcho.value = ''
+  deleteError.value = ''
+  deleting.value = false
   deleteConfirmVisible.value = true
-}
-async function doDelete() {
+  deletePreviewLoading.value = true
   try {
-    await api.delete(`/api/drivers/${deletingDriver.value.id}`)
+    deletePreview.value = await api.get(`/api/drivers/${v.id}/delete-preview`)
+  } catch (e) {
+    deleteError.value = e.message || '加载影响范围失败'
+  } finally {
+    deletePreviewLoading.value = false
+  }
+}
+function closeDelete() {
+  if (deleting.value) return
+  deleteConfirmVisible.value = false
+  deletingDriver.value = null
+  deletePreview.value = null
+}
+async function doDelete(force) {
+  deleteError.value = ''
+  deleting.value = true
+  try {
+    const url = force
+      ? `/api/drivers/${deletingDriver.value.id}?force=true`
+      : `/api/drivers/${deletingDriver.value.id}`
+    await api.delete(url)
     if (deletingContext.value) delete detail[deletingContext.value]
+    deleteConfirmVisible.value = false
+    deletingDriver.value = null
+    deletePreview.value = null
     await reload()
   } catch (e) {
-    alert(e.message || '删除失败')
+    deleteError.value = e.message || '删除失败'
+  } finally {
+    deleting.value = false
   }
-  deletingDriver.value = null
 }
 
-// ─── 展开区聚合:某版本派发到哪些网关 ───
-function targetsOfVersion(name, version) {
-  const d = detail[name]
+// ─── 展开区聚合:某版本派发到哪些网关 (按 driver_id 索引 detail 缓存) ───
+function targetsOfVersion(driverId, version) {
+  const d = detail[driverId]
   if (!d) return []
   return d.targets.filter(t => t.desired_version === version)
 }
@@ -501,6 +574,10 @@ function statusClass(s) {
 }
 
 // ─── 渲染辅助 ───
+function fmtVer(v) {
+  if (!v) return '—'
+  return String(v).replace(/^[vV]/, '')
+}
 function formatTime(iso) {
   if (!iso) return '—'
   return new Date(iso).toLocaleString('zh-CN', { hour12: false })
@@ -579,13 +656,20 @@ onMounted(() => {
 .drv-tbl tbody tr.row-main.expanded { background: var(--surface); }
 
 .col-toggle { width: 36px; padding-left: 12px; padding-right: 0; }
-.col-name { width: 220px; }
+.col-name { width: 180px; }
+.col-type { width: 130px; }
 .col-latest { width: 90px; }
+.col-desc { width: 200px; }
 .col-num { width: 70px; }
-.col-model { width: 170px; }
+.col-model { width: 130px; }
 .col-port { width: 80px; }
-.col-time { width: 170px; }
-.col-targets { width: 340px; }
+.col-time { width: 150px; }
+.col-targets { width: 280px; }
+.desc-text {
+  display: inline-block; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-2);
+}
 
 .toggle-btn {
   background: none; border: none; cursor: pointer;
@@ -696,4 +780,61 @@ onMounted(() => {
 .sub-row.sub-row-5 { grid-template-columns: 1.4fr 1.6fr 0.6fr 0.6fr 0.6fr; }
 .sub-row:last-child { border-bottom: none; }
 .sub-row.sub-head { background: var(--surface); font-weight: 600; color: var(--text-3); font-size: 12px; }
+
+/* ─── 严格删除对话框 ─── */
+.del-head {
+  display: flex; align-items: baseline; gap: 10px;
+  padding-bottom: 12px; margin-bottom: 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+.del-name { font-size: 16px; font-weight: 600; color: var(--text); }
+.del-ver { font-size: 14px; color: var(--text-2); }
+
+.del-stat {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--warning-bg); color: var(--warning);
+  font-size: 13px;
+}
+.del-stat.clean { background: var(--success-bg); color: var(--success); }
+.del-stat .dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+}
+.del-stat .dot.ok { background: var(--success); }
+.del-stat .dot.warn { background: var(--warning); }
+.del-stat strong { font-weight: 600; }
+
+.del-list {
+  margin-top: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  max-height: 200px; overflow-y: auto;
+}
+.del-list-head {
+  padding: 8px 12px; font-size: 12px; font-weight: 600;
+  color: var(--text-3); background: var(--surface);
+  border-bottom: 1px solid var(--border-light);
+}
+.del-list-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; font-size: 13px;
+  border-bottom: 1px solid var(--border-light);
+}
+.del-list-row:last-child { border-bottom: none; }
+.del-edge { flex: 1; color: var(--text); font-weight: 500; }
+
+.del-confirm { margin-top: 16px; }
+.del-check {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; color: var(--text-2); cursor: pointer;
+  margin-bottom: 12px;
+}
+.del-check input[type="checkbox"] { cursor: pointer; }
+
+.ctrl-danger {
+  background: var(--danger); color: #fff; border: none;
+  padding: 0 16px;
+}
+.ctrl-danger:hover:not(:disabled) { background: #dc2626; }
+.ctrl-danger:disabled { background: var(--text-3); cursor: not-allowed; opacity: 0.7; }
 </style>

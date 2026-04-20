@@ -198,6 +198,7 @@ def disable_service_account(sa_id):
     sa = ServiceAccount.query.filter_by(id=sa_id, deleted_at=None).first_or_404()
     sa.enabled = False
     sa.deleted_at = datetime.now(timezone.utc)
+    # (note: heartbeat endpoint added at bottom of file)
 
     # 级联清理:此 SA 的所有 driver_targets 都应删除。
     # DriverTarget 是纯指派关系表,不保留历史;否则残留的 target 会在
@@ -205,13 +206,29 @@ def disable_service_account(sa_id):
     from app.models.driver import DriverTarget
     deleted_targets = DriverTarget.query.filter_by(edge_sa_id=sa_id).delete()
 
+    # 级联撤销未兑换的配对码 (G-011: 删除 pending 网关同时作废其配对码)
+    from app.models.pairing_code import PairingCode
+    revoked = 0
+    for pc in PairingCode.query.filter_by(claimed_sa_id=sa_id, claimed_at=None,
+                                          revoked_at=None).all():
+        pc.revoked_at = datetime.now(timezone.utc)
+        revoked += 1
+
     db.session.commit()
     _audit(
-        'disable_service_account',
-        f'sa={sa_id} name={sa.name} cleaned_targets={deleted_targets}',
+        'delete_service_account',
+        f'sa={sa_id} name={sa.name} cleaned_targets={deleted_targets} revoked_codes={revoked}',
         sa_id,
     )
-    return jsonify({'ok': True, 'cleaned_targets': deleted_targets})
+    return jsonify({'ok': True, 'cleaned_targets': deleted_targets, 'revoked_codes': revoked})
+
+
+@bp.route('/api/edge/heartbeat', methods=['POST'])
+@role_required('edge_gateway')
+def edge_heartbeat():
+    """G-014: 边缘专职心跳端点 (期望边缘每 heartbeat_period_sec 秒打一次)。
+    轻量: 无业务 payload, role_required 已更新 last_used_at/ip。"""
+    return jsonify({'ok': True})
 
 
 @bp.route('/api/admin/service-accounts/<int:sa_id>/reset-fingerprint', methods=['POST'])

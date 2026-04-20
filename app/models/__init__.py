@@ -16,9 +16,13 @@ from app.models.workorder import (
 from app.models.notification import Notification
 from app.models.recording import Recording
 from app.models.talkie_report import TalkieReport
-from app.models.driver import Driver, DriverAlarmCode, DriverParam, DriverTarget
+from app.models.driver import (
+    DriverType, Driver, DriverVersion, DriverAlarmCode, DriverParam, DriverTarget,
+)
 from app.models.log import LoginLog, OperationLog
 from app.models.comm_log import CommLog
+from app.models.pairing_code import PairingCode
+from app.models.gateway_status_config import GatewayStatusConfig
 
 __all__ = [
     'Area', 'Floor', 'WorkUnit', 'Project', 'System', 'Department',
@@ -28,7 +32,10 @@ __all__ = [
     'User', 'ServiceAccount', 'AlarmCode', 'Alarm', 'AlarmRule',
     'WorkOrder', 'WorkOrderAlarmItem', 'WorkOrderMaintenanceItem', 'WorkOrderHistory',
     'Notification', 'Recording', 'TalkieReport',
-    'Driver', 'DriverAlarmCode', 'DriverParam', 'DriverTarget',
+    'DriverType', 'Driver', 'DriverVersion',
+    'DriverAlarmCode', 'DriverParam', 'DriverTarget',
     'LoginLog', 'OperationLog',
     'CommLog',
+    'PairingCode',
+    'GatewayStatusConfig',
 ]

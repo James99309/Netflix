@@ -1,7 +1,18 @@
 from datetime import datetime, timezone
 from functools import wraps
+import ipaddress
 from flask import jsonify, request
 from flask_jwt_extended import get_jwt, verify_jwt_in_request
+
+
+def _is_valid_ipv4(s: str) -> bool:
+    if not s:
+        return False
+    try:
+        ipaddress.IPv4Address(s)
+        return True
+    except (ValueError, ipaddress.AddressValueError):
+        return False
 
 
 def login_required(fn):
@@ -62,9 +73,18 @@ def role_required(*roles):
                 # 比较前必须统一时区 (naive-naive 或 aware-aware)
                 if last and last.tzinfo is None:
                     last = last.replace(tzinfo=timezone.utc)
-                if not last or (now - last).total_seconds() > 10:
+                # 去抖从 10s 降到 1s, 支持 G-014 秒级心跳
+                if not last or (now - last).total_seconds() > 1:
                     sa.last_used_at = now
-                    sa.last_used_ip = request.remote_addr or sa.last_used_ip
+                    # G-015: 真实 LAN IP 上报。边缘在 token 换发 (每 12h) 时带 X-Edge-LAN-IP.
+                    # 该 header 存在就更新 last_used_ip; 普通请求没 header 时保留原值
+                    # (避免 Docker 网桥 IP 覆盖掉真实 IP)。
+                    # 仅 last_used_ip 还是空时, 才用 remote_addr 做兜底。
+                    forwarded = (request.headers.get('X-Edge-LAN-IP') or '').strip()
+                    if _is_valid_ipv4(forwarded):
+                        sa.last_used_ip = forwarded
+                    elif not sa.last_used_ip:
+                        sa.last_used_ip = request.remote_addr
                     from app.extensions import db
                     db.session.commit()
             return fn(*args, **kwargs)

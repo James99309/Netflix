@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import verify_jwt_in_request, get_jwt
 from app.extensions import db
-from app.models import Device, ProductType, DeviceBinding, DeviceParamValue, Driver, DriverParam, DriverAlarmCode
+from app.models import Device, ProductType, DeviceBinding, DeviceParamValue, Driver, DriverVersion, DriverParam, DriverAlarmCode
 from app.utils.auth import login_required, role_required
 from app.utils.comm_log_hook import log_edge_inbound
 from app.utils.data_scope import apply_project_scope
@@ -250,13 +250,14 @@ def device_driver_info(did):
     params_def = []
     alarms_def = []
     if model:
-        # Latest non-deleted Driver whose device_models array contains `model`.
-        drivers = Driver.query.filter(Driver.deleted_at.is_(None)).order_by(Driver.uploaded_at.desc()).all()
-        matched = next((drv for drv in drivers if (drv.device_models or []) and model in drv.device_models), None)
+        # Latest non-deleted DriverVersion whose device_models array contains `model`.
+        versions = DriverVersion.query.filter(DriverVersion.deleted_at.is_(None)) \
+            .order_by(DriverVersion.uploaded_at.desc()).all()
+        matched = next((v for v in versions if (v.device_models or []) and model in v.device_models), None)
         if matched:
             driver = matched
-            params_def = DriverParam.query.filter_by(driver_id=matched.id).all()
-            alarms_def = DriverAlarmCode.query.filter_by(driver_id=matched.id).all()
+            params_def = DriverParam.query.filter_by(driver_version_id=matched.id).all()
+            alarms_def = DriverAlarmCode.query.filter_by(driver_version_id=matched.id).all()
 
     # Current values for this device (keyed by param_code)
     pvs = {pv.param_code: pv for pv in DeviceParamValue.query.filter_by(device_id=d.id).all()}
@@ -281,15 +282,18 @@ def device_driver_info(did):
 
     driver_out = None
     if driver:
+        # `driver` 现在是 DriverVersion,name 在父 Driver 上
+        parent = Driver.query.get(driver.driver_id)
+        drv_name = parent.name if parent else ''
         driver_out = {
             'id': driver.id,
-            'name': driver.name,
+            'name': drv_name,
             'version': driver.version,
             'description': driver.description,
             'spring_port': driver.spring_port,
             'application_name': driver.application_name,
             'device_models': driver.device_models or [],
-            'xml_name': xml_drive.get('name') or driver.name,
+            'xml_name': xml_drive.get('name') or drv_name,
             'xml_code': xml_drive.get('code'),
             'unique_key': xml_drive.get('uniqueKey'),
             'driver_version': xml_drive.get('driVersion') or driver.version,

@@ -463,26 +463,39 @@ def _auto_migrate():
     ))
     db.session.commit()
 
-    # Driver registry (cloud-authoritative driver versions + per-edge targets)
-    from app.models.driver import Driver, DriverAlarmCode, DriverParam, DriverTarget
-    for model in (Driver, DriverAlarmCode, DriverParam, DriverTarget):
+    # Driver registry 三级模型: DriverType -> Driver -> DriverVersion, 加上 DriverTarget 历史槽位
+    from app.models.driver import (
+        DriverType, Driver, DriverVersion, DriverAlarmCode, DriverParam, DriverTarget,
+    )
+    for model in (DriverType, Driver, DriverVersion, DriverAlarmCode, DriverParam, DriverTarget):
         if not insp.has_table(model.__tablename__):
             model.__table__.create(db.engine)
-    db.session.execute(text(
-        'CREATE UNIQUE INDEX IF NOT EXISTS uq_drivers_name_version_active '
-        "ON drivers (name, version) WHERE deleted_at IS NULL"
-    ))
-    # driver_targets: 边缘 probe 上报字段(2026-04-14 PID-free 改造)
-    if insp.has_table('driver_targets'):
-        tcols = [c['name'] for c in insp.get_columns('driver_targets')]
-        if 'applied_spring_port' not in tcols:
-            db.session.execute(text(
-                'ALTER TABLE driver_targets ADD COLUMN applied_spring_port INTEGER'
-            ))
-        if 'port_conflict_with' not in tcols:
-            db.session.execute(text(
-                'ALTER TABLE driver_targets ADD COLUMN port_conflict_with VARCHAR(255)'
-            ))
+    # 旧 uq_drivers_name_version_active 索引由迁移 SQL 在老 drivers 表 rename 时已带走,
+    # 新 drivers 表的唯一约束由 migration SQL 创建 (type_id, name)。这里不再 CREATE。
+    db.session.commit()
+
+    # G-011 配对码: 短码 → 边缘首次接入
+    from app.models.pairing_code import PairingCode
+    if not insp.has_table(PairingCode.__tablename__):
+        PairingCode.__table__.create(db.engine)
+    db.session.commit()
+
+    # G-014 网关运行状态阈值 (单例)。
+    # 2026-04-20 语义改版: online/slow/long_offline 秒数阈值 → heartbeat 周期数。
+    # 若旧表结构存在, 直接 DROP 重建 (单例配置, 老默认值无保留价值)。
+    from app.models.gateway_status_config import GatewayStatusConfig
+    _tbl = GatewayStatusConfig.__tablename__
+    if insp.has_table(_tbl):
+        old_cols = {c['name'] for c in insp.get_columns(_tbl)}
+        if 'heartbeat_period_sec' not in old_cols:
+            db.session.execute(text(f'DROP TABLE {_tbl}'))
+            db.session.commit()
+            insp = inspect(db.engine)  # 刷新 inspector
+    if not insp.has_table(_tbl):
+        GatewayStatusConfig.__table__.create(db.engine)
+    # 确保有 id=1 这行(单例)
+    if not db.session.query(GatewayStatusConfig).filter_by(id=1).first():
+        db.session.add(GatewayStatusConfig(id=1))
     db.session.commit()
 
     # Multi-project context: add project_id FK to tables that lack it

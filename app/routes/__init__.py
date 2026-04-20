@@ -15,8 +15,11 @@ def register_blueprints(app):
     from app.routes.recordings import bp as recordings_bp
     from app.routes.talkie_reports import bp as talkie_reports_bp
     from app.routes.drivers import bp as drivers_bp
+    from app.routes.driver_types import bp as driver_types_bp
     from app.routes.service_accounts import bp as service_accounts_bp
     from app.routes.comm_logs import bp as comm_logs_bp
+    from app.routes.pairing_codes import bp as pairing_codes_bp
+    from app.routes.gateway_status_config import bp as gateway_status_config_bp
 
     app.register_blueprint(areas_bp)
     app.register_blueprint(devices_bp)
@@ -34,5 +37,8 @@ def register_blueprints(app):
     app.register_blueprint(recordings_bp)
     app.register_blueprint(talkie_reports_bp)
     app.register_blueprint(drivers_bp)
+    app.register_blueprint(driver_types_bp)
     app.register_blueprint(service_accounts_bp)
     app.register_blueprint(comm_logs_bp)
+    app.register_blueprint(pairing_codes_bp)
+    app.register_blueprint(gateway_status_config_bp)

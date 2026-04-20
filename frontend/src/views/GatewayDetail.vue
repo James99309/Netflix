@@ -32,9 +32,10 @@
             <Power :size="14" />
             启用
           </button>
-          <button class="ctrl ctrl-ghost" :disabled="true" title="重启网关容器（待 G-013 网关 Web 管理接口支持）">
-            <RefreshCw :size="14" />
-            重启 (开发中)
+          <button class="ctrl ctrl-ghost" :disabled="restarting"
+                  @click="restartGateway" title="远程重启网关容器">
+            <RefreshCw :size="14" :class="{ spinning: restarting }" />
+            {{ restarting ? '重启中…' : '重启网关' }}
           </button>
         </div>
       </div>
@@ -55,6 +56,42 @@
 
     <div v-if="loading" class="center muted" style="padding: 40px">加载中...</div>
     <div v-else-if="!gateway" class="center muted" style="padding: 40px">网关不存在</div>
+
+    <!-- 配对码面板: 仅 pending 态显示 -->
+    <div v-else-if="isPending" class="pc-panel" :class="{ 'pc-expired': pcExpired }">
+      <div class="pc-head">
+        <span class="badge" :class="pcExpired ? 'badge-err' : 'badge-warn'">
+          {{ pcExpired ? '配对码已过期' : '等待配对' }}
+        </span>
+        <span class="pc-meta">
+          <template v-if="!pcExpired">剩余 <strong class="num">{{ pcCountdown }}</strong></template>
+          <template v-else>请点下方"刷新配对码"生成新码</template>
+        </span>
+      </div>
+      <div class="pc-body">
+        <div class="pc-code-box">
+          <div class="pc-code-label">配对码</div>
+          <div class="pc-code-value" :class="{ 'pc-code-dim': pcExpired }">{{ pairingCode.code }}</div>
+          <div class="pc-actions">
+            <button v-if="!pcExpired" class="ctrl ctrl-primary" @click="copyPairingCode">
+              <Copy :size="14" /> {{ copied ? '已复制' : '复制' }}
+            </button>
+            <button class="ctrl ctrl-ghost" @click="regeneratePairing" :disabled="regenerating">
+              <RefreshCw :size="14" /> {{ regenerating ? '刷新中…' : '刷新配对码' }}
+            </button>
+          </div>
+        </div>
+        <div class="pc-instructions">
+          <h4>现场配对步骤</h4>
+          <ol>
+            <li>在网关机上执行 <code>./install.sh</code>(Linux) 或 <code>.\install.ps1</code>(Windows)</li>
+            <li>脚本提示"配对码?"时,输入上方 8 位短码</li>
+            <li>脚本自动换取 API Key 并写入 <code>.env</code>, 网关启动即完成注册</li>
+          </ol>
+          <p class="hint-sm">⚠ 配对码只能兑换一次,过期或已发错可点"刷新配对码"生成新码。</p>
+        </div>
+      </div>
+    </div>
 
     <!-- Tab 1: 基本信息 -->
     <div v-else-if="activeTab === 'basic'" class="panel">
@@ -151,7 +188,8 @@
         <thead>
           <tr>
             <th class="col-idx">#</th>
-            <th>驱动类型</th>
+            <th>类型</th>
+            <th>驱动</th>
             <th title="管理员为本网关指派的目标版本（desired_version）">指派版本</th>
             <th>当前版本</th>
             <th>版本描述</th>
@@ -164,7 +202,8 @@
         <tbody>
           <tr v-for="(t, i) in gateway.targets" :key="t.id">
             <td class="col-idx mono">{{ i + 1 }}</td>
-            <td class="col-name mono">{{ t.driver_name }}</td>
+            <td>{{ t.type_name || '—' }}</td>
+            <td class="col-name">{{ t.driver_display_name || t.driver_name }}</td>
             <td class="mono">{{ fmtVer(t.desired_version) }}</td>
             <td class="mono">{{ fmtVer(t.applied_version) }}</td>
             <td class="col-desc muted">{{ driverVersionDesc(t.desired_driver_id) || driverDesc(t.driver_name) || '—' }}</td>
@@ -175,18 +214,31 @@
             <td class="mono">{{ t.applied_spring_port || '—' }}</td>
             <td class="muted err-cell" :title="t.last_error || ''">{{ t.last_error || '—' }}</td>
             <td class="col-ops">
+              <!-- 运行控制 -->
+              <button v-if="['stopped','failed','rolled_back','port_conflict'].includes(t.status)"
+                      class="ctrl ctrl-sm ctrl-ghost" @click="driverAction(t, 'start')"
+                      :disabled="actingTarget === t.id" title="启动">
+                <Play :size="12" /> 启动
+              </button>
+              <button v-if="['running','active','installed'].includes(t.status)"
+                      class="ctrl ctrl-sm ctrl-ghost" @click="driverAction(t, 'stop')"
+                      :disabled="actingTarget === t.id" title="停止">
+                <Square :size="12" /> 停止
+              </button>
+              <button class="ctrl ctrl-sm ctrl-ghost" @click="driverAction(t, 'restart')"
+                      :disabled="actingTarget === t.id" title="重启">
+                <RefreshCw :size="12" /> 重启
+              </button>
+              <!-- 版本操作 -->
               <button class="ctrl ctrl-sm ctrl-ghost" @click="openAssignDialog(t)" title="切换版本">
-                <GitBranch :size="12" />
-                换版本
+                <GitBranch :size="12" /> 换版本
               </button>
               <button v-if="['failed','rolled_back','port_conflict'].includes(t.status)"
                       class="ctrl ctrl-sm ctrl-ghost" @click="retryTarget(t)" title="重新装机">
-                <RotateCcw :size="12" />
-                重试
+                <RotateCcw :size="12" /> 重试
               </button>
               <button class="ctrl ctrl-sm ctrl-danger" @click="unassignTarget(t)" title="取消指派">
-                <Trash2 :size="12" />
-                取消
+                <Trash2 :size="12" /> 取消
               </button>
             </td>
           </tr>
@@ -194,70 +246,94 @@
       </table>
     </div>
 
-    <!-- Tab 3/4/5: 占位 -->
-    <div v-else-if="activeTab === 'alarms'" class="panel center muted" style="padding: 40px">
-      告警 Tab 开发中 (将展示活跃告警 + 历史告警)
-    </div>
-    <div v-else-if="activeTab === 'commlog'" class="panel center muted" style="padding: 40px">
-      通信日志 Tab 开发中 (将复用 CommLogPanel 组件，按本网关过滤)
-    </div>
-    <div v-else-if="activeTab === 'system'" class="panel center muted" style="padding: 40px">
-      系统信息 Tab 开发中 (依赖 G-013 网关侧上报自身健康)
+    <!-- Tab: 通信日志 -->
+    <div v-else-if="activeTab === 'commlog'" class="panel panel-fill">
+      <div class="commlog-toolbar">
+        <label style="font-size:13px; color:var(--text-2)">选择驱动:</label>
+        <select v-model="logDriverName" class="ctrl" style="min-width:220px">
+          <option v-if="!gateway?.targets?.length" :value="''">该网关暂无指派驱动</option>
+          <option v-for="t in (gateway?.targets || [])" :key="t.id" :value="t.driver_name">
+            {{ t.type_name }} · {{ t.driver_display_name || t.driver_name }}
+          </option>
+        </select>
+      </div>
+      <div class="commlog-body">
+        <CommLogPanel v-if="logDriverName && saId" :edge-sa-id="saId" :driver-name="logDriverName" />
+        <div v-else class="muted" style="padding:24px; text-align:center">
+          请选择驱动查看通信日志。
+        </div>
+      </div>
     </div>
 
-    <!-- 指派/换版本弹窗 -->
+    <!-- 指派/换版本弹窗 (三级: 类型 → 驱动 → 版本) -->
     <div v-if="assignDialog.visible" class="dialog-mask" @click.self="assignDialog.visible = false">
       <div class="dialog">
         <div class="dialog-header">
-          <h3>{{ assignDialog.mode === 'new' ? '指派新驱动' : `切换版本：${assignDialog.driverName}` }}</h3>
+          <h3>{{ assignDialog.mode === 'new'
+            ? '指派新驱动'
+            : `切换版本：${assignDialog.typeName} · ${assignDialog.driverDisplayName}` }}</h3>
           <button class="dialog-close" @click="assignDialog.visible = false">
             <X :size="16" />
           </button>
         </div>
         <div class="dialog-body">
-          <!-- 选驱动类型（仅新建时显示） -->
+          <!-- ① 驱动类型 -->
           <div v-if="assignDialog.mode === 'new'" class="field">
-            <label>驱动类型 *</label>
-            <select v-model="assignDialog.driverName" class="ctrl ctrl-full" @change="onDriverNameChange">
-              <option :value="''">请选择驱动类型</option>
-              <option v-for="name in driverNames" :key="name" :value="name">
-                {{ name }}{{ driverDesc(name) ? ` — ${driverDesc(name)}` : '' }}
-              </option>
+            <label>① 驱动类型 *</label>
+            <select v-model="assignDialog.typeId" class="ctrl ctrl-full" @change="onTypeChange">
+              <option :value="null">请选择驱动类型</option>
+              <option v-for="t in availableTypes" :key="t.id" :value="t.id">{{ t.name }}</option>
             </select>
-            <div v-if="assignDialog.driverName && existingTargetFor(assignDialog.driverName)" class="warn-tip">
-              ⚠ 该网关已指派此驱动类型 (当前版本
-              {{ existingTargetFor(assignDialog.driverName).desired_version }})，
-              继续操作会替换为新选择的版本。
+          </div>
+
+          <!-- switch 模式: 类型/驱动只读展示 -->
+          <div v-if="assignDialog.mode === 'switch'" class="field readonly-line">
+            <label>类型 / 驱动</label>
+            <div class="mono">{{ assignDialog.typeName }} · {{ assignDialog.driverDisplayName }}</div>
+          </div>
+
+          <!-- ② 驱动 (仅 new 模式;选了类型才出现) -->
+          <div v-if="assignDialog.mode === 'new' && assignDialog.typeId" class="field">
+            <label>② 驱动 *</label>
+            <select v-model="assignDialog.driverId" class="ctrl ctrl-full" @change="onDriverChange">
+              <option :value="null">请选择驱动</option>
+              <option v-for="d in availableDriversForType" :key="d.id" :value="d.id">{{ d.name }}</option>
+            </select>
+            <div v-if="assignDialog.driverId && existingTargetForDriver(assignDialog.driverId)"
+                 class="warn-tip">
+              ⚠ 该网关已指派此驱动 (当前版本
+              v{{ fmtVer(existingTargetForDriver(assignDialog.driverId).desired_version) }}),
+              继续会替换为新选择的版本。
             </div>
           </div>
 
-          <!-- 选版本（过滤后的可用版本；换版本模式下排除当前版本，新指派模式下排除已指派版本） -->
-          <div class="field" v-if="assignDialog.driverName">
-            <label>驱动版本 *</label>
-            <div v-if="availableVersions.length === 0" class="muted-tip">
+          <!-- ③ 版本 -->
+          <div class="field" v-if="assignDialog.driverId">
+            <label>③ 驱动版本 *</label>
+            <div v-if="assignableVersions.length === 0" class="muted-tip">
               {{ assignDialog.mode === 'switch'
-                ? '当前驱动类型下无其他可切换版本，请先到「驱动仓库」上传新版本。'
-                : '当前驱动类型下无可用版本。' }}
+                ? '当前驱动下无其他可切换版本,请先到「驱动仓库」上传新版本。'
+                : '当前驱动下无可用版本。' }}
             </div>
-            <select v-else v-model="assignDialog.driverId" class="ctrl ctrl-full">
-              <option v-for="v in availableVersions" :key="v.id" :value="v.id">
-                v{{ v.version }}
+            <select v-else v-model="assignDialog.versionId" class="ctrl ctrl-full">
+              <option v-for="v in assignableVersions" :key="v.id" :value="v.id">
+                v{{ fmtVer(v.version) }}{{ v.description ? ` — ${v.description}` : '' }}
               </option>
             </select>
-            <div v-if="selectedDriver && selectedDriver.spring_port" class="muted" style="font-size:11px;margin-top:4px">
-              驱动内部端口: {{ selectedDriver.spring_port }}
-            </div>
           </div>
 
-          <!-- 所选版本的详情 -->
-          <div v-if="selectedDriver" class="field">
+          <!-- 所选版本详情 -->
+          <div v-if="selectedVersion" class="field">
             <label>版本详情</label>
             <div class="driver-detail">
-              <div><span class="muted">描述：</span>{{ selectedDriver.description || '—' }}</div>
-              <div><span class="muted">SHA256：</span><span class="mono" style="font-size: 11px">{{ (selectedDriver.sha256 || '').slice(0, 24) }}...</span></div>
-              <div><span class="muted">文件大小：</span>{{ fmtSize(selectedDriver.file_size) }}</div>
-              <div v-if="selectedDriver.device_models && selectedDriver.device_models.length">
-                <span class="muted">适用设备：</span>{{ selectedDriver.device_models.join(', ') }}
+              <div><span class="muted">Spring 端口:</span> {{ selectedVersion.spring_port || '—' }}</div>
+              <div><span class="muted">描述:</span> {{ selectedVersion.description || '—' }}</div>
+              <div><span class="muted">SHA256:</span>
+                <span class="mono" style="font-size: 11px">{{ (selectedVersion.sha256 || '').slice(0, 24) }}...</span>
+              </div>
+              <div><span class="muted">文件大小:</span> {{ fmtSize(selectedVersion.file_size) }}</div>
+              <div v-if="selectedVersion.device_models && selectedVersion.device_models.length">
+                <span class="muted">适用设备:</span> {{ selectedVersion.device_models.join(', ') }}
               </div>
             </div>
           </div>
@@ -274,10 +350,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
-import { RotateCcw, Power, PowerOff, RefreshCw, Plus, X, GitBranch, Trash2 } from 'lucide-vue-next'
+import { RotateCcw, Power, PowerOff, RefreshCw, Plus, X, GitBranch, Trash2, Copy, Play, Square } from 'lucide-vue-next'
+import CommLogPanel from '../components/CommLogPanel.vue'
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
 
@@ -288,22 +365,115 @@ const loading = ref(true)
 const gateway = ref(null)
 const projects = ref([])
 const allDrivers = ref([])  // 所有可选的驱动(从 /api/drivers 拉)
+const pairingCode = ref(null)  // 若为 pending 态 SA, 这里存活动/过期的配对码
+const thresholds = reactive({
+  heartbeat_period_sec: 3,
+  unstable_threshold_sec: 9,
+  offline_threshold_sec: 30,
+  long_offline_threshold_sec: 180,
+})
+async function loadThresholds() {
+  try {
+    const cfg = await api.get('/api/admin/gateway-status-config')
+    thresholds.heartbeat_period_sec = cfg.heartbeat_period_sec
+    thresholds.unstable_threshold_sec = cfg.unstable_threshold_sec
+    thresholds.offline_threshold_sec = cfg.offline_threshold_sec
+    thresholds.long_offline_threshold_sec = cfg.long_offline_threshold_sec
+  } catch (e) { /* 用默认 */ }
+}
+
+// 每秒心跳驱动倒计时
+const clockNow = ref(Date.now())
+setInterval(() => { clockNow.value = Date.now() }, 1000)
+
+function parseTimeUtcLocal(s) {
+  if (!s) return null
+  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s)
+  return new Date(hasTz ? s : s + 'Z')
+}
+
+const isPending = computed(() => !!pairingCode.value)
+const pcExpired = computed(() => {
+  if (!pairingCode.value) return false
+  const exp = parseTimeUtcLocal(pairingCode.value.expires_at)?.getTime() || 0
+  return exp < clockNow.value
+})
+const pcCountdown = computed(() => {
+  if (!pairingCode.value) return '—'
+  const exp = parseTimeUtcLocal(pairingCode.value.expires_at)?.getTime() || 0
+  const left = Math.max(0, Math.floor((exp - clockNow.value) / 1000))
+  const m = Math.floor(left / 60), s = left % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+})
+
+const copied = ref(false)
+async function copyPairingCode() {
+  try {
+    await navigator.clipboard.writeText(pairingCode.value.code)
+    copied.value = true
+    setTimeout(() => { copied.value = false }, 1500)
+  } catch (e) { alert('复制失败,请手动复制: ' + pairingCode.value.code) }
+}
+
+const restarting = ref(false)
+async function restartGateway() {
+  if (!gateway.value) return
+  if (!confirm(`确定重启网关 "${gateway.value.name}"?\n\n` +
+               '容器会退出并由 Docker 自动拉起,' +
+               '过程中该网关短暂离线 (通常 5-15 秒)。\n' +
+               '所有已装驱动会被 driver_sync 重新校验后重新启动。')) return
+  restarting.value = true
+  try {
+    await api.post(`/api/edges/${saId.value}/ops/restart`, {})
+    // 给容器足够时间重启再重新加载状态
+    setTimeout(reload, 8000)
+  } catch (e) {
+    alert('重启失败: ' + (e.message || '未知错误'))
+  } finally {
+    // 按钮锁 15 秒, 防止连点
+    setTimeout(() => { restarting.value = false }, 15000)
+  }
+}
+
+const regenerating = ref(false)
+async function regeneratePairing() {
+  if (!confirm('确定刷新配对码?\n旧配对码将立即作废,需把新的短码告诉现场操作员。')) return
+  regenerating.value = true
+  try {
+    const r = await api.post(`/api/admin/service-accounts/${saId.value}/regenerate-pairing`, {})
+    pairingCode.value = r
+  } catch (e) {
+    alert('刷新失败: ' + (e.message || '未知错误'))
+  } finally {
+    regenerating.value = false
+  }
+}
 const activeTab = ref('basic')
 
 const assignDialog = reactive({
   visible: false,
   mode: 'new',        // 'new' | 'switch'
-  driverName: '',
+  typeId: null,
+  typeName: '',
+  typeSlug: '',       // 兼容旧 PUT /api/edges/:sa/targets/:slug 路径参数
   driverId: null,
+  driverDisplayName: '',
+  versionId: null,
 })
 
 const tabs = [
   { key: 'basic', label: '基本信息' },
   { key: 'drivers', label: '驱动' },
-  { key: 'alarms', label: '告警', disabled: true },
-  { key: 'commlog', label: '通信日志', disabled: true },
-  { key: 'system', label: '系统信息', disabled: true },
+  { key: 'commlog', label: '通信日志' },
 ]
+
+// 通信日志 Tab 的驱动选择 (默认选第一个 target 的 driver_name)
+const logDriverName = ref('')
+watch(() => gateway.value?.targets, (ts) => {
+  if (!logDriverName.value && ts && ts.length > 0) {
+    logDriverName.value = ts[0].driver_name
+  }
+}, { immediate: true })
 
 const breadcrumbs = computed(() => [
   { label: 'NetFlex', to: '/' },
@@ -315,32 +485,42 @@ const breadcrumbs = computed(() => [
 async function reload() {
   loading.value = true
   try {
-    const [edges, projs, drvRes] = await Promise.all([
+    const [edges, projs, drvRes, pairing] = await Promise.all([
       api.get('/api/edges'),
       api.get('/api/projects').catch(() => []),
       api.get('/api/drivers?page_size=500').catch(() => ({ items: [] })),
+      api.get(`/api/admin/service-accounts/${saId.value}/pairing-code`).catch(() => null),
     ])
     const all = Array.isArray(edges) ? edges : (edges?.items || [])
     gateway.value = all.find(g => g.id === saId.value) || null
     projects.value = Array.isArray(projs) ? projs : (projs?.items || [])
+    pairingCode.value = pairing && !pairing.error ? pairing : null
 
-    // /api/drivers 是按 name 聚合的, 不含 version 列表。扁平化: 对每个 name 拉 /api/drivers/name/:name/targets 得到各版本
+    // /api/drivers 按 driver 聚合 (type→driver), 每个 aggRow 一个 driver_id
+    // 按 driver_id 拉各自的版本列表,避免同类型下多个 driver 相互污染
     const aggRows = drvRes?.items || (Array.isArray(drvRes) ? drvRes : [])
     const nestedPromises = aggRows.map(row =>
-      api.get(`/api/drivers/name/${encodeURIComponent(row.name)}/targets`)
-         .catch(() => ({ versions: [] }))
+      row.driver_id
+        ? api.get(`/api/drivers/by-id/${row.driver_id}/versions`)
+             .catch(() => ({ versions: [] }))
+        : Promise.resolve({ versions: [] })
     )
     const nested = await Promise.all(nestedPromises)
     const flat = []
     nested.forEach((res, i) => {
-      (res.versions || []).forEach(v => {
+      const row = aggRows[i]
+      ;(res.versions || []).forEach(v => {
         flat.push({
-          id: v.id,
-          name: aggRows[i].name,
+          id: v.id,                         // version_id, 指派 API body 作 desired_driver_id
+          name: row.type_slug,               // 槽位 slug, 兼容旧后端 PUT/DELETE 路径参数
+          driver_id: row.driver_id,
+          driver_display_name: row.name,
+          type_id: row.type_id,
+          type_name: row.type_name,
           version: v.version,
           description: v.description,
-          spring_port: aggRows[i].spring_port,
-          device_models: aggRows[i].device_models || [],
+          spring_port: row.spring_port || v.spring_port,
+          device_models: row.device_models || [],
           sha256: v.sha256,
           file_size: v.file_size,
         })
@@ -368,92 +548,122 @@ async function toggleEnabled(enabled) {
   }
 }
 
-// 打开指派弹窗（新指派 or 换版本）
+// 打开指派弹窗 (new 模式从空开始; switch 模式锁定 type+driver 换版本)
 function openAssignDialog(target = null) {
   if (target) {
-    // 换版本模式: 默认选第一个可用的其他版本
     assignDialog.mode = 'switch'
-    assignDialog.driverName = target.driver_name
-    assignDialog.driverId = null
+    assignDialog.typeId = target.type_id
+    assignDialog.typeName = target.type_name
+    assignDialog.typeSlug = target.driver_name   // 当前模型里 target.driver_name = type.slug
+    assignDialog.driverId = target.driver_id
+    assignDialog.driverDisplayName = target.driver_display_name
+    assignDialog.versionId = null
     setTimeout(() => {
-      const alts = availableVersions.value
-      if (alts.length > 0) assignDialog.driverId = alts[0].id
+      const alts = assignableVersions.value
+      if (alts.length > 0) assignDialog.versionId = alts[0].id
     }, 0)
   } else {
-    // 新指派模式
     assignDialog.mode = 'new'
-    assignDialog.driverName = ''
+    assignDialog.typeId = null
+    assignDialog.typeName = ''
+    assignDialog.typeSlug = ''
     assignDialog.driverId = null
+    assignDialog.driverDisplayName = ''
+    assignDialog.versionId = null
   }
   assignDialog.visible = true
 }
 
-function onDriverNameChange() {
-  // 选新类型时,自动选择第一个可用版本（去掉"请选择版本"占位）
+function onTypeChange() {
+  assignDialog.driverId = null
+  assignDialog.driverDisplayName = ''
+  assignDialog.versionId = null
+  const t = availableTypes.value.find(x => x.id === assignDialog.typeId)
+  assignDialog.typeName = t?.name || ''
+  assignDialog.typeSlug = t?.slug || ''
+}
+
+function onDriverChange() {
+  const d = availableDriversForType.value.find(x => x.id === assignDialog.driverId)
+  assignDialog.driverDisplayName = d?.name || ''
+  // 自动选第一个可用版本
   setTimeout(() => {
-    const alts = availableVersions.value
-    assignDialog.driverId = alts.length > 0 ? alts[0].id : null
+    const alts = assignableVersions.value
+    assignDialog.versionId = alts.length > 0 ? alts[0].id : null
   }, 0)
 }
 
-// 所有驱动类型（name 唯一）
-const driverNames = computed(() => {
-  const s = new Set()
-  allDrivers.value.forEach(d => s.add(d.name))
-  return [...s].sort()
+// 所有驱动类型 (从 allDrivers 去重)
+const availableTypes = computed(() => {
+  const m = new Map()
+  allDrivers.value.forEach(d => {
+    if (d.type_id && !m.has(d.type_id)) {
+      m.set(d.type_id, { id: d.type_id, name: d.type_name, slug: d.name })
+    }
+  })
+  return [...m.values()].sort((a, b) => (a.name || '').localeCompare(b.name || ''))
 })
 
-// 某类型下的所有版本
-function versionsForName(name) {
-  return allDrivers.value
-    .filter(d => d.name === name)
-    .sort((a, b) => b.version.localeCompare(a.version))
-}
+// 选定类型下的驱动 (去重)
+const availableDriversForType = computed(() => {
+  if (!assignDialog.typeId) return []
+  const m = new Map()
+  allDrivers.value
+    .filter(d => d.type_id === assignDialog.typeId)
+    .forEach(d => {
+      if (d.driver_id && !m.has(d.driver_id)) {
+        m.set(d.driver_id, { id: d.driver_id, name: d.driver_display_name })
+      }
+    })
+  return [...m.values()].sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+})
 
-// 某类型的描述（来自 drivers.description，作为兜底）
+// 选定驱动下的可用版本 (按版本倒序;switch 模式排除当前 active 版本)
+const assignableVersions = computed(() => {
+  if (!assignDialog.driverId) return []
+  const list = allDrivers.value
+    .filter(d => d.driver_id === assignDialog.driverId)
+    .sort((a, b) => (b.version || '').localeCompare(a.version || ''))
+  if (assignDialog.mode === 'switch') {
+    const current = gateway.value?.targets.find(t => t.driver_id === assignDialog.driverId)
+    return list.filter(v => v.id !== current?.version_id && v.id !== current?.desired_driver_id)
+  }
+  return list
+})
+
+// 当前选中的版本详情
+const selectedVersion = computed(() => {
+  if (!assignDialog.versionId) return null
+  return allDrivers.value.find(d => d.id === assignDialog.versionId)
+})
+
+// 某驱动的描述 (用于列表的 desc 列兜底)
 function driverDesc(name) {
   const d = allDrivers.value.find(x => x.name === name)
   return d?.description || null
 }
-
-// 某具体版本的描述（用于列表中"版本描述"列）
-function driverVersionDesc(driverId) {
-  const d = allDrivers.value.find(x => x.id === driverId)
+function driverVersionDesc(versionId) {
+  const d = allDrivers.value.find(x => x.id === versionId)
   return d?.description || null
 }
 
-// 该网关已有的同 name 指派
-function existingTargetFor(name) {
+// 该网关下是否已对此 driver_id 有 active 指派
+function existingTargetForDriver(driverId) {
   if (!gateway.value) return null
-  return gateway.value.targets.find(t => t.driver_name === name)
+  return gateway.value.targets.find(t => t.driver_id === driverId)
 }
 
-// 根据模式过滤可用版本
-// - 换版本模式: 排除当前指派的版本（换到其他版本）
-// - 新指派模式: 若已有同类型指派，排除该已指派的版本（避免重复指派同版本）
-const availableVersions = computed(() => {
-  if (!assignDialog.driverName) return []
-  const all = versionsForName(assignDialog.driverName)
-  const existing = existingTargetFor(assignDialog.driverName)
-  const excludeId = existing?.desired_driver_id
-  return all.filter(v => v.id !== excludeId)
-})
-
-// 当前选中的驱动版本详情
-const selectedDriver = computed(() => {
-  if (!assignDialog.driverId) return null
-  return allDrivers.value.find(d => d.id === assignDialog.driverId)
-})
-
-const canAssign = computed(() => assignDialog.driverName && assignDialog.driverId)
+const canAssign = computed(() =>
+  assignDialog.typeId && assignDialog.driverId && assignDialog.versionId
+)
 
 async function submitAssign() {
   if (!canAssign.value) return
-  const name = assignDialog.driverName
-  const drvId = assignDialog.driverId
+  const slug = assignDialog.typeSlug
   try {
-    await api.put(`/api/edges/${saId.value}/targets/${encodeURIComponent(name)}`, {
-      desired_driver_id: drvId,
+    await api.put(`/api/edges/${saId.value}/targets/${encodeURIComponent(slug)}`, {
+      desired_driver_id: assignDialog.versionId,
+      driver_id: assignDialog.driverId,
     })
     assignDialog.visible = false
     await reload()
@@ -468,6 +678,26 @@ async function retryTarget(t) {
     await reload()
   } catch (e) {
     alert(`重试失败：${e.message || '未知错误'}`)
+  }
+}
+
+const actingTarget = ref(null)  // 正在执行 start/stop/restart 的 target id
+async function driverAction(t, action) {
+  const labels = { start: '启动', stop: '停止', restart: '重启' }
+  const label = labels[action] || action
+  if (action === 'stop' && !confirm(`确定停止 "${t.driver_display_name || t.driver_name}" 吗？`)) return
+  actingTarget.value = t.id
+  try {
+    const r = await api.post(
+      `/api/edges/${saId.value}/targets/${encodeURIComponent(t.driver_name)}/${action}`,
+      {},
+    )
+    // 边缘返回 status 会被云端写入 DB; 刷一下 reload
+    await reload()
+  } catch (e) {
+    alert(`${label}失败：${e.message || '未知错误'}`)
+  } finally {
+    actingTarget.value = null
   }
 }
 
@@ -516,29 +746,35 @@ function isBridgeIp(ip) {
 }
 
 function runtimeStatus(g) {
+  if (pairingCode.value) return 'pending_pairing'
   const d = parseTimeUtc(g.last_used_at)
   if (!d) return 'unactivated'
-  const ageMs = Date.now() - d.getTime()
-  if (ageMs < 3 * 60 * 1000) return 'online'
-  if (ageMs < 180 * 60 * 1000) return 'offline'
+  const ageSec = Math.floor((Date.now() - d.getTime()) / 1000)
+  if (ageSec < thresholds.unstable_threshold_sec) return 'online'
+  if (ageSec < thresholds.offline_threshold_sec) return 'unstable'
+  if (ageSec < thresholds.long_offline_threshold_sec) return 'offline'
   return 'offline_long'
 }
 
 function statusLabel(s) {
   return {
     online: '在线',
+    unstable: '网络不稳',
     offline: '离线',
     offline_long: '长时间离线',
     unactivated: '未激活',
+    pending_pairing: '等待配对',
   }[s] || s
 }
 
 function statusClass(s) {
   return {
     online: 'ok',
-    offline: 'warn',
+    unstable: 'warn',
+    offline: 'warn2',
     offline_long: 'err',
     unactivated: 'muted',
+    pending_pairing: 'warn',
   }[s] || 'muted'
 }
 
@@ -577,10 +813,56 @@ const driverStatusAgg = computed(() => {
   return 'mixed'
 })
 
-onMounted(reload)
+onMounted(() => {
+  loadThresholds()
+  reload()
+})
 </script>
 
 <style scoped>
+/* ═══ 配对码面板 ═══ */
+.pc-panel {
+  background: linear-gradient(135deg, #eef2ff 0%, #fdf4ff 100%);
+  border: 1px solid #c7d2fe;
+  border-radius: var(--radius-md);
+  padding: 16px 20px;
+  margin-bottom: 16px;
+}
+.pc-panel.pc-expired {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+.pc-head {
+  display: flex; align-items: center; gap: 12px; margin-bottom: 12px;
+}
+.pc-meta { font-size: 13px; color: var(--text-2); }
+.pc-meta .num { color: #312e81; font-size: 15px; font-family: var(--font-num); }
+.pc-expired .pc-meta, .pc-expired .pc-meta .num { color: var(--danger); }
+
+.pc-body { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+.pc-code-box {
+  flex: 0 0 auto;
+  background: rgba(255,255,255,0.7); padding: 16px 20px;
+  border-radius: var(--radius-sm); text-align: center; min-width: 260px;
+}
+.pc-code-label { font-size: 11px; color: #6366f1; letter-spacing: 1px; margin-bottom: 6px; }
+.pc-code-value {
+  font-family: var(--font-num); font-size: 28px; font-weight: 700;
+  letter-spacing: 4px; color: #312e81; margin-bottom: 12px; user-select: all;
+}
+.pc-code-value.pc-code-dim { color: var(--text-3); text-decoration: line-through; }
+.pc-actions { display: flex; gap: 6px; justify-content: center; }
+
+.pc-instructions { flex: 1; min-width: 280px; }
+.pc-instructions h4 { font-size: 13px; font-weight: 600; margin: 0 0 6px; color: var(--text-2); }
+.pc-instructions ol { margin: 0 0 6px 20px; padding: 0; font-size: 13px; line-height: 1.7; color: var(--text-2); }
+.pc-instructions code {
+  padding: 1px 5px; background: rgba(255,255,255,0.6);
+  border: 1px solid var(--border-light); border-radius: 3px;
+  font-family: var(--font-num); font-size: 12px;
+}
+.pc-instructions .hint-sm { font-size: 12px; color: var(--text-3); margin: 0; }
+
 .header-bar {
   display: flex;
   align-items: center;
@@ -634,6 +916,37 @@ onMounted(reload)
 .tab-sub { font-size: 12px; }
 
 .panel { padding: 20px; }
+
+.spinning { animation: spin 1s linear infinite; }
+@keyframes spin { from { transform: rotate(0) } to { transform: rotate(360deg) } }
+
+/* 通信日志 Tab 占满剩余高度 */
+.panel.panel-fill {
+  padding: 0;
+  display: flex; flex-direction: column;
+  height: 100%;
+}
+.commlog-toolbar {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-light);
+  flex-shrink: 0;
+}
+.commlog-body {
+  flex: 1; min-height: 0;
+  padding: 12px 20px;
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.commlog-body :deep(.comm-log-panel) {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0;
+}
+.commlog-body :deep(.log-list-wrap) {
+  max-height: none !important;
+  flex: 1; min-height: 0;
+  overflow-y: auto;
+}
 
 .tab-toolbar {
   display: flex;
@@ -715,7 +1028,8 @@ onMounted(reload)
   vertical-align: middle;
 }
 .status-dot.ok { background: #22c55e; }
-.status-dot.warn { background: #f59e0b; }
+.status-dot.warn { background: #eab308; }
+.status-dot.warn2 { background: #f97316; }
 .status-dot.err { background: #ef4444; }
 .status-dot.muted { background: var(--text-3); }
 

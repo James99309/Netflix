@@ -27,8 +27,10 @@
           <select class="ctrl" v-model="filters.status" title="按运行状态筛选">
             <option :value="''">运行状态：全部</option>
             <option value="online">运行状态：在线</option>
+            <option value="unstable">运行状态：网络不稳</option>
             <option value="offline">运行状态：离线</option>
             <option value="unactivated">运行状态：未激活</option>
+            <option value="pending_pairing">运行状态：等待配对</option>
           </select>
 
           <select class="ctrl" v-model="filters.enabled" title="按启用状态筛选">
@@ -48,10 +50,14 @@
           </button>
         </div>
 
-        <button class="ctrl ctrl-primary" @click="openCreateDialog">
-          <Plus :size="14" />
-          新建网关
-        </button>
+        <div style="display:flex; gap:8px">
+          <button class="ctrl ctrl-ghost" @click="thresholdsDrawerVisible = true" title="配置在线/心跳慢/离线阈值">
+            <Sliders :size="14" /> 状态阈值
+          </button>
+          <button class="ctrl ctrl-primary" @click="pairingDrawerVisible = true">
+            <Plus :size="14" /> 新增网关
+          </button>
+        </div>
       </div>
     </template>
 
@@ -60,34 +66,45 @@
         <thead>
           <tr>
             <th class="col-idx">#</th>
-            <th>网关名称</th>
-            <th>所属项目</th>
-            <th>IP</th>
-            <th>运行状态</th>
+            <th class="col-gw-name">网关名称</th>
+            <th class="col-project">所属项目</th>
+            <th class="col-ip">IP</th>
+            <th class="col-enabled">启用状态</th>
+            <th class="col-runtime">运行状态</th>
             <th class="col-num">驱动数</th>
-            <th>驱动状态</th>
-            <th>最近心跳</th>
-            <th>操作</th>
+            <th class="col-drv-status">驱动状态</th>
+            <th class="col-heartbeat">最近心跳</th>
+            <th class="col-ops">操作</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="loading">
-            <td colspan="9" class="muted center">加载中...</td>
+            <td colspan="10" class="muted center">加载中...</td>
           </tr>
-          <tr v-else-if="filtered.length === 0">
-            <td colspan="9" class="muted center">暂无网关</td>
+          <tr v-else-if="pagedItems.length === 0">
+            <td colspan="10" class="muted center">暂无网关</td>
           </tr>
-          <tr v-for="(g, i) in filtered" :key="g.id">
-            <td class="col-idx mono">{{ i + 1 }}</td>
+          <tr v-for="(g, i) in pagedItems" :key="g.id">
+            <td class="col-idx mono">{{ (page - 1) * pageSize + i + 1 }}</td>
             <td class="col-name">
               <router-link :to="'/gateways/' + g.id" class="name-link">{{ g.name }}</router-link>
-              <span v-if="!g.enabled" class="badge badge-muted">已禁用</span>
             </td>
             <td>{{ projectName(g.project_id) || '—' }}</td>
-            <td class="mono">{{ g.last_used_ip || '—' }}</td>
+            <td class="mono">{{ isPending(g) ? '—' : (g.last_used_ip || '—') }}</td>
             <td>
-              <span class="status-dot" :class="statusClass(runtimeStatus(g))"></span>
-              {{ statusLabel(runtimeStatus(g)) }}
+              <span v-if="isPending(g)" class="badge badge-muted">—</span>
+              <span v-else-if="g.enabled" class="badge badge-ok">已启用</span>
+              <span v-else class="badge badge-muted">已禁用</span>
+            </td>
+            <td>
+              <template v-if="isPending(g)">
+                <span class="badge badge-warn">等待配对</span>
+                <span class="muted" style="font-size:12px; margin-left:6px">剩 {{ countdown(pendingCode(g)) }}</span>
+              </template>
+              <template v-else>
+                <span class="status-dot" :class="statusClass(runtimeStatus(g))"></span>
+                {{ statusLabel(runtimeStatus(g)) }}
+              </template>
             </td>
             <td class="mono col-num">{{ g.targets.length }}</td>
             <td>
@@ -97,101 +114,138 @@
               <span v-else-if="driverStatus(g) === 'all_stopped'" class="badge badge-err">全部停止</span>
               <span v-else class="badge badge-muted">混合</span>
             </td>
-            <td class="mono">{{ fmtTime(g.last_used_at) }}</td>
-            <td>
+            <td class="mono">{{ isPending(g) ? '—' : fmtTime(g.last_used_at) }}</td>
+            <td class="col-ops">
               <router-link :to="'/gateways/' + g.id" class="ctrl ctrl-sm ctrl-ghost">
-                <Eye :size="14" />
-                详情
+                <Eye :size="14" /> 详情
               </router-link>
+              <button class="ctrl ctrl-sm ctrl-danger" @click="deleteGateway(g)">
+                <Trash2 :size="14" /> 删除
+              </button>
             </td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <!-- 新建网关弹窗 -->
-    <div v-if="createDialogVisible" class="dialog-mask" @click.self="createDialogVisible = false">
-      <div class="dialog">
-        <div class="dialog-header">
-          <h3>新建网关</h3>
-          <button class="dialog-close" @click="createDialogVisible = false">
-            <X :size="16" />
-          </button>
-        </div>
-        <div class="dialog-body">
-          <p class="tip">
-            💡 创建后会返回 <b>API Key</b>，请立刻复制到网关的 <code>.env</code> 文件里。
-            <br />
-            （后续 G-011 会提供配对码流程，不用手工复制 Key。）
-          </p>
-          <div class="field">
-            <label>网关名称 *</label>
-            <input v-model="createForm.name" class="ctrl ctrl-full" placeholder="如：总部楼 A 区网关" />
-          </div>
-          <div class="field">
-            <label>所属项目 *</label>
-            <select v-model="createForm.project_id" class="ctrl ctrl-full">
-              <option :value="null">请选择</option>
-              <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
-            </select>
-          </div>
-          <div v-if="createResult" class="result">
-            <div class="success-msg">✅ 创建成功！请立即复制下面的 API Key：</div>
-            <div class="key-box">
-              <code>{{ createResult.api_key }}</code>
-              <button class="ctrl ctrl-sm ctrl-ghost" @click="copyKey">
-                <Copy :size="14" /> 复制
-              </button>
-            </div>
-            <div class="muted" style="margin-top: 8px; font-size: 12px;">
-              SA ID: {{ createResult.id }} | 名称: {{ createResult.name }}
-            </div>
-          </div>
-        </div>
-        <div class="dialog-footer">
-          <button class="ctrl ctrl-ghost" @click="createDialogVisible = false">
-            {{ createResult ? '关闭' : '取消' }}
-          </button>
-          <button v-if="!createResult" class="ctrl ctrl-primary" :disabled="!canCreate" @click="submitCreate">
-            创建
-          </button>
-        </div>
-      </div>
-    </div>
+    <!-- 吸底分页 -->
+    <template #bottom>
+      <NfPagination
+        :total="filtered.length"
+        :page="page"
+        :page-size="pageSize"
+        :page-sizes="[10, 20, 50]"
+        @update:page="v => page = v"
+        @update:page-size="v => { pageSize = v; page = 1 }"
+      />
+    </template>
+
+    <!-- 新增网关(配对码) -->
+    <GatewayPairingDrawer
+      v-model:visible="pairingDrawerVisible"
+      :projects="projects"
+      @created="reload"
+    />
+
+    <!-- 状态阈值设置 -->
+    <StatusThresholdsDrawer
+      v-model:visible="thresholdsDrawerVisible"
+      @saved="loadThresholds"
+    />
   </PageLayout>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
-import { Plus, Search, Eye, X, Copy } from 'lucide-vue-next'
+import { Plus, Search, Eye, X, Trash2, Sliders } from 'lucide-vue-next'
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
+import NfPagination from '../components/NfPagination.vue'
+import GatewayPairingDrawer from '../components/GatewayPairingDrawer.vue'
+import StatusThresholdsDrawer from '../components/StatusThresholdsDrawer.vue'
 
 const loading = ref(true)
 const gateways = ref([])
 const projects = ref([])
+const pairingCodes = ref([])  // pending pairing codes, 用于在列表中显示"等待配对"状态
 const search = ref('')
 const filters = reactive({ status: '', project_id: '', enabled: '' })
+const page = ref(1)
+const pageSize = ref(10)
 
-const createDialogVisible = ref(false)
-const createForm = reactive({ name: '', project_id: null })
-const createResult = ref(null)
+const pairingDrawerVisible = ref(false)
+const thresholdsDrawerVisible = ref(false)
+
+// G-014 状态阈值 (从后端拉, 默认兜底) — 周期制
+const thresholds = reactive({
+  heartbeat_period_sec: 3,
+  unstable_threshold_sec: 9,       // 3 × 3
+  offline_threshold_sec: 30,       // 10 × 3
+  long_offline_threshold_sec: 180, // 60 × 3
+})
+async function loadThresholds() {
+  try {
+    const cfg = await api.get('/api/admin/gateway-status-config')
+    thresholds.heartbeat_period_sec = cfg.heartbeat_period_sec
+    thresholds.unstable_threshold_sec = cfg.unstable_threshold_sec
+    thresholds.offline_threshold_sec = cfg.offline_threshold_sec
+    thresholds.long_offline_threshold_sec = cfg.long_offline_threshold_sec
+  } catch (e) { /* 用默认 */ }
+}
+
+// 每秒 tick 一次让倒计时实时刷新
+const clockNow = ref(Date.now())
+setInterval(() => { clockNow.value = Date.now() }, 1000)
 
 async function reload() {
   loading.value = true
   try {
-    const [edges, projs] = await Promise.all([
+    const [edges, projs, codes] = await Promise.all([
       api.get('/api/edges'),
       api.get('/api/projects').catch(() => []),
+      api.get('/api/admin/pairing-codes').catch(() => ({ items: [] })),
     ])
     gateways.value = Array.isArray(edges) ? edges : (edges?.items || [])
     projects.value = Array.isArray(projs) ? projs : (projs?.items || [])
+    pairingCodes.value = codes.items || []
   } catch (e) {
     console.error('reload gateways failed', e)
     gateways.value = []
   } finally {
     loading.value = false
+  }
+}
+
+// 找该网关对应的 pending 配对码 (status=pending, 未兑换/未撤销/未过期)
+function pendingCode(g) {
+  return pairingCodes.value.find(
+    c => c.claimed_sa_id === g.id && c.status === 'pending'
+  )
+}
+function isPending(g) {
+  return !!pendingCode(g)
+}
+
+function countdown(pc) {
+  if (!pc?.expires_at) return '—'
+  const exp = parseTimeUtc(pc.expires_at)?.getTime() || 0
+  const left = Math.max(0, Math.floor((exp - clockNow.value) / 1000))
+  const m = Math.floor(left / 60), s = left % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+async function deleteGateway(g) {
+  const pending = isPending(g)
+  const msg = pending
+    ? `确定删除网关 "${g.name}"？\n\n此网关尚未配对,删除将同时作废对应的配对码。`
+    : `确定删除网关 "${g.name}"？\n\n此操作会:\n- 删除网关记录\n- 撤销所有驱动指派\n- 不可恢复`
+  if (!confirm(msg)) return
+  try {
+    await api.delete(`/api/admin/service-accounts/${g.id}`)
+    await reload()
+  } catch (e) {
+    alert('删除失败: ' + (e.message || '未知错误'))
   }
 }
 
@@ -220,29 +274,36 @@ function fmtTime(s) {
 }
 
 function runtimeStatus(g) {
+  if (isPending(g)) return 'pending_pairing'
   const d = parseTimeUtc(g.last_used_at)
   if (!d) return 'unactivated'
-  const ageMs = Date.now() - d.getTime()
-  if (ageMs < 3 * 60 * 1000) return 'online'
-  if (ageMs < 180 * 60 * 1000) return 'offline'
+  // 使用 clockNow.value (每秒刷新) 让模板随心跳滴答重新计算 runtimeStatus
+  const ageSec = Math.floor((clockNow.value - d.getTime()) / 1000)
+  if (ageSec < thresholds.unstable_threshold_sec) return 'online'
+  if (ageSec < thresholds.offline_threshold_sec) return 'unstable'
+  if (ageSec < thresholds.long_offline_threshold_sec) return 'offline'
   return 'offline_long'
 }
 
 function statusLabel(s) {
   return {
     online: '在线',
+    unstable: '网络不稳',
     offline: '离线',
     offline_long: '长时间离线',
     unactivated: '未激活',
+    pending_pairing: '等待配对',
   }[s] || s
 }
 
 function statusClass(s) {
   return {
     online: 'ok',
-    offline: 'warn',
+    unstable: 'warn',
+    offline: 'warn2',
     offline_long: 'err',
     unactivated: 'muted',
+    pending_pairing: 'warn',
   }[s] || 'muted'
 }
 
@@ -267,48 +328,39 @@ const filtered = computed(() => {
     if (filters.status) {
       const s = runtimeStatus(g)
       if (filters.status === 'online' && s !== 'online') return false
-      if (filters.status === 'offline' && !s.startsWith('offline')) return false
+      if (filters.status === 'unstable' && s !== 'unstable') return false
+      if (filters.status === 'offline' && s !== 'offline' && s !== 'offline_long') return false
       if (filters.status === 'unactivated' && s !== 'unactivated') return false
+      if (filters.status === 'pending_pairing' && s !== 'pending_pairing') return false
     }
     if (filters.project_id && g.project_id !== filters.project_id) return false
-    if (filters.enabled === 'enabled' && !g.enabled) return false
-    if (filters.enabled === 'disabled' && g.enabled) return false
+    // 待配对网关既非"已启用"也非"已禁用",任一过滤都把它排除
+    if (filters.enabled === 'enabled' && (!g.enabled || isPending(g))) return false
+    if (filters.enabled === 'disabled' && (g.enabled || isPending(g))) return false
     return true
   })
 })
 
-function openCreateDialog() {
-  createForm.name = ''
-  createForm.project_id = null
-  createResult.value = null
-  createDialogVisible.value = true
-}
+// 分页切片
+const pagedItems = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filtered.value.slice(start, start + pageSize.value)
+})
 
-const canCreate = computed(() => createForm.name.trim() && createForm.project_id)
+// 筛选变化时回到第 1 页
+watch(filtered, () => {
+  const maxPage = Math.max(1, Math.ceil(filtered.value.length / pageSize.value))
+  if (page.value > maxPage) page.value = maxPage
+})
 
-async function submitCreate() {
-  try {
-    const result = await api.post('/api/admin/service-accounts', {
-      name: createForm.name.trim(),
-      role: 'edge_gateway',
-      project_id: createForm.project_id,
-    })
-    createResult.value = result
-    await reload()
-  } catch (e) {
-    alert('创建失败：' + (e.message || '未知错误'))
-  }
-}
-
-function copyKey() {
-  if (createResult.value?.api_key) {
-    navigator.clipboard.writeText(createResult.value.api_key)
-      .then(() => alert('已复制'))
-      .catch(() => alert('复制失败，请手动选中文本'))
-  }
-}
-
-onMounted(reload)
+// 5 秒轮询 last_used_at, 保证状态跟实际心跳同步 (心跳周期默认 3s, 5s 轮询足够)
+let pollTimer = null
+onMounted(() => {
+  loadThresholds()
+  reload()
+  pollTimer = setInterval(reload, 5000)
+})
+onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 </script>
 
 <style scoped>
@@ -336,6 +388,7 @@ onMounted(reload)
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+  table-layout: fixed;  /* 固定列宽:避免筛选后内容变化导致列宽跳动 */
 }
 .t thead th {
   background: var(--surface);
@@ -352,15 +405,29 @@ onMounted(reload)
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
+/* 列宽 (合计 100%) */
+.col-idx { width: 48px; }
+.col-gw-name { width: 190px; }
+.col-project { width: 140px; }
+.col-ip { width: 130px; }
+.col-enabled { width: 90px; }
+.col-runtime { width: 170px; }
+.col-num { width: 70px; /* text-align 跟随表头 (默认 left) */ }
+.col-drv-status { width: 110px; }
+.col-heartbeat { width: 160px; }
+.col-ops { width: 180px; }
 .t tbody tr:hover {
   background: var(--surface);
 }
 .muted { color: var(--text-3); }
 .center { text-align: center; }
 .mono { font-family: monospace; }
-.col-idx { width: 48px; color: var(--text-3); }
-.col-num { text-align: center; }
+.col-idx { color: var(--text-3); }
 .col-name { font-weight: 500; }
 
 /* 可点击链接 - 统一蓝色系(与行业习惯一致) */
@@ -373,6 +440,22 @@ onMounted(reload)
   color: #1d4ed8;
   text-decoration: underline;
 }
+.name-link-pending {
+  color: var(--text-3); font-weight: 500; font-style: italic;
+}
+.pairing-code {
+  font-size: 13px; font-weight: 600; color: #6366f1;
+  margin-left: 8px; letter-spacing: 1px;
+}
+.col-ops { white-space: nowrap; }
+.col-ops .ctrl { margin-right: 4px; }
+.ctrl-danger {
+  background: transparent; color: var(--danger);
+  border: 1px solid transparent;
+}
+.ctrl-danger:hover {
+  background: var(--danger-bg); border-color: var(--danger);
+}
 
 /* 状态点/徽章 */
 .status-dot {
@@ -384,7 +467,8 @@ onMounted(reload)
   vertical-align: middle;
 }
 .status-dot.ok { background: #22c55e; }
-.status-dot.warn { background: #f59e0b; }
+.status-dot.warn { background: #eab308; }
+.status-dot.warn2 { background: #f97316; }
 .status-dot.err { background: #ef4444; }
 .status-dot.muted { background: var(--text-3); }
 

@@ -61,7 +61,7 @@ def register_cli(app):
         for t in orphans:
             click.echo(
                 f'  id={t.id} edge_sa_id={t.edge_sa_id} '
-                f'driver_name={t.driver_name} status={t.status}'
+                f'type_id={t.type_id} version_id={t.version_id} status={t.status}'
             )
 
         if dry_run:
