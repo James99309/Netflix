@@ -498,6 +498,16 @@ def _auto_migrate():
         db.session.add(GatewayStatusConfig(id=1))
     db.session.commit()
 
+    # 阶段 1: RBAC 底盘 (roles / permissions / role_permissions / user_roles)
+    from app.models.role import Role, Permission, RolePermission, UserRole
+    for model in (Role, Permission, RolePermission, UserRole):
+        if not insp.has_table(model.__tablename__):
+            model.__table__.create(db.engine)
+    db.session.commit()
+    # seed + 迁移
+    from app.utils.rbac_bootstrap import bootstrap_rbac
+    bootstrap_rbac(db.session)
+
     # Multi-project context: add project_id FK to tables that lack it
     for tbl in ('personnel', 'recordings', 'patrol_routes', 'patrol_plans',
                 'patrol_tasks', 'work_orders', 'alarms',

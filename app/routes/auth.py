@@ -39,11 +39,22 @@ def login():
     ))
     db.session.commit()
 
+    # 附带角色 slug 列表 (JWT + 响应 body)
+    from app.utils.auth import user_role_slugs, user_permissions
+    role_slugs = user_role_slugs(user.id)
     token = create_access_token(
         identity=str(user.id),
-        additional_claims={'type': 'admin', 'role': user.role, 'account': user.account},
+        additional_claims={
+            'type': 'admin',
+            'role': user.role,     # legacy 字段, 过渡期保留
+            'role_slugs': role_slugs,
+            'account': user.account,
+        },
     )
-    return jsonify({'token': token, 'user': user.to_dict()})
+    user_dict = user.to_dict()
+    user_dict['roles'] = role_slugs
+    user_dict['permissions'] = sorted(user_permissions(user.id))
+    return jsonify({'token': token, 'user': user_dict})
 
 
 @bp.route('/api/auth/me', methods=['GET'])

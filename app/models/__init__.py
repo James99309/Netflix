@@ -23,6 +23,7 @@ from app.models.log import LoginLog, OperationLog
 from app.models.comm_log import CommLog
 from app.models.pairing_code import PairingCode
 from app.models.gateway_status_config import GatewayStatusConfig
+from app.models.role import Role, Permission, RolePermission, UserRole
 
 __all__ = [
     'Area', 'Floor', 'WorkUnit', 'Project', 'System', 'Department',
@@ -38,4 +39,5 @@ __all__ = [
     'CommLog',
     'PairingCode',
     'GatewayStatusConfig',
+    'Role', 'Permission', 'RolePermission', 'UserRole',
 ]

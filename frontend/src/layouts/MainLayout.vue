@@ -105,7 +105,7 @@ import {
   LayoutDashboard, Users, MapPin, Shield, Radio as RadioIcon,
   ClipboardList, UserCog, Link, Package, CalendarClock, Route,
   Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
-  HardDrive, Server,
+  HardDrive, Server, ShieldCheck,
 } from 'lucide-vue-next'
 
 const router = useRouter()
@@ -204,6 +204,7 @@ const menuItems = computed(() => {
     items.push({ path: '/product-types', label: '产品类型库', icon: Package })
     items.push({ path: '/alarms/rules', label: '告警规则', icon: SlidersHorizontal })
     items.push({ path: '/users', label: '账户管理', icon: UserCog })
+    items.push({ path: '/roles', label: '角色与权限', icon: ShieldCheck })
     items.push({ path: '/units', label: '单位管理', icon: Building2 })
     items.push({ path: '/projects', label: '项目管理', icon: Briefcase })
     items.push({ path: '/gateways', label: '网关列表', icon: Server })

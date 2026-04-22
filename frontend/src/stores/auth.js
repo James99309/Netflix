@@ -7,7 +7,23 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref(localStorage.getItem('netflex_token') || '')
 
   const isLoggedIn = computed(() => !!token.value)
-  const isAdmin = computed(() => user.value?.role === 'admin')
+  // admin 判定: 新系统走 roles 数组,老 JWT 兜底看 user.role
+  const roles = computed(() => user.value?.roles || [])
+  const permissions = computed(() => user.value?.permissions || [])
+  const isAdmin = computed(() =>
+    roles.value.includes('admin') || user.value?.role === 'admin'
+  )
+
+  function hasPermission(code) {
+    if (!code) return true
+    if (isAdmin.value) return true
+    return permissions.value.includes(code)
+  }
+
+  function hasAnyPermission(...codes) {
+    if (isAdmin.value) return true
+    return codes.some(c => permissions.value.includes(c))
+  }
 
   async function login(account, password) {
     const data = await api.post('/api/auth/login', { account, password })
@@ -28,7 +44,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function fetchMe() {
     try {
-      const data = await api.get('/api/auth/me')
+      // 优先用新 /api/me (带 permissions/roles), 回退到老 /api/auth/me
+      const data = await api.get('/api/me').catch(() => api.get('/api/auth/me'))
       user.value = data
       localStorage.setItem('netflex_user', JSON.stringify(data))
     } catch {
@@ -36,5 +53,9 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, token, isLoggedIn, isAdmin, login, logout, fetchMe }
+  return {
+    user, token, isLoggedIn, isAdmin, roles, permissions,
+    hasPermission, hasAnyPermission,
+    login, logout, fetchMe,
+  }
 })

@@ -29,6 +29,7 @@ const routes = [
       { path: 'recordings', name: 'Recordings', component: () => import('../views/Recordings.vue'), meta: { title: '录音管理' } },
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
+      { path: 'roles', name: 'RolesPermissions', component: () => import('../views/RolesPermissions.vue'), meta: { title: '角色与权限', role: 'admin' } },
       { path: 'units', name: 'UnitManagement', component: () => import('../views/UnitManagement.vue'), meta: { title: '单位管理', role: 'admin' } },
       { path: 'projects', name: 'ProjectManagement', component: () => import('../views/ProjectManagement.vue'), meta: { title: '项目管理', role: 'admin' } },
       // G-010: 网关管理模块
