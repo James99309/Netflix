@@ -33,7 +33,9 @@ const routes = [
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
       { path: 'roles', name: 'RolesPermissions', component: () => import('../views/RolesPermissions.vue'), meta: { title: '角色与权限', role: 'admin' } },
       { path: 'units', name: 'UnitManagement', component: () => import('../views/UnitManagement.vue'), meta: { title: '单位管理', role: 'admin' } },
-      { path: 'projects', name: 'ProjectManagement', component: () => import('../views/ProjectManagement.vue'), meta: { title: '项目管理', role: 'admin' } },
+      { path: 'projects', redirect: '/projects/basic' },
+      { path: 'projects/:tab', name: 'ProjectInfo', component: () => import('../views/ProjectInfo.vue'), meta: { title: '项目信息', role: 'admin' } },
+      { path: 'projects-legacy', name: 'ProjectManagementLegacy', component: () => import('../views/ProjectManagement.vue'), meta: { title: '项目管理 (旧)', role: 'admin' } },
       // 阶段 3: 系统与网关 (系统管理菜单指向这里)
       { path: 'gateways', name: 'SystemsGateways', component: () => import('../views/SystemsGateways.vue'), meta: { title: '系统与网关', role: 'admin' } },
       { path: 'gateways-legacy', name: 'GatewaysLegacy', component: () => import('../views/Gateways.vue'), meta: { title: '网关列表 (旧)', role: 'admin' } },
