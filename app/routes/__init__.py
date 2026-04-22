@@ -21,6 +21,7 @@ def register_blueprints(app):
     from app.routes.pairing_codes import bp as pairing_codes_bp
     from app.routes.gateway_status_config import bp as gateway_status_config_bp
     from app.routes.roles import bp as roles_bp
+    from app.routes.systems import bp as systems_bp
 
     app.register_blueprint(areas_bp)
     app.register_blueprint(devices_bp)
@@ -44,3 +45,4 @@ def register_blueprints(app):
     app.register_blueprint(pairing_codes_bp)
     app.register_blueprint(gateway_status_config_bp)
     app.register_blueprint(roles_bp)
+    app.register_blueprint(systems_bp)

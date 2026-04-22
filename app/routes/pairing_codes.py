@@ -75,6 +75,7 @@ def create_pairing_code():
     data = request.get_json(silent=True) or {}
     name = (data.get('name') or '').strip()
     project_id = data.get('project_id') or None
+    system_id = data.get('system_id') or None
     description = (data.get('description') or '').strip() or None
     ttl = int(data.get('expires_in_seconds') or 900)
     ttl = max(60, min(86400, ttl))
@@ -101,6 +102,7 @@ def create_pairing_code():
         name=name,
         role='edge_gateway',
         project_id=project_id,
+        system_id=system_id,  # 阶段 3: 预归属业务系统
         enabled=False,  # 未兑换前不可用
     )
     sa.set_api_key(placeholder_key)

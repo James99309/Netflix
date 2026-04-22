@@ -508,6 +508,50 @@ def _auto_migrate():
     from app.utils.rbac_bootstrap import bootstrap_rbac
     bootstrap_rbac(db.session)
 
+    # 阶段 3: service_accounts.system_id 字段 + 兜底系统迁移
+    sa_cols = [c['name'] for c in inspect(db.engine).get_columns('service_accounts')]
+    if 'system_id' not in sa_cols:
+        db.session.execute(text(
+            'ALTER TABLE service_accounts ADD COLUMN system_id INTEGER '
+            'REFERENCES systems(id) ON DELETE SET NULL'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS ix_service_accounts_system_id '
+            'ON service_accounts (system_id)'
+        ))
+        db.session.commit()
+    # 迁移: 把所有 role=edge_gateway AND system_id IS NULL 的网关挂到一个默认系统
+    from app.models.service_account import ServiceAccount
+    from app.models.org import Project, System
+    orphan_cnt = db.session.query(ServiceAccount).filter(
+        ServiceAccount.role == 'edge_gateway',
+        ServiceAccount.system_id.is_(None),
+        ServiceAccount.deleted_at.is_(None),
+    ).count()
+    if orphan_cnt:
+        # 找到第一个可用项目作为兜底
+        proj = db.session.query(Project).filter(Project.deleted_at.is_(None)) \
+            .order_by(Project.id.asc()).first()
+        if proj:
+            default_sys = db.session.query(System).filter(
+                System.project_id == proj.id,
+                System.code == 'default',
+                System.deleted_at.is_(None),
+            ).first()
+            if not default_sys:
+                default_sys = System(
+                    project_id=proj.id, name='默认系统', code='default',
+                    sort_order=1, status=1,
+                )
+                db.session.add(default_sys)
+                db.session.flush()
+            db.session.query(ServiceAccount).filter(
+                ServiceAccount.role == 'edge_gateway',
+                ServiceAccount.system_id.is_(None),
+                ServiceAccount.deleted_at.is_(None),
+            ).update({'system_id': default_sys.id})
+            db.session.commit()
+
     # Multi-project context: add project_id FK to tables that lack it
     for tbl in ('personnel', 'recordings', 'patrol_routes', 'patrol_plans',
                 'patrol_tasks', 'work_orders', 'alarms',

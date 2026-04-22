@@ -112,6 +112,7 @@ import { api } from '../api'
 const props = defineProps({
   visible: Boolean,
   projects: { type: Array, default: () => [] },
+  presetSystemId: { type: Number, default: null },  // 阶段 3: 从"系统与网关"页进入时预填 system_id
 })
 const emit = defineEmits(['update:visible', 'created'])
 
@@ -174,6 +175,7 @@ async function submit() {
     const body = {
       name: form.name.trim(),
       project_id: form.project_id,
+      system_id: props.presetSystemId,   // 阶段 3
       description: form.description.trim() || null,
       expires_in_seconds: Math.max(60, Math.min(86400, Number(form.ttl_min) * 60 || 900)),
     }

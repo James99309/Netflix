@@ -34,8 +34,9 @@ const routes = [
       { path: 'roles', name: 'RolesPermissions', component: () => import('../views/RolesPermissions.vue'), meta: { title: '角色与权限', role: 'admin' } },
       { path: 'units', name: 'UnitManagement', component: () => import('../views/UnitManagement.vue'), meta: { title: '单位管理', role: 'admin' } },
       { path: 'projects', name: 'ProjectManagement', component: () => import('../views/ProjectManagement.vue'), meta: { title: '项目管理', role: 'admin' } },
-      // G-010: 网关管理模块
-      { path: 'gateways', name: 'Gateways', component: () => import('../views/Gateways.vue'), meta: { title: '网关列表', role: 'admin' } },
+      // 阶段 3: 系统与网关 (系统管理菜单指向这里)
+      { path: 'gateways', name: 'SystemsGateways', component: () => import('../views/SystemsGateways.vue'), meta: { title: '系统与网关', role: 'admin' } },
+      { path: 'gateways-legacy', name: 'GatewaysLegacy', component: () => import('../views/Gateways.vue'), meta: { title: '网关列表 (旧)', role: 'admin' } },
       { path: 'gateways/:id', name: 'GatewayDetail', component: () => import('../views/GatewayDetail.vue'), meta: { title: '网关详情', role: 'admin' } },
       { path: 'drivers', name: 'Drivers', component: () => import('../views/Drivers.vue'), meta: { title: '驱动仓库', role: 'admin' } },
       { path: 'edge-targets', name: 'EdgeTargets', component: () => import('../views/EdgeTargets.vue'), meta: { title: '驱动指派', role: 'admin' } },

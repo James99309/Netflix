@@ -20,6 +20,10 @@ class ServiceAccount(db.Model):
     api_key_hash = db.Column(db.String(255), nullable=False)
     api_key_prefix = db.Column(db.String(16), nullable=False)    # 前 8 位明文便于排查
     project_id = db.Column(db.Integer, db.ForeignKey('projects.id'), nullable=True)
+    # 阶段 3: 网关归属的业务系统 (System). 一个网关属于一个系统,
+    # 一个系统可挂多个网关(冗余/主备)。系统被删除时 SET NULL, 网关仍保留。
+    system_id = db.Column(db.Integer, db.ForeignKey('systems.id', ondelete='SET NULL'),
+                          nullable=True, index=True)
 
     # 硬件指纹绑定 (§2.6)
     hw_fingerprint = db.Column(db.String(64), nullable=True)
@@ -53,6 +57,7 @@ class ServiceAccount(db.Model):
             'role': self.role,
             'api_key_prefix': self.api_key_prefix,
             'project_id': self.project_id,
+            'system_id': self.system_id,
             'hw_fingerprint_set': self.hw_fingerprint is not None,
             'fingerprint_locked_at': self.fingerprint_locked_at.isoformat() if self.fingerprint_locked_at else None,
             'enabled': self.enabled,
