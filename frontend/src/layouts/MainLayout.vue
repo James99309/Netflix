@@ -69,19 +69,33 @@
       </div>
     </header>
 
-    <!-- Sidebar -->
+    <!-- Sidebar (三分区: 我的项目 / 业务应用 / 系统管理) -->
     <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <nav class="sidebar-nav">
-        <router-link
-          v-for="item in menuItems"
-          :key="item.path"
-          :to="item.path"
-          class="nav-item"
-          :class="{ active: $route.path === item.path }"
-        >
-          <component :is="item.icon" :size="20" />
-          <span class="nav-label" v-show="!sidebarCollapsed">{{ item.label }}</span>
-        </router-link>
+        <div v-for="sec in menuSections" :key="sec.key" class="nav-section">
+          <div v-if="!sidebarCollapsed" class="nav-section-head"
+               @click="toggleSection(sec.key)">
+            <component :is="sec.icon" :size="14" class="nav-section-icon" />
+            <span class="nav-section-label">{{ sec.label }}</span>
+            <ChevronDown :size="12" class="nav-section-chevron"
+                         :class="{ collapsed: collapsedSections[sec.key] }" />
+          </div>
+          <div v-if="sidebarCollapsed || !collapsedSections[sec.key]" class="nav-section-body">
+            <template v-for="(it, idx) in sec.items" :key="idx">
+              <div v-if="it.groupLabel" class="nav-group-label">{{ it.groupLabel }}</div>
+              <router-link
+                v-else-if="it.path"
+                :to="it.path"
+                class="nav-item"
+                :class="{ active: isActive(it.path) }"
+                :title="sidebarCollapsed ? it.label : ''"
+              >
+                <component :is="it.icon" :size="18" />
+                <span class="nav-label" v-show="!sidebarCollapsed">{{ it.label }}</span>
+              </router-link>
+            </template>
+          </div>
+        </div>
       </nav>
     </aside>
 
@@ -94,7 +108,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useProjectStore } from '../stores/project'
 import { api } from '../api'
@@ -183,35 +197,72 @@ const userInitial = computed(() => {
 const roleLabels = { admin: '管理员', service: '服务单位', fire: '消防单位', operator: '运营单位' }
 const roleLabel = computed(() => roleLabels[auth.user?.role] || '')
 
-const menuItems = computed(() => {
-  const items = [
-    { path: '/dashboard', label: '工作台', icon: LayoutDashboard },
-    { path: '/alarms/realtime', label: '实时告警', icon: AlertTriangle },
-    { path: '/alarms/history', label: '历史告警', icon: History },
-    { path: '/devices', label: '设备管理', icon: RadioIcon },
-    { path: '/device-bindings', label: '设备绑定', icon: Link },
-    { path: '/personnel', label: '人员管理', icon: Users },
-    { path: '/map', label: '设备/人员地图', icon: Map },
-    { path: '/map-management', label: '区域管理', icon: Building },
-    { path: '/patrol-routes', label: '巡更点位/路线', icon: Route },
-    { path: '/patrol-plans', label: '巡更计划', icon: CalendarClock },
-    { path: '/patrol-tasks', label: '巡更任务', icon: ClipboardList },
-    { path: '/patrol-exceptions', label: '巡更异常', icon: AlertTriangle },
-    { path: '/work-orders', label: '服务工单', icon: Wrench },
-    { path: '/recordings', label: '录音管理', icon: Mic },
+// 三分区导航 (每区可折叠)
+const collapsedSections = ref(
+  JSON.parse(localStorage.getItem('netflex_menu_collapsed') || '{}')
+)
+function toggleSection(key) {
+  collapsedSections.value[key] = !collapsedSections.value[key]
+  localStorage.setItem('netflex_menu_collapsed', JSON.stringify(collapsedSections.value))
+}
+function isActive(path) {
+  return $route.path === path || $route.path.startsWith(path + '/')
+}
+const $route = useRoute()
+
+const menuSections = computed(() => {
+  const sections = [
+    {
+      key: 'my', label: '我的项目', icon: Briefcase,
+      items: [
+        { path: '/my-project', label: '项目总览', icon: LayoutDashboard },
+        // 保留旧入口便于过渡 (用户说新旧并存直到生产就绪)
+        { path: '/dashboard', label: '工作台 (旧)', icon: LayoutDashboard },
+        { path: '/map', label: '设备/人员地图', icon: Map },
+        { path: '/alarms/realtime', label: '实时告警', icon: AlertTriangle },
+        { path: '/alarms/history', label: '历史告警', icon: History },
+      ],
+    },
+    {
+      key: 'biz', label: '业务应用', icon: ClipboardList,
+      items: [
+        { groupLabel: '巡更' },
+        { path: '/patrol-routes', label: '巡更点位/路线', icon: Route },
+        { path: '/patrol-plans', label: '巡更计划', icon: CalendarClock },
+        { path: '/patrol-tasks', label: '巡更任务', icon: ClipboardList },
+        { path: '/patrol-exceptions', label: '巡更异常', icon: AlertTriangle },
+        { groupLabel: '其他' },
+        { path: '/work-orders', label: '服务工单', icon: Wrench },
+        { path: '/recordings', label: '录音管理', icon: Mic },
+      ],
+    },
   ]
   if (auth.isAdmin) {
-    items.push({ path: '/product-types', label: '产品类型库', icon: Package })
-    items.push({ path: '/alarms/rules', label: '告警规则', icon: SlidersHorizontal })
-    items.push({ path: '/users', label: '账户管理', icon: UserCog })
-    items.push({ path: '/roles', label: '角色与权限', icon: ShieldCheck })
-    items.push({ path: '/units', label: '单位管理', icon: Building2 })
-    items.push({ path: '/projects', label: '项目管理', icon: Briefcase })
-    items.push({ path: '/gateways', label: '网关列表', icon: Server })
-    items.push({ path: '/drivers', label: '驱动仓库', icon: HardDrive })
-    items.push({ path: '/edge-targets', label: '驱动指派', icon: Server })
+    sections.push({
+      key: 'sys', label: '系统管理', icon: SlidersHorizontal,
+      items: [
+        { groupLabel: '基础信息' },
+        { path: '/projects', label: '项目信息', icon: Briefcase },
+        { path: '/units', label: '单位管理', icon: Building2 },
+        { groupLabel: '系统构建' },
+        { path: '/gateways', label: '系统与网关', icon: Server },
+        { path: '/product-types', label: '产品类型库', icon: Package },
+        { path: '/drivers', label: '驱动仓库', icon: HardDrive },
+        { path: '/edge-targets', label: '驱动指派 (旧)', icon: Server },
+        { groupLabel: '场地与组织' },
+        { path: '/map-management', label: '地图管理', icon: Building },
+        { path: '/devices', label: '设备管理', icon: RadioIcon },
+        { path: '/personnel', label: '组织与人员', icon: Users },
+        { path: '/device-bindings', label: '对讲机绑定', icon: Link },
+        { groupLabel: '规则' },
+        { path: '/alarms/rules', label: '告警规则', icon: SlidersHorizontal },
+        { groupLabel: '安全与审计' },
+        { path: '/users', label: '账户管理', icon: UserCog },
+        { path: '/roles', label: '角色与权限', icon: ShieldCheck },
+      ],
+    })
   }
-  return items
+  return sections
 })
 
 function toggleTheme() {
@@ -433,8 +484,33 @@ onUnmounted(() => {
 .sidebar-nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
+
+.nav-section { margin-bottom: 8px; }
+.nav-section-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 10px 12px 6px; cursor: pointer;
+  font-size: 12px; color: var(--text-3);
+  text-transform: uppercase; letter-spacing: 1px;
+  user-select: none;
+}
+.nav-section-head:hover { color: var(--text-2); }
+.nav-section-icon { color: var(--text-3); }
+.nav-section-label { flex: 1; font-weight: 600; }
+.nav-section-chevron { transition: transform 0.15s; }
+.nav-section-chevron.collapsed { transform: rotate(-90deg); }
+.nav-section-body { display: flex; flex-direction: column; gap: 2px; padding-left: 2px; }
+.nav-group-label {
+  font-size: 11px; color: var(--text-3);
+  padding: 8px 12px 4px; margin-top: 4px;
+  border-top: 1px dashed var(--border-light);
+  letter-spacing: 0.5px;
+}
+.nav-group-label:first-child { border-top: none; margin-top: 0; }
+
+.sidebar.collapsed .nav-section-head,
+.sidebar.collapsed .nav-group-label { display: none; }
 
 .nav-item {
   display: flex;
