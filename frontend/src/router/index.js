@@ -11,7 +11,7 @@ const routes = [
     path: '/',
     component: () => import('../layouts/MainLayout.vue'),
     children: [
-      { path: '', redirect: '/my-project' },
+      { path: '', redirect: '/my-project/overview' },
       { path: 'dashboard', name: 'Dashboard', component: () => import('../views/DashboardRouter.vue'), meta: { title: '工作台' } },
       { path: 'devices', name: 'Devices', component: () => import('../views/Devices.vue'), meta: { title: '设备管理' } },
       { path: 'device-bindings', name: 'DeviceBindings', component: () => import('../views/DeviceBindings.vue'), meta: { title: '设备绑定' } },
@@ -28,7 +28,8 @@ const routes = [
       { path: 'alarms/rules', name: 'AlarmRules', component: () => import('../views/AlarmRules.vue'), meta: { title: '告警规则', role: 'admin' } },
       { path: 'recordings', name: 'Recordings', component: () => import('../views/Recordings.vue'), meta: { title: '录音管理' } },
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
-      { path: 'my-project', name: 'MyProject', component: () => import('../views/MyProject.vue'), meta: { title: '我的项目' } },
+      { path: 'my-project', redirect: '/my-project/overview' },
+      { path: 'my-project/:tab', name: 'MyProject', component: () => import('../views/MyProject.vue'), meta: { title: '我的项目' } },
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
       { path: 'roles', name: 'RolesPermissions', component: () => import('../views/RolesPermissions.vue'), meta: { title: '角色与权限', role: 'admin' } },
       { path: 'units', name: 'UnitManagement', component: () => import('../views/UnitManagement.vue'), meta: { title: '单位管理', role: 'admin' } },

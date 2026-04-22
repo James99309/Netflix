@@ -149,30 +149,33 @@
       </div>
     </div>
 
-    <!-- ══════ Tab 3: 人员定位 ══════ -->
-    <div v-else-if="activeTab === 'locations'" class="panel center muted" style="padding:60px">
-      <MapPin :size="32" style="opacity:0.3; margin-bottom:10px" />
-      <p>人员定位视图建设中,将在后续阶段接入地图 + 实时位置 + 按系统过滤图层。</p>
-      <p>当前先用 <router-link to="/map" class="action-link">地图视图</router-link> 作为快捷入口。</p>
+    <!-- ══════ Tab 3: 人员定位 (复用 MapView) ══════ -->
+    <div v-else-if="activeTab === 'locations'" class="panel panel-flush">
+      <MapView />
     </div>
 
-    <!-- ══════ Tab 4: 告警中心 ══════ -->
-    <div v-else-if="activeTab === 'alarm-center'" class="panel">
+    <!-- ══════ Tab 4: 告警中心 (实时 + 历史统一) ══════ -->
+    <div v-else-if="activeTab === 'alarm-center'" class="panel panel-flush">
       <div class="sub-tabs">
-        <div class="sub-tab" :class="{ active: alarmSub === 'realtime' }" @click="alarmSub = 'realtime'">实时</div>
-        <div class="sub-tab" :class="{ active: alarmSub === 'history' }" @click="alarmSub = 'history'">历史</div>
+        <div class="sub-tab" :class="{ active: alarmSub === 'realtime' }" @click="alarmSub = 'realtime'">
+          实时告警
+          <span v-if="stats.pending_alarm_count" class="badge-count">{{ stats.pending_alarm_count }}</span>
+        </div>
+        <div class="sub-tab" :class="{ active: alarmSub === 'history' }" @click="alarmSub = 'history'">
+          历史告警
+        </div>
       </div>
-      <p class="muted sm" style="padding:24px">
-        告警中心整合视图建设中,当前先用旧页面:
-        <router-link to="/alarms/realtime" class="action-link" v-if="alarmSub === 'realtime'">去"实时告警"页 →</router-link>
-        <router-link to="/alarms/history" class="action-link" v-else>去"历史告警"页 →</router-link>
-      </p>
+      <div class="alarm-sub-body">
+        <AlarmsRealtime v-if="alarmSub === 'realtime'" />
+        <AlarmsHistory v-else />
+      </div>
     </div>
   </PageLayout>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import {
   Briefcase, RefreshCw, Server, Network, Radio, Users, AlertTriangle,
@@ -180,6 +183,25 @@ import {
 } from 'lucide-vue-next'
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
+import MapView from './MapView.vue'
+import AlarmsRealtime from './AlarmsRealtime.vue'
+import AlarmsHistory from './AlarmsHistory.vue'
+
+const TABS = ['overview', 'topology', 'locations', 'alarm-center']
+const route = useRoute()
+const router = useRouter()
+
+// 菜单进来带 :tab 参数 → 同步 activeTab
+const activeTab = computed({
+  get() {
+    const t = route.params.tab
+    return TABS.includes(t) ? t : 'overview'
+  },
+  set(v) {
+    if (!TABS.includes(v)) v = 'overview'
+    router.push({ name: 'MyProject', params: { tab: v } })
+  },
+})
 
 const tabs = [
   { key: 'overview',     label: '概览',     icon: Activity },
@@ -187,7 +209,6 @@ const tabs = [
   { key: 'locations',    label: '人员定位', icon: MapPin },
   { key: 'alarm-center', label: '告警中心', icon: AlertTriangle },
 ]
-const activeTab = ref('overview')
 const alarmSub = ref('realtime')
 
 const loading = ref(false)
@@ -313,6 +334,17 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 
 .panel { padding: 16px 24px; }
 .panel.center { text-align: center; }
+/* 嵌入 MapView / AlarmCenter 等完整组件时去掉 padding, 让子组件撑满 */
+.panel.panel-flush { padding: 0; display: flex; flex-direction: column; height: 100%; }
+.panel.panel-flush > :deep(*) { flex: 1; min-height: 0; }
+
+.alarm-sub-body { flex: 1; overflow: auto; }
+.badge-count {
+  display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 6px;
+  background: var(--danger); color: #fff; border-radius: 9px;
+  font-size: 10px; line-height: 16px; font-family: var(--font-num);
+  text-align: center;
+}
 
 .stats-row {
   display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;

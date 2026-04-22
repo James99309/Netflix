@@ -10,14 +10,6 @@
           <Radio :size="20" class="brand-icon" />
           <span class="brand-name">NETFLEX</span>
         </div>
-        <NfSelect
-          v-if="projectOptions.length"
-          :modelValue="projectStore.currentProjectId"
-          :options="projectOptions"
-          placeholder="选择项目"
-          compact
-          @update:modelValue="onProjectChange"
-        />
       </div>
       <div class="topnav-right">
         <span class="user-role">{{ roleLabel }}</span>
@@ -112,14 +104,13 @@ import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useProjectStore } from '../stores/project'
 import { api } from '../api'
-import NfSelect from '../components/NfSelect.vue'
 import {
   Radio, PanelLeftClose, PanelLeftOpen, Sun, Moon,
   ChevronDown, LogOut, Bell,
   LayoutDashboard, Users, MapPin, Shield, Radio as RadioIcon,
   ClipboardList, UserCog, Link, Package, CalendarClock, Route,
   Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
-  HardDrive, Server, ShieldCheck,
+  HardDrive, Server, ShieldCheck, Network,
 } from 'lucide-vue-next'
 
 const router = useRouter()
@@ -215,12 +206,10 @@ const menuSections = computed(() => {
     {
       key: 'my', label: '我的项目', icon: Briefcase,
       items: [
-        { path: '/my-project', label: '项目总览', icon: LayoutDashboard },
-        // 保留旧入口便于过渡 (用户说新旧并存直到生产就绪)
-        { path: '/dashboard', label: '工作台 (旧)', icon: LayoutDashboard },
-        { path: '/map', label: '设备/人员地图', icon: Map },
-        { path: '/alarms/realtime', label: '实时告警', icon: AlertTriangle },
-        { path: '/alarms/history', label: '历史告警', icon: History },
+        { path: '/my-project/overview',     label: '项目总览', icon: LayoutDashboard },
+        { path: '/my-project/topology',     label: '系统拓扑', icon: Network },
+        { path: '/my-project/locations',    label: '人员定位', icon: Map },
+        { path: '/my-project/alarm-center', label: '告警中心', icon: AlertTriangle },
       ],
     },
     {
@@ -231,9 +220,10 @@ const menuSections = computed(() => {
         { path: '/patrol-plans', label: '巡更计划', icon: CalendarClock },
         { path: '/patrol-tasks', label: '巡更任务', icon: ClipboardList },
         { path: '/patrol-exceptions', label: '巡更异常', icon: AlertTriangle },
-        { groupLabel: '其他' },
-        { path: '/work-orders', label: '服务工单', icon: Wrench },
-        { path: '/recordings', label: '录音管理', icon: Mic },
+        { groupLabel: '服务工单' },
+        { path: '/work-orders', label: '工单列表', icon: Wrench },
+        { groupLabel: '录音管理' },
+        { path: '/recordings', label: '通话录音', icon: Mic },
       ],
     },
   ]
@@ -248,7 +238,6 @@ const menuSections = computed(() => {
         { path: '/gateways', label: '系统与网关', icon: Server },
         { path: '/product-types', label: '产品类型库', icon: Package },
         { path: '/drivers', label: '驱动仓库', icon: HardDrive },
-        { path: '/edge-targets', label: '驱动指派 (旧)', icon: Server },
         { groupLabel: '场地与组织' },
         { path: '/map-management', label: '地图管理', icon: Building },
         { path: '/devices', label: '设备管理', icon: RadioIcon },
@@ -288,19 +277,12 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.notif-wrap')) showNotifPanel.value = false
 })
 
-const projectOptions = computed(() =>
-  projectStore.projects.map(p => ({ value: p.id, label: p.name }))
-)
-
-function onProjectChange(id) {
-  projectStore.setProject(id)
-}
-
+// 本地单项目, 不再需要切换器 (2026-04-22 菜单重构)
 // Poll unread count every 30s
 onMounted(() => {
   fetchUnreadCount()
   pollTimer = setInterval(fetchUnreadCount, 30000)
-  projectStore.fetchProjects()
+  projectStore.fetchProjects()  // 仍加载, 其它页可能用 currentProjectId 做筛选
 })
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
