@@ -29,6 +29,10 @@ class User(db.Model):
 
     status = db.Column(db.Integer, default=1)  # 1=active, 0=frozen
 
+    # 阶段 5: 首次登录强改密码 + 记最近改密时间
+    must_change_password = db.Column(db.Boolean, default=False, nullable=False)
+    password_changed_at = db.Column(db.DateTime, nullable=True)
+
     # VIP（老系统 App 端保留）
     is_vip = db.Column(db.Boolean, default=False)
     vip_mode = db.Column(db.String(50), default='')
@@ -68,6 +72,8 @@ class User(db.Model):
             'work_unit_type': self.work_unit_type,
             'work_unit_id': self.work_unit_id,
             'status': self.status,
+            'must_change_password': bool(self.must_change_password),
+            'password_changed_at': self.password_changed_at.isoformat() if self.password_changed_at else None,
             'is_vip': self.is_vip,
             'vip_mode': self.vip_mode,
             'is_vip_auto_renew': self.is_vip_auto_renew,

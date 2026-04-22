@@ -46,7 +46,17 @@
             <td class="td-actions">
               <button class="btn-icon" @click="openHistory(user)" title="登录历史"><History :size="16" /></button>
               <button class="btn-icon" @click="openDialog(user)" title="编辑"><Pencil :size="16" /></button>
-              <button class="btn-icon danger" @click="confirmDelete(user)" title="删除" v-if="user.account !== 'admin'"><Trash2 :size="16" /></button>
+              <button class="btn-icon" v-if="user.account !== 'admin'"
+                      @click="toggleStatus(user)"
+                      :title="user.status === 1 ? '禁用账户' : '启用账户'">
+                <component :is="user.status === 1 ? UserX : UserCheck" :size="16" />
+              </button>
+              <button class="btn-icon" v-if="user.account !== 'admin'"
+                      @click="resetPassword(user)" title="重置密码">
+                <KeyRound :size="16" />
+              </button>
+              <button class="btn-icon danger" @click="confirmDelete(user)" title="删除"
+                      v-if="user.account !== 'admin'"><Trash2 :size="16" /></button>
             </td>
           </tr>
           <tr v-if="users.length === 0">
@@ -183,6 +193,47 @@
       @confirm="doDelete"
     />
 
+    <!-- Status Toggle Confirm -->
+    <NfConfirm
+      v-model:visible="statusConfirmVisible"
+      :title="statusNextValue === 0 ? '确认禁用' : '确认启用'"
+      :message="statusNextValue === 0
+        ? `确定禁用账户「${statusTarget?.account}」？禁用后该账户将无法登录。`
+        : `确定启用账户「${statusTarget?.account}」？`"
+      :confirm-text="statusNextValue === 0 ? '禁用' : '启用'"
+      @confirm="doToggleStatus"
+    />
+
+    <!-- Reset Password Confirm -->
+    <NfConfirm
+      v-model:visible="resetConfirmVisible"
+      title="确认重置密码"
+      :message="`确定重置账户「${resetTarget?.account}」的密码？系统将生成一个一次性临时密码, 该用户下次登录时必须修改。`"
+      confirm-text="重置"
+      @confirm="doResetPassword"
+    />
+
+    <!-- Reset Password Result Modal -->
+    <div class="dialog-mask" v-if="resetResultVisible" @click.self="resetResultVisible = false">
+      <div class="dialog dialog-sm">
+        <div class="dialog-header">
+          <h3>临时密码已生成</h3>
+          <button class="btn-icon" @click="resetResultVisible = false"><X :size="18" /></button>
+        </div>
+        <div class="dialog-body">
+          <p class="reset-note">账户 <b>{{ resetResultAccount }}</b> 的临时密码:</p>
+          <div class="reset-pw-box">
+            <span class="reset-pw">{{ resetResultPassword }}</span>
+            <button class="btn-icon" @click="copyResetPassword" title="复制"><Copy :size="16" /></button>
+          </div>
+          <p class="reset-warn">请立刻将此密码告知该用户, 关闭本窗口后将无法再次查看。用户下次登录时必须修改密码。</p>
+          <div class="dialog-footer">
+            <button type="button" class="btn-primary" @click="resetResultVisible = false">我已记下</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Login History Modal -->
     <LoginHistoryModal
       v-model:visible="historyVisible"
@@ -197,7 +248,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { api } from '../api'
-import { UserPlus, Pencil, Trash2, X, History } from 'lucide-vue-next'
+import { UserPlus, Pencil, Trash2, X, History, UserX, UserCheck, KeyRound, Copy } from 'lucide-vue-next'
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import NfToast from '../components/NfToast.vue'
@@ -357,6 +408,60 @@ function openHistory(user) {
   historyUserId.value = user.id
   historyUserName.value = user.realname || user.account
   historyVisible.value = true
+}
+
+// 启用/禁用账户
+const statusConfirmVisible = ref(false)
+const statusTarget = ref(null)
+const statusNextValue = ref(1)
+function toggleStatus(user) {
+  statusTarget.value = user
+  statusNextValue.value = user.status === 1 ? 0 : 1
+  statusConfirmVisible.value = true
+}
+async function doToggleStatus() {
+  if (!statusTarget.value) return
+  try {
+    await api.patch(`/api/users/${statusTarget.value.id}/status`, { status: statusNextValue.value })
+    showToast(statusNextValue.value === 1 ? '账户已启用' : '账户已禁用', 'success')
+    fetchUsers()
+  } catch (e) {
+    showToast(e.message)
+  }
+  statusTarget.value = null
+}
+
+// 重置密码
+const resetConfirmVisible = ref(false)
+const resetTarget = ref(null)
+const resetResultVisible = ref(false)
+const resetResultPassword = ref('')
+const resetResultAccount = ref('')
+function resetPassword(user) {
+  resetTarget.value = user
+  resetConfirmVisible.value = true
+}
+async function doResetPassword() {
+  if (!resetTarget.value) return
+  try {
+    const res = await api.post(`/api/users/${resetTarget.value.id}/reset-password`, {})
+    resetResultAccount.value = resetTarget.value.account
+    resetResultPassword.value = res.one_time_password
+    resetResultVisible.value = true
+    fetchUsers()
+  } catch (e) {
+    showToast(e.message)
+  }
+  resetTarget.value = null
+}
+function copyResetPassword() {
+  if (!resetResultPassword.value) return
+  try {
+    navigator.clipboard.writeText(resetResultPassword.value)
+    showToast('已复制到剪贴板', 'success')
+  } catch {
+    showToast('复制失败, 请手动选取')
+  }
 }
 
 function formatDate(iso) {
@@ -526,4 +631,22 @@ onMounted(() => {
 .ro-label { color: var(--text-3); }
 
 .form-error { margin-top: 12px; padding: 10px 14px; background: var(--danger-bg); color: var(--danger); font-size: 14px; border-radius: var(--radius-sm); }
+
+/* Reset password result modal */
+.dialog-sm { width: 440px; }
+.reset-note { font-size: 14px; color: var(--text-2); margin-bottom: 12px; }
+.reset-pw-box {
+  display: flex; align-items: center; gap: 8px;
+  padding: 14px 16px; margin-bottom: 12px;
+  background: var(--surface); border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+.reset-pw {
+  flex: 1; font-family: var(--font-num); font-size: 20px; font-weight: 600;
+  letter-spacing: 2px; color: var(--accent); user-select: all;
+}
+.reset-warn {
+  padding: 10px 14px; background: var(--danger-bg); color: var(--danger);
+  font-size: 13px; border-radius: var(--radius-sm); margin-bottom: 16px;
+}
 </style>

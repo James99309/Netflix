@@ -1,9 +1,50 @@
 from datetime import datetime, date, timezone
 from flask import Blueprint, request, jsonify
 from app.extensions import db
-from app.models import Personnel
+from app.models import Personnel, DeviceBinding
 from app.utils.auth import login_required
 from app.utils.data_scope import apply_project_scope
+
+
+def _sync_binding_for_personnel(personnel_id: int, target_device_id):
+    """兼容层: 老接口把 bound_device_id 写在 personnel 上, 新世界写到 device_bindings.
+
+    逻辑:
+      - target_device_id 为 None/0: 解除该人员所有活动绑定
+      - target_device_id 有值: 若已有该设备的活动绑定则无事, 否则新建一条;
+        并解除该 personnel 在同一设备以外的其它活动绑定 (向后兼容: 老接口仍是 1:1 概念)
+
+    NOTE: 新前端走 /api/device-bindings, 不再经由此函数。
+    """
+    if target_device_id in (None, 0, '', '0'):
+        active = DeviceBinding.query.filter_by(
+            personnel_id=personnel_id, unbound_at=None,
+        ).all()
+        for b in active:
+            b.unbound_at = datetime.now(timezone.utc)
+        return
+
+    tgt = int(target_device_id)
+    # 解除该人员其它活动绑定 (保持老"1 人 1 机"语义)
+    others = DeviceBinding.query.filter_by(
+        personnel_id=personnel_id, unbound_at=None,
+    ).filter(DeviceBinding.device_id != tgt).all()
+    for b in others:
+        b.unbound_at = datetime.now(timezone.utc)
+    # 若该设备已被别人绑: 解除 (免冲突)
+    conflict = DeviceBinding.query.filter_by(
+        device_id=tgt, unbound_at=None,
+    ).filter(DeviceBinding.personnel_id != personnel_id).all()
+    for b in conflict:
+        b.unbound_at = datetime.now(timezone.utc)
+    # 若当前人员-设备对已有活动绑定则无事, 否则新建
+    exists = DeviceBinding.query.filter_by(
+        personnel_id=personnel_id, device_id=tgt, unbound_at=None,
+    ).first()
+    if not exists:
+        db.session.add(DeviceBinding(
+            personnel_id=personnel_id, device_id=tgt,
+        ))
 
 
 def _parse_birthday(value):
@@ -64,10 +105,13 @@ def create_personnel():
         indoor_pos_x=indoor[0] if indoor else None,
         indoor_pos_y=indoor[1] if indoor else None,
         is_online=data.get('online', False),
-        bound_device_id=data.get('bound_device_id'),
         project_id=data.get('project_id'),
     )
     db.session.add(p)
+    db.session.flush()  # 获得 p.id 供 binding 使用
+    # 兼容老前端: 若传了 bound_device_id, 转写到 device_bindings
+    if 'bound_device_id' in data:
+        _sync_binding_for_personnel(p.id, data.get('bound_device_id'))
     db.session.commit()
     return jsonify(p.to_dict()), 201
 
@@ -87,7 +131,7 @@ def update_personnel(pid):
     if 'birthday' in data:
         p.birthday = _parse_birthday(data['birthday'])
     if 'bound_device_id' in data:
-        p.bound_device_id = data['bound_device_id']
+        _sync_binding_for_personnel(p.id, data.get('bound_device_id'))
     if 'online' in data:
         p.is_online = data['online']
     if 'pos' in data:

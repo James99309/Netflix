@@ -393,12 +393,59 @@ def delete_product_type(pt_id):
 
 @bp.route('/api/device-bindings', methods=['GET'])
 def list_device_bindings():
-    q = DeviceBinding.query.filter(DeviceBinding.unbound_at.is_(None))
+    """
+    active=true (default): 只看未解绑的; active=false: 全部历史
+    system_id: 按设备所属系统过滤
+    personnel_id / device_id: 精确过滤
+    q: 搜索人员姓名 / 设备名
+    """
+    from app.models.org import System
+    active_param = request.args.get('active', 'true')
+    q = DeviceBinding.query
+    if active_param.lower() == 'true':
+        q = q.filter(DeviceBinding.unbound_at.is_(None))
     if request.args.get('personnel_id'):
         q = q.filter_by(personnel_id=int(request.args['personnel_id']))
     if request.args.get('device_id'):
         q = q.filter_by(device_id=int(request.args['device_id']))
-    return jsonify([b.to_dict() for b in q.order_by(DeviceBinding.bound_at.desc()).all()])
+
+    # 系统维度过滤: 通过 device.system_id
+    sys_id = request.args.get('system_id')
+    if sys_id:
+        q = q.join(Device, Device.id == DeviceBinding.device_id) \
+             .filter(Device.system_id == int(sys_id))
+
+    bindings = q.order_by(DeviceBinding.bound_at.desc()).all()
+
+    # 搜索关键字 (放内存里过滤避免复杂 join)
+    kw = (request.args.get('q') or '').strip().lower()
+
+    # 批量补系统名
+    dev_ids = {b.device_id for b in bindings}
+    dev_map = {d.id: d for d in Device.query.filter(Device.id.in_(dev_ids)).all()} if dev_ids else {}
+    sys_ids = {d.system_id for d in dev_map.values() if d.system_id}
+    sys_map = {s.id: s for s in System.query.filter(System.id.in_(sys_ids)).all()} if sys_ids else {}
+
+    out = []
+    for b in bindings:
+        d = b.to_dict()
+        dev = dev_map.get(b.device_id)
+        if dev:
+            d['device_code'] = dev.device_code
+            d['system_id'] = dev.system_id
+            sys = sys_map.get(dev.system_id) if dev.system_id else None
+            if sys:
+                d['system_name'] = sys.name
+                d['system_code'] = sys.code
+        if kw:
+            haystack = ' '.join(filter(None, [
+                d.get('personnel_name'), d.get('device_name'), d.get('device_code'), d.get('system_name'),
+            ])).lower()
+            if kw not in haystack:
+                continue
+        out.append(d)
+
+    return jsonify(out)
 
 
 @bp.route('/api/device-bindings', methods=['POST'])

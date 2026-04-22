@@ -498,6 +498,20 @@ def _auto_migrate():
         db.session.add(GatewayStatusConfig(id=1))
     db.session.commit()
 
+    # 阶段 5: users 表加 must_change_password / password_changed_at
+    # (必须在 RBAC bootstrap 之前, 因为 bootstrap_rbac 会 SELECT users.*)
+    user_cols = [c['name'] for c in inspect(db.engine).get_columns('users')]
+    if 'must_change_password' not in user_cols:
+        db.session.execute(text(
+            'ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE'
+        ))
+        db.session.commit()
+    if 'password_changed_at' not in user_cols:
+        db.session.execute(text(
+            'ALTER TABLE users ADD COLUMN password_changed_at TIMESTAMP NULL'
+        ))
+        db.session.commit()
+
     # 阶段 1: RBAC 底盘 (roles / permissions / role_permissions / user_roles)
     from app.models.role import Role, Permission, RolePermission, UserRole
     for model in (Role, Permission, RolePermission, UserRole):
@@ -551,6 +565,54 @@ def _auto_migrate():
                 ServiceAccount.deleted_at.is_(None),
             ).update({'system_id': default_sys.id})
             db.session.commit()
+
+    # 阶段(告警规则模板化 - V2): 按型号分层, 系统一对一引用/克隆
+    # 旧扁平版表 (alarm_rule_templates + alarm_rule_bindings, 上一轮设计错) 直接 DROP 重建。
+    # 老 alarm_rules 表不动, 继续观察期保留。
+    insp = inspect(db.engine)
+    # 先 DROP 绑定表 (依赖 templates FK)
+    if insp.has_table('alarm_rule_bindings'):
+        db.session.execute(text('DROP TABLE IF EXISTS alarm_rule_bindings CASCADE'))
+        db.session.commit()
+        insp = inspect(db.engine)
+    # 检查模板表是旧 schema 还是新 schema: 老表有 device_type 列, 新表没有
+    if insp.has_table('alarm_rule_templates'):
+        cols = {c['name'] for c in insp.get_columns('alarm_rule_templates')}
+        if 'device_type' in cols and 'owner_system_id' not in cols:
+            # 老 schema, DROP 重建
+            db.session.execute(text('DROP TABLE IF EXISTS alarm_rule_templates CASCADE'))
+            db.session.commit()
+            insp = inspect(db.engine)
+
+    from app.models.alarm import AlarmRuleTemplate, AlarmRuleTemplateItem
+    if not insp.has_table(AlarmRuleTemplate.__tablename__):
+        AlarmRuleTemplate.__table__.create(db.engine)
+    if not insp.has_table(AlarmRuleTemplateItem.__tablename__):
+        AlarmRuleTemplateItem.__table__.create(db.engine)
+    db.session.commit()
+
+    # systems 加 alarm_template_id 列 (幂等)
+    sys_cols = [c['name'] for c in inspect(db.engine).get_columns('systems')]
+    if 'alarm_template_id' not in sys_cols:
+        db.session.execute(text(
+            'ALTER TABLE systems ADD COLUMN alarm_template_id INTEGER '
+            'REFERENCES alarm_rule_templates(id) ON DELETE SET NULL'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS ix_systems_alarm_template_id ON systems (alarm_template_id)'
+        ))
+        db.session.commit()
+
+    # 种一个空的"默认模板" (is_system=true, 不可删), 用户从这里克隆或直接编辑
+    if db.session.query(AlarmRuleTemplate).count() == 0:
+        db.session.add(AlarmRuleTemplate(
+            code='default',
+            name='默认告警规则模板',
+            description='内置模板, 作为新模板克隆的起点; 可以直接编辑 items 或克隆定制。',
+            is_system=True,
+            owner_system_id=None,
+        ))
+        db.session.commit()
 
     # Multi-project context: add project_id FK to tables that lack it
     for tbl in ('personnel', 'recordings', 'patrol_routes', 'patrol_plans',

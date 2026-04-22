@@ -52,6 +52,15 @@
           <span class="user-name">{{ auth.user?.realname || auth.user?.account }}</span>
           <ChevronDown :size="16" />
           <div class="dropdown" v-show="showUserMenu">
+            <div class="dropdown-item" @click="goPersonalCenter">
+              <User :size="16" />
+              个人中心
+            </div>
+            <div class="dropdown-item" @click="goChangePassword">
+              <KeyRound :size="16" />
+              修改密码
+            </div>
+            <div class="dropdown-divider"></div>
             <div class="dropdown-item" @click="handleLogout">
               <LogOut :size="16" />
               退出登录
@@ -106,7 +115,7 @@ import { useProjectStore } from '../stores/project'
 import { api } from '../api'
 import {
   Radio, PanelLeftClose, PanelLeftOpen, Sun, Moon,
-  ChevronDown, LogOut, Bell,
+  ChevronDown, LogOut, Bell, User, KeyRound,
   LayoutDashboard, Users, MapPin, Shield, Radio as RadioIcon,
   ClipboardList, UserCog, Link, Package, CalendarClock, Route,
   Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
@@ -244,7 +253,8 @@ const menuSections = computed(() => {
         { path: '/personnel', label: '组织与人员', icon: Users },
         { path: '/device-bindings', label: '对讲机绑定', icon: Link },
         { groupLabel: '规则' },
-        { path: '/alarms/rules', label: '告警规则', icon: SlidersHorizontal },
+        { path: '/alarm-rule-templates', label: '告警规则', icon: SlidersHorizontal },
+        { path: '/alarms/rules', label: '告警规则 (旧)', icon: SlidersHorizontal },
         { groupLabel: '安全与审计' },
         { path: '/users', label: '账户管理', icon: UserCog },
         { path: '/roles', label: '角色与权限', icon: ShieldCheck },
@@ -263,6 +273,16 @@ function toggleTheme() {
 function handleLogout() {
   auth.logout()
   router.push('/login')
+}
+
+function goPersonalCenter() {
+  showUserMenu.value = false
+  router.push('/me')
+}
+
+function goChangePassword() {
+  showUserMenu.value = false
+  router.push('/change-password')
 }
 
 // Restore theme
@@ -442,6 +462,12 @@ onUnmounted(() => {
 .dropdown-item:hover {
   background: var(--surface);
   color: var(--text);
+}
+
+.dropdown-divider {
+  height: 1px;
+  background: var(--border-light);
+  margin: 4px 0;
 }
 
 /* ── Sidebar ── */

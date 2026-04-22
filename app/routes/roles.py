@@ -205,17 +205,9 @@ def set_user_roles(user_id):
 # /api/me: 当前用户信息 + 权限列表 (前端 menu/按钮控制用)
 # ────────────────────────────────────────────────
 
-@bp.route('/api/me', methods=['GET'])
-@login_required
-def get_me():
+def _me_payload(u: User) -> dict:
     from app.utils.auth import user_permissions, user_role_slugs
-    claims = get_jwt()
-    sub = claims.get('sub')
-    if isinstance(sub, str):
-        try: sub = int(sub)
-        except ValueError: sub = None
-    u = User.query.filter_by(id=sub, deleted_at=None).first_or_404()
-    return jsonify({
+    return {
         'id': u.id,
         'account': u.account,
         'realname': u.realname,
@@ -223,9 +215,63 @@ def get_me():
         'email': u.email,
         'avatar': u.avatar,
         'gender': u.gender,
+        'summary': u.summary,
+        'province': u.province,
+        'city': u.city,
+        'county': u.county,
+        'push_enabled': bool(u.push_enabled),
         'status': u.status,
+        'must_change_password': bool(u.must_change_password),
+        'password_changed_at': u.password_changed_at.isoformat() if u.password_changed_at else None,
         'last_login_at': u.last_login_at.isoformat() if u.last_login_at else None,
+        'created_at': u.created_at.isoformat() if u.created_at else None,
         'work_unit_id': u.work_unit_id,
-        'roles': user_role_slugs(sub),
-        'permissions': sorted(user_permissions(sub)),
-    })
+        'roles': user_role_slugs(u.id),
+        'permissions': sorted(user_permissions(u.id)),
+    }
+
+
+@bp.route('/api/me', methods=['GET'])
+@login_required
+def get_me():
+    claims = get_jwt()
+    sub = claims.get('sub')
+    if isinstance(sub, str):
+        try: sub = int(sub)
+        except ValueError: sub = None
+    u = User.query.filter_by(id=sub, deleted_at=None).first_or_404()
+    return jsonify(_me_payload(u))
+
+
+@bp.route('/api/me', methods=['PATCH'])
+@login_required
+def update_me():
+    """个人中心: 编辑自己的基本信息 (账号/角色/状态不允许自改)."""
+    claims = get_jwt()
+    sub = claims.get('sub')
+    if isinstance(sub, str):
+        try: sub = int(sub)
+        except ValueError: sub = None
+    u = User.query.filter_by(id=sub, deleted_at=None).first_or_404()
+    data = request.get_json() or {}
+
+    # 邮箱 (软删软唯一)
+    if 'email' in data:
+        new_email = (data.get('email') or '').strip() or None
+        if new_email and new_email != u.email:
+            exists = User.query.filter(
+                User.email == new_email, User.id != u.id, User.deleted_at.is_(None)
+            ).first()
+            if exists:
+                return jsonify({'error': '邮箱已存在'}), 409
+        u.email = new_email
+
+    # 允许自改的纯资料字段
+    for key in ('realname', 'phone', 'avatar', 'gender', 'summary', 'province', 'city', 'county'):
+        if key in data:
+            setattr(u, key, data[key])
+    if 'push_enabled' in data:
+        u.push_enabled = bool(data['push_enabled'])
+
+    db.session.commit()
+    return jsonify(_me_payload(u))

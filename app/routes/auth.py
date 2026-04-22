@@ -118,8 +118,12 @@ def change_password():
         return jsonify({'error': '原密码不正确'}), 400
     if len(new_password) < 6:
         return jsonify({'error': '新密码至少6位'}), 400
+    if new_password == old_password:
+        return jsonify({'error': '新密码不能与旧密码相同'}), 400
 
     user.set_password(new_password)
+    user.must_change_password = False
+    user.password_changed_at = datetime.now(timezone.utc)
     db.session.commit()
     return jsonify({'ok': True})
 
@@ -246,5 +250,82 @@ def delete_user(uid):
     if user.account == 'admin':
         return jsonify({'error': '不能删除超级管理员'}), 400
     user.deleted_at = datetime.now(timezone.utc)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+@bp.route('/api/users/<int:uid>/status', methods=['PATCH'])
+@role_required('admin')
+@audit_log('toggle_user_status', '切换用户 #{uid} 启用状态')
+def toggle_user_status(uid):
+    """启用/禁用账户。body: {status: 0|1}"""
+    user = User.query.filter_by(id=uid).filter(User.deleted_at.is_(None)).first_or_404()
+    if user.account == 'admin':
+        return jsonify({'error': '不能禁用超级管理员'}), 400
+    data = request.get_json() or {}
+    new_status = int(data.get('status', 1))
+    if new_status not in (0, 1):
+        return jsonify({'error': 'status 必须为 0 或 1'}), 400
+    user.status = new_status
+    db.session.commit()
+    return jsonify({'ok': True, 'status': user.status})
+
+
+@bp.route('/api/users/<int:uid>/reset-password', methods=['POST'])
+@role_required('admin')
+@audit_log('reset_password', '重置用户 #{uid} 密码')
+def reset_password(uid):
+    """管理员重置用户密码。生成随机 8 位临时密码, 设置 must_change_password=True,
+    返回一次性明文密码 (仅本次响应可见, 不入库)。"""
+    import secrets
+    import string
+
+    user = User.query.filter_by(id=uid).filter(User.deleted_at.is_(None)).first_or_404()
+    if user.account == 'admin':
+        return jsonify({'error': '不能重置超级管理员密码 (请用超管自己修改)'}), 400
+
+    alphabet = string.ascii_letters + string.digits
+    new_password = ''.join(secrets.choice(alphabet) for _ in range(8))
+    user.set_password(new_password)
+    user.must_change_password = True
+    user.password_changed_at = datetime.now(timezone.utc)
+    db.session.commit()
+
+    return jsonify({
+        'ok': True,
+        'one_time_password': new_password,
+        'note': '请立刻把此临时密码告知用户, 该密码只能在本次响应中看到, 不会再次显示。',
+    })
+
+
+@bp.route('/api/me/change-password', methods=['POST'])
+@login_required
+@audit_log('change_password_self', '个人中心改密')
+def change_password_self():
+    """个人中心改密。若用户处于 must_change_password 态, 不需要输入旧密码。
+    body: {new_password, old_password?}"""
+    user_id = get_jwt_identity()
+    user = User.query.filter_by(id=int(user_id)).filter(User.deleted_at.is_(None)).first()
+    if not user:
+        return jsonify({'error': '用户不存在'}), 404
+    data = request.get_json() or {}
+    new_password = data.get('new_password', '')
+    old_password = data.get('old_password', '')
+
+    if len(new_password) < 6:
+        return jsonify({'error': '新密码至少 6 位'}), 400
+
+    # 非强改态必须输旧密码验证
+    if not user.must_change_password:
+        if not old_password:
+            return jsonify({'error': '请输入当前密码'}), 400
+        if not user.check_password(old_password):
+            return jsonify({'error': '当前密码不正确'}), 400
+        if new_password == old_password:
+            return jsonify({'error': '新密码不能与旧密码相同'}), 400
+
+    user.set_password(new_password)
+    user.must_change_password = False
+    user.password_changed_at = datetime.now(timezone.utc)
     db.session.commit()
     return jsonify({'ok': True})

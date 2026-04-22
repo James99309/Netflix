@@ -2,7 +2,13 @@
   <div class="device-bindings-page">
     <!-- Page Header -->
     <div class="page-header">
-      <h1 class="page-title">设备绑定</h1>
+      <div>
+        <h1 class="page-title">对讲机绑定</h1>
+        <p class="page-desc">
+          一位现场人员可在不同系统下各持有一台对讲机; 每个设备同一时间只能属于一个人。
+          历史记录可通过"全部记录"查看。
+        </p>
+      </div>
       <button class="btn-primary" @click="openBindModal()">
         <Plus :size="16" />
         手动绑定
@@ -11,16 +17,16 @@
 
     <!-- Filter Bar -->
     <div class="filter-bar">
-      <button
-        class="filter-tab"
-        :class="{ active: currentFilter === 'active' }"
-        @click="setFilter('active')"
-      >当前绑定</button>
-      <button
-        class="filter-tab"
-        :class="{ active: currentFilter === 'all' }"
-        @click="setFilter('all')"
-      >全部记录</button>
+      <div class="filter-tabs">
+        <button class="filter-tab" :class="{ active: currentFilter === 'active' }"
+                @click="setFilter('active')">当前绑定</button>
+        <button class="filter-tab" :class="{ active: currentFilter === 'all' }"
+                @click="setFilter('all')">全部记录</button>
+      </div>
+      <div class="filter-controls">
+        <NfSelect v-model="filterSystemId" :options="systemFilterOptions" placeholder="全部系统" compact />
+        <input v-model="filterKw" class="filter-input" placeholder="搜索人员 / 设备 / 系统..." />
+      </div>
     </div>
 
     <!-- Data Table -->
@@ -28,55 +34,63 @@
       <div class="table-header">
         <span>序号</span>
         <span>绑定人员</span>
-        <span>绑定设备</span>
+        <span>对讲机</span>
+        <span>所属系统</span>
         <span>设备类型</span>
         <span>绑定时间</span>
-        <span>绑定状态</span>
+        <span>状态</span>
         <span style="text-align:right">操作</span>
       </div>
 
-      <!-- Table rows -->
-      <template v-if="filteredBindings.length > 0">
-        <div v-for="(b, i) in filteredBindings" :key="b.id" class="table-row">
+      <template v-if="displayBindings.length > 0">
+        <div v-for="(b, i) in displayBindings" :key="b.id" class="table-row">
           <div class="table-cell num-col">{{ i + 1 }}</div>
-          <div class="table-cell name-col">{{ getPersonnelName(b.personnel_id) }}</div>
-          <div class="table-cell">{{ getDeviceName(b.device_id) }}</div>
-          <div class="table-cell type-col">{{ getDeviceType(b.device_id) }}</div>
-          <div class="table-cell time-col">{{ formatDateTime(b.bound_at || b.created_at) }}</div>
+          <div class="table-cell">
+            <div class="p-cell">
+              <span class="p-name">{{ b.personnel_name || getPersonnelName(b.personnel_id) }}</span>
+              <span class="p-dep" v-if="b.personnel_department">{{ b.personnel_department }}</span>
+            </div>
+          </div>
+          <div class="table-cell">
+            <div class="d-cell">
+              <span class="d-name">{{ b.device_name || getDeviceName(b.device_id) }}</span>
+              <span class="d-code" v-if="b.device_code">{{ b.device_code }}</span>
+            </div>
+          </div>
+          <div class="table-cell">
+            <span v-if="b.system_name" class="sys-chip">{{ b.system_name }}</span>
+            <span v-else class="muted">—</span>
+          </div>
+          <div class="table-cell type-col">{{ b.device_type || getDeviceType(b.device_id) || '—' }}</div>
+          <div class="table-cell time-col">{{ formatDateTime(b.bound_at) }}</div>
           <div class="table-cell">
             <span class="status-badge" :class="b.unbound_at ? 'unbound' : 'bound'">
               {{ b.unbound_at ? '已解绑' : '已绑定' }}
             </span>
           </div>
           <div class="table-cell table-actions">
-            <button class="action-link" @click="openEditModal(b.id)">编辑</button>
-            <button
-              v-if="!b.unbound_at"
-              class="action-link danger"
-              @click="confirmUnbind(b)"
-            >解绑</button>
+            <button class="action-link" v-if="!b.unbound_at" @click="openEditModal(b.id)">编辑</button>
+            <button v-if="!b.unbound_at" class="action-link danger" @click="confirmUnbind(b)">解绑</button>
           </div>
         </div>
       </template>
 
-      <!-- Empty state -->
       <div v-else class="empty-state">
         <Unlink :size="48" class="empty-icon" />
         <p>{{ currentFilter === 'active' ? '暂无有效绑定记录' : '暂无绑定记录' }}</p>
       </div>
     </div>
 
-    <!-- Pagination -->
-    <div class="pagination" v-if="filteredBindings.length > 0">
+    <div class="pagination" v-if="displayBindings.length > 0">
       <span class="pagination-info">
-        共计 <span class="font-num">{{ filteredBindings.length }}</span> 条
+        共计 <span class="font-num">{{ displayBindings.length }}</span> 条
         <template v-if="currentFilter === 'all'">
-          ，其中 <span class="font-num">{{ activeCount }}</span> 条有效
+          ，其中 <span class="font-num">{{ activeInDisplay }}</span> 条有效
         </template>
       </span>
     </div>
 
-    <!-- Modal: 手动绑定 / 编辑绑定 -->
+    <!-- Modal: 手动绑定 / 编辑 -->
     <div class="dialog-mask" v-if="modalVisible" @click.self="modalVisible = false">
       <div class="dialog">
         <div class="dialog-header">
@@ -84,152 +98,176 @@
           <button class="btn-icon" @click="modalVisible = false"><X :size="18" /></button>
         </div>
         <form @submit.prevent="submitBinding" class="dialog-body">
-          <div class="form-group">
-            <label class="form-label">绑定设备</label>
-            <NfSelect v-model="bindForm.device_id" :options="deviceSelectOptions" placeholder="— 请选择设备 —" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">绑定人员</label>
+          <div class="form-row">
+            <label>绑定人员</label>
             <NfSelect v-model="bindForm.personnel_id" :options="personnelSelectOptions" placeholder="— 请选择人员 —" />
+            <div v-if="personnelActiveSummary" class="form-hint">
+              该人员当前已持: {{ personnelActiveSummary }}
+            </div>
           </div>
+          <div class="form-row">
+            <label>所属系统</label>
+            <NfSelect v-model="bindForm.system_id" :options="systemDialogOptions" placeholder="— 请选择系统 —" />
+            <div class="form-hint">一位人员可在不同系统各绑一台设备</div>
+          </div>
+          <div class="form-row">
+            <label>对讲机设备</label>
+            <NfSelect v-model="bindForm.device_id" :options="deviceDialogOptions" placeholder="— 请先选系统 —" :disabled="!bindForm.system_id" />
+          </div>
+          <div class="form-error" v-if="formError">{{ formError }}</div>
           <div class="dialog-footer">
             <button type="button" class="btn-secondary" @click="modalVisible = false">取消</button>
             <button type="submit" class="btn-primary">提交</button>
           </div>
-          <div class="form-error" v-if="formError">{{ formError }}</div>
         </form>
       </div>
     </div>
 
-    <!-- Unbind Confirm -->
-    <NfConfirm
-      v-model:visible="unbindConfirmVisible"
-      title="确认解绑"
-      :message="unbindConfirmMessage"
-      confirm-text="确认解绑"
-      @confirm="doUnbind"
-    />
+    <NfConfirm v-model:visible="unbindConfirmVisible" title="确认解绑"
+               :message="unbindConfirmMessage" confirm-text="确认解绑" @confirm="doUnbind" />
+    <NfToast v-model:visible="toastVisible" :message="toastMsg" :type="toastType" />
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
 import { api } from '../api'
-import { Plus, X, Link, Unlink } from 'lucide-vue-next'
+import { Plus, X, Unlink } from 'lucide-vue-next'
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
-import { useProjectStore } from '../stores/project'
+import NfToast from '../components/NfToast.vue'
 
-const projectStore = useProjectStore()
+const toastVisible = ref(false)
+const toastMsg = ref('')
+const toastType = ref('success')
+function showToast(msg, type = 'success') { toastMsg.value = msg; toastType.value = type; toastVisible.value = true }
 
-// Data state
+// 数据
 const allBindings = ref([])
 const cachedDevices = ref([])
 const cachedPersonnel = ref([])
-const currentFilter = ref('active')
+const cachedSystems = ref([])
 
-// Modal state
+// 过滤
+const currentFilter = ref('active')
+const filterSystemId = ref('')
+const filterKw = ref('')
+
+// 弹窗
 const modalVisible = ref(false)
 const editBindingId = ref(null)
 const formError = ref('')
-const bindForm = ref({
-  device_id: '',
-  personnel_id: '',
-})
+const bindForm = ref({ personnel_id: '', system_id: '', device_id: '' })
 
-// Unbind confirm state
 const unbindConfirmVisible = ref(false)
 const unbindingBinding = ref(null)
 
-// Lookup maps
+// Lookup
 const deviceMap = computed(() => {
-  const map = {}
-  cachedDevices.value.forEach(d => { map[d.id] = d })
-  return map
+  const m = {}
+  cachedDevices.value.forEach(d => { m[d.id] = d })
+  return m
 })
-
 const personnelMap = computed(() => {
-  const map = {}
-  cachedPersonnel.value.forEach(p => { map[p.id] = p })
-  return map
+  const m = {}
+  cachedPersonnel.value.forEach(p => { m[p.id] = p })
+  return m
+})
+const systemMap = computed(() => {
+  const m = {}
+  cachedSystems.value.forEach(s => { m[s.id] = s })
+  return m
 })
 
-// Filtered bindings based on current filter
-const filteredBindings = computed(() => {
-  if (currentFilter.value === 'active') {
-    return allBindings.value.filter(b => !b.unbound_at)
-  }
-  return allBindings.value
+// Filter options
+const systemFilterOptions = computed(() => [
+  { value: '', label: '全部系统' },
+  ...cachedSystems.value.map(s => ({ value: String(s.id), label: s.name })),
+])
+const systemDialogOptions = computed(() => [
+  { value: '', label: '— 请选择系统 —' },
+  ...cachedSystems.value.map(s => ({ value: String(s.id), label: s.name })),
+])
+const personnelSelectOptions = computed(() => [
+  { value: '', label: '— 请选择人员 —' },
+  ...cachedPersonnel.value.map(p => ({
+    value: String(p.id),
+    label: p.name + (p.department ? ' · ' + p.department : ''),
+  })),
+])
+
+// 当前已选人员的活动绑定概要
+const personnelActiveSummary = computed(() => {
+  const pid = bindForm.value.personnel_id
+  if (!pid) return ''
+  const list = allBindings.value.filter(b => !b.unbound_at && String(b.personnel_id) === String(pid)
+    && (!editBindingId.value || b.id !== editBindingId.value))
+  if (!list.length) return ''
+  return list.map(b => {
+    const sysLabel = b.system_name || '(未归属系统)'
+    return `${sysLabel}:${b.device_name || b.device_code || '设备#' + b.device_id}`
+  }).join(', ')
 })
 
-// Active count for pagination info
-const activeCount = computed(() => {
-  return filteredBindings.value.filter(b => !b.unbound_at).length
-})
-
-// Unbind confirm message
-const unbindConfirmMessage = computed(() => {
-  if (!unbindingBinding.value) return ''
-  const pName = getPersonnelName(unbindingBinding.value.personnel_id)
-  const dName = getDeviceName(unbindingBinding.value.device_id)
-  return `确定要解除「${pName}」与设备「${dName}」的绑定吗？`
-})
-
-// Device select options: for new binding, only show unbound devices; for edit, include current device
-const deviceSelectOptions = computed(() => {
-  const boundDeviceIds = new Set(
+// 弹窗设备选项: 选了 system_id 后, 该系统下未被占用的设备
+const deviceDialogOptions = computed(() => {
+  const sid = bindForm.value.system_id
+  if (!sid) return [{ value: '', label: '— 请先选系统 —' }]
+  const bound = new Set(
     allBindings.value
       .filter(b => !b.unbound_at && b.id !== editBindingId.value)
-      .map(b => b.device_id)
+      .map(b => b.device_id),
   )
-  const available = cachedDevices.value.filter(d => !boundDeviceIds.has(d.id))
-
-  // If editing, ensure the current binding's device is in the list
+  const candidates = cachedDevices.value.filter(d =>
+    String(d.system_id) === String(sid) && (!bound.has(d.id) || d.id === editBindingId.value),
+  )
+  // 编辑模式: 把当前设备放首位
   if (editBindingId.value) {
-    const binding = allBindings.value.find(b => b.id === editBindingId.value)
-    if (binding) {
-      const currentDevice = cachedDevices.value.find(d => d.id === binding.device_id)
-      if (currentDevice && !available.find(d => d.id === currentDevice.id)) {
-        available.unshift(currentDevice)
-      }
+    const b = allBindings.value.find(x => x.id === editBindingId.value)
+    if (b) {
+      const cur = cachedDevices.value.find(d => d.id === b.device_id)
+      if (cur && !candidates.find(d => d.id === cur.id)) candidates.unshift(cur)
     }
   }
-
   return [
     { value: '', label: '— 请选择设备 —' },
-    ...available.map(d => ({
-      value: d.id,
-      label: d.name + (d.type ? ' \u00B7 ' + d.type : ''),
+    ...candidates.map(d => ({
+      value: String(d.id),
+      label: (d.name || d.device_code) + (d.device_type ? ' · ' + d.device_type : ''),
     })),
   ]
 })
 
-// Personnel select options
-const personnelSelectOptions = computed(() => {
-  return [
-    { value: '', label: '— 请选择人员 —' },
-    ...cachedPersonnel.value.map(p => ({
-      value: p.id,
-      label: p.name + (p.department ? ' \u00B7 ' + p.department : ''),
-    })),
-  ]
+const displayBindings = computed(() => {
+  const kw = filterKw.value.trim().toLowerCase()
+  let list = allBindings.value
+  if (currentFilter.value === 'active') list = list.filter(b => !b.unbound_at)
+  if (filterSystemId.value) list = list.filter(b => String(b.system_id) === filterSystemId.value)
+  if (kw) {
+    list = list.filter(b => {
+      const hay = [
+        b.personnel_name, b.device_name, b.device_code, b.system_name,
+        getPersonnelName(b.personnel_id), getDeviceName(b.device_id),
+      ].filter(Boolean).join(' ').toLowerCase()
+      return hay.includes(kw)
+    })
+  }
+  return list
+})
+const activeInDisplay = computed(() => displayBindings.value.filter(b => !b.unbound_at).length)
+
+const unbindConfirmMessage = computed(() => {
+  if (!unbindingBinding.value) return ''
+  const b = unbindingBinding.value
+  const p = b.personnel_name || getPersonnelName(b.personnel_id)
+  const d = b.device_name || getDeviceName(b.device_id)
+  const sys = b.system_name ? `(${b.system_name})` : ''
+  return `确定解除「${p}」与设备「${d}」${sys}的绑定吗?`
 })
 
-// Helpers
-function getPersonnelName(id) {
-  const p = personnelMap.value[id]
-  return p ? p.name : (id || '—')
-}
-
-function getDeviceName(id) {
-  const d = deviceMap.value[id]
-  return d ? d.name : (id || '—')
-}
-
-function getDeviceType(id) {
-  const d = deviceMap.value[id]
-  return d ? (d.type || '—') : '—'
-}
+function getPersonnelName(id) { return personnelMap.value[id]?.name || id || '—' }
+function getDeviceName(id) { return deviceMap.value[id]?.name || id || '—' }
+function getDeviceType(id) { return deviceMap.value[id]?.device_type || deviceMap.value[id]?.type || '—' }
 
 function formatDateTime(iso) {
   if (!iso) return '—'
@@ -239,373 +277,208 @@ function formatDateTime(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-// Filter
-function setFilter(filter) {
-  currentFilter.value = filter
-}
+function setFilter(f) { currentFilter.value = f }
 
-// Load all data
 async function loadData() {
-  const pid = projectStore.currentProjectId
-  const qs = pid ? '?project_id=' + pid : ''
   try {
-    const [bindings, devices, personnel] = await Promise.all([
-      api.get('/api/device-bindings' + qs),
-      api.get('/api/devices' + qs),
-      api.get('/api/personnel' + qs),
+    const params = new URLSearchParams()
+    params.set('active', currentFilter.value === 'all' ? 'false' : 'true')
+    if (filterSystemId.value) params.set('system_id', filterSystemId.value)
+
+    const [bindings, devices, personnel, systems] = await Promise.all([
+      api.get('/api/device-bindings?' + params.toString()),
+      api.get('/api/devices'),
+      api.get('/api/personnel'),
+      api.get('/api/systems').catch(() => []),
     ])
     allBindings.value = bindings
     cachedDevices.value = devices
     cachedPersonnel.value = personnel
+    cachedSystems.value = systems
   } catch (e) {
-    allBindings.value = []
-    cachedDevices.value = []
-    cachedPersonnel.value = []
+    showToast(e.message || '加载失败', 'error')
   }
 }
 
-// Open bind modal (new)
 function openBindModal() {
   editBindingId.value = null
   formError.value = ''
-  bindForm.value = { device_id: '', personnel_id: '' }
+  bindForm.value = { personnel_id: '', system_id: '', device_id: '' }
   modalVisible.value = true
 }
 
-// Open edit modal
 function openEditModal(id) {
-  const binding = allBindings.value.find(b => b.id === id)
-  if (!binding) return
-  editBindingId.value = binding.id
+  const b = allBindings.value.find(x => x.id === id)
+  if (!b) return
+  const dev = cachedDevices.value.find(d => d.id === b.device_id)
+  editBindingId.value = b.id
   formError.value = ''
   bindForm.value = {
-    device_id: binding.device_id || '',
-    personnel_id: binding.personnel_id || '',
+    personnel_id: String(b.personnel_id || ''),
+    system_id: String(dev?.system_id || b.system_id || ''),
+    device_id: String(b.device_id || ''),
   }
   modalVisible.value = true
 }
 
-// Submit binding (create or update)
 async function submitBinding() {
   formError.value = ''
-
-  if (!bindForm.value.device_id) {
-    formError.value = '请选择绑定设备'
-    return
-  }
-  if (!bindForm.value.personnel_id) {
-    formError.value = '请选择绑定人员'
-    return
-  }
-
+  if (!bindForm.value.personnel_id) { formError.value = '请选择人员'; return }
+  if (!bindForm.value.system_id) { formError.value = '请选择系统'; return }
+  if (!bindForm.value.device_id) { formError.value = '请选择设备'; return }
   const payload = {
-    device_id: parseInt(bindForm.value.device_id),
     personnel_id: parseInt(bindForm.value.personnel_id),
+    device_id: parseInt(bindForm.value.device_id),
   }
-
   try {
     if (editBindingId.value) {
       await api.put(`/api/device-bindings/${editBindingId.value}`, payload)
+      showToast('绑定已更新', 'success')
     } else {
       await api.post('/api/device-bindings', payload)
+      showToast('绑定已创建', 'success')
     }
     modalVisible.value = false
     await loadData()
   } catch (e) {
-    formError.value = e.message || '操作失败，请重试'
+    formError.value = e.message || '操作失败'
   }
 }
 
-// Unbind
-function confirmUnbind(binding) {
-  unbindingBinding.value = binding
-  unbindConfirmVisible.value = true
-}
-
+function confirmUnbind(b) { unbindingBinding.value = b; unbindConfirmVisible.value = true }
 async function doUnbind() {
   if (!unbindingBinding.value) return
   try {
     await api.post(`/api/device-bindings/${unbindingBinding.value.id}/unbind`)
+    showToast('已解绑', 'success')
     await loadData()
-  } catch (e) {
-    formError.value = e.message || '解绑失败，请重试'
-  }
+  } catch (e) { showToast(e.message || '解绑失败', 'error') }
   unbindingBinding.value = null
 }
 
-watch(() => projectStore.currentProjectId, () => { loadData() })
+// 切 tab / 系统筛选时重拉
+watch([currentFilter, filterSystemId], loadData)
+// 切系统时清空设备选择
+watch(() => bindForm.value.system_id, () => { bindForm.value.device_id = '' })
 
-// Init
 onMounted(loadData)
 </script>
 
 <style scoped>
-.page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 24px;
-}
-.page-title {
-  font-size: 28px;
-  font-weight: 700;
-  color: var(--text);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.page-title::before {
-  content: '';
-  width: 4px;
-  height: 28px;
-  background: var(--accent);
-  border-radius: 2px;
-}
+.device-bindings-page { padding: 0; }
+.page-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; gap: 16px; }
+.page-title { font-size: 28px; font-weight: 700; margin-bottom: 4px; }
+.page-desc { font-size: 14px; color: var(--text-3); max-width: 60em; }
 
 .btn-primary {
-  height: 40px;
-  padding: 0 24px;
-  background: var(--black);
-  color: var(--bg);
-  border: none;
-  border-radius: var(--radius-btn);
-  font-size: 14px;
-  font-weight: 550;
-  font-family: var(--font-cn);
-  cursor: pointer;
-  transition: all var(--duration) var(--ease);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 10px 18px; border: none; background: var(--black); color: var(--bg);
+  font-size: 14px; font-weight: 500; border-radius: var(--radius-btn); cursor: pointer;
+  transition: opacity var(--duration) var(--ease);
 }
 .btn-primary:hover { opacity: 0.85; }
-
 .btn-secondary {
-  height: 40px;
-  padding: 0 24px;
-  background: var(--white);
-  color: var(--text-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-btn);
-  font-size: 14px;
-  font-weight: 450;
-  font-family: var(--font-cn);
-  cursor: pointer;
-  transition: all var(--duration) var(--ease);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  padding: 10px 18px; background: var(--white); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-btn);
+  font-size: 14px; cursor: pointer; transition: background var(--duration) var(--ease);
 }
-.btn-secondary:hover { background: var(--surface-hover); color: var(--text); border-color: var(--text-3); }
-
+.btn-secondary:hover { background: var(--surface); }
 .btn-icon {
-  width: 32px;
-  height: 32px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all var(--duration) var(--ease);
+  width: 28px; height: 28px; border: none; background: transparent; color: var(--text-3);
+  border-radius: var(--radius-sm); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
 }
 .btn-icon:hover { background: var(--surface); color: var(--text); }
 
-/* Filter Bar */
 .filter-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 20px;
+  display: flex; justify-content: space-between; align-items: center; gap: 16px;
+  margin-bottom: 16px; flex-wrap: wrap;
 }
+.filter-tabs { display: flex; gap: 4px; }
 .filter-tab {
-  padding: 6px 16px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-3);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  cursor: pointer;
+  padding: 7px 14px; background: transparent; border: 1px solid var(--border-light);
+  border-radius: var(--radius-btn); font-size: 13px; color: var(--text-2); cursor: pointer;
   transition: all var(--duration) var(--ease);
-  font-family: var(--font-cn);
 }
-.filter-tab:hover { color: var(--text-2); border-color: var(--text-3); }
-.filter-tab.active {
-  color: var(--accent);
-  background: var(--accent-bg);
-  border-color: var(--accent);
-  font-weight: 600;
+.filter-tab:hover { background: var(--surface); }
+.filter-tab.active { background: var(--black); color: var(--bg); border-color: var(--black); }
+.filter-controls { display: flex; gap: 8px; align-items: center; }
+.filter-input {
+  height: 36px; padding: 0 12px; min-width: 260px;
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--white); color: var(--text); font-size: 13px; outline: none;
 }
+.filter-input:focus { border-color: var(--accent); }
 
-/* Data Table */
-.data-table { width: 100%; }
+.data-table {
+  background: var(--white); border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg); overflow: hidden;
+}
+.table-header, .table-row {
+  display: grid;
+  grid-template-columns: 60px 1fr 1fr 1fr 120px 160px 90px 130px;
+  gap: 12px; padding: 12px 16px; align-items: center;
+}
 .table-header {
-  display: grid;
-  grid-template-columns: 50px 1fr 1fr 120px 160px 90px 160px;
-  padding: 12px 16px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-3);
-  letter-spacing: 0.3px;
-  border-bottom: 1px solid var(--border);
+  background: var(--surface); font-size: 12px; font-weight: 500;
+  color: var(--text-3); border-bottom: 1px solid var(--border-light);
 }
-.table-row {
-  display: grid;
-  grid-template-columns: 50px 1fr 1fr 120px 160px 90px 160px;
-  align-items: center;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border-light);
-  transition: background var(--duration) var(--ease);
+.table-row { font-size: 13px; border-bottom: 1px solid var(--border-light); }
+.table-row:last-child { border-bottom: none; }
+.table-row:hover { background: var(--surface); }
+.num-col { color: var(--text-3); }
+.p-cell, .d-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.p-name, .d-name { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-dep, .d-code { color: var(--text-3); font-size: 12px; font-family: var(--font-num); }
+.sys-chip {
+  display: inline-block; padding: 3px 8px; background: var(--accent-bg); color: var(--accent);
+  font-size: 11px; border-radius: 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.table-row:hover { background: var(--surface-hover); }
-.table-cell {
-  font-size: 14px;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.table-cell.num-col {
-  font-family: var(--font-num);
-  color: var(--text-3);
-}
-.table-cell.name-col { font-weight: 500; }
-.table-cell.type-col { color: var(--text-2); }
-.time-col {
-  color: var(--text-2);
-  font-family: var(--font-num);
-  font-size: 13px;
-}
-.font-num { font-family: var(--font-num); }
-
-/* Status badge */
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 10px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: 550;
-}
-.status-badge::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
+.type-col { color: var(--text-2); font-size: 12px; }
+.time-col { color: var(--text-3); font-family: var(--font-num); font-size: 12px; }
+.muted { color: var(--text-3); font-size: 12px; }
+.status-badge { display: inline-block; padding: 3px 10px; border-radius: 20px; font-size: 12px; font-weight: 500; }
 .status-badge.bound { background: var(--success-bg); color: var(--success); }
-.status-badge.bound::before { background: var(--success); }
 .status-badge.unbound { background: var(--surface); color: var(--text-3); }
-.status-badge.unbound::before { background: var(--text-3); }
-
-/* Table actions */
-.table-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  justify-content: flex-end;
-  white-space: nowrap;
-}
+.table-actions { display: flex; gap: 10px; justify-content: flex-end; }
 .action-link {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--accent);
-  cursor: pointer;
-  padding: 4px 10px;
-  border-radius: 6px;
-  transition: all var(--duration) var(--ease);
-  background: none;
-  border: none;
-  font-family: var(--font-cn);
+  background: none; border: none; padding: 0; font-size: 13px;
+  color: var(--accent); cursor: pointer;
 }
-.action-link:hover { background: var(--accent-bg); }
+.action-link:hover { text-decoration: underline; }
 .action-link.danger { color: var(--danger); }
-.action-link.danger:hover { background: var(--danger-bg); }
 
-/* Empty state */
 .empty-state {
-  padding: 80px 20px;
-  text-align: center;
-  color: var(--text-3);
+  padding: 60px 20px; text-align: center; color: var(--text-3);
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
 }
-.empty-icon {
-  margin-bottom: 16px;
-  opacity: 0.4;
-}
-.empty-state p { font-size: 14px; }
+.empty-icon { color: var(--border); }
 
-/* Pagination */
-.pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 20px 16px 0;
-}
-.pagination-info {
-  font-size: 13px;
-  color: var(--text-3);
-}
+.pagination { padding: 14px 0; text-align: right; font-size: 13px; color: var(--text-3); }
+.font-num { font-family: var(--font-num); color: var(--text-2); }
 
 /* Dialog */
 .dialog-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 500;
+  position: fixed; inset: 0; background: rgba(0,0,0,0.3); backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center; z-index: 500;
 }
 .dialog {
-  background: var(--white);
-  border-radius: var(--radius-lg);
+  background: var(--white); border-radius: var(--radius-lg);
   box-shadow: var(--shadow-dropdown);
-  width: 520px;
-  max-height: 90vh;
-  overflow-y: auto;
+  width: 500px; max-width: 92vw;
 }
 .dialog-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 20px 28px 16px;
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 16px 20px; border-bottom: 1px solid var(--border-light);
 }
-.dialog-header h3 {
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--text);
-}
-.dialog-body { padding: 0 28px 24px; }
-.dialog-footer {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 16px;
-  padding-top: 16px;
-}
-
-.form-group { margin-bottom: 16px; }
-.form-label {
-  display: block;
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--text-2);
-  margin-bottom: 6px;
-}
-
+.dialog-header h3 { font-size: 16px; font-weight: 600; }
+.dialog-body { padding: 20px; }
+.form-row { margin-bottom: 16px; }
+.form-row label { display: block; font-size: 13px; font-weight: 500; color: var(--text-2); margin-bottom: 6px; }
+.form-hint { font-size: 12px; color: var(--text-3); margin-top: 6px; line-height: 1.5; }
 .form-error {
-  margin-top: 12px;
-  padding: 10px 14px;
-  background: var(--danger-bg);
-  color: var(--danger);
-  font-size: 14px;
-  border-radius: var(--radius-sm);
+  padding: 10px 14px; background: var(--danger-bg); color: var(--danger);
+  font-size: 13px; border-radius: var(--radius-sm); margin-top: 10px;
 }
+.dialog-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 </style>

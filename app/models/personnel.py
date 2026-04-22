@@ -37,7 +37,28 @@ class Personnel(db.Model):
     deleted_at = db.Column(db.DateTime, nullable=True)
 
     def to_dict(self):
-        from app.models.device import Device
+        from app.models.device import Device, DeviceBinding
+        # 活动绑定以 device_bindings 为唯一真相源 (一人可多绑, 跨系统)
+        active_bindings = DeviceBinding.query.filter_by(
+            personnel_id=self.id, unbound_at=None,
+        ).all()
+        active_devs = []
+        if active_bindings:
+            dev_ids = [b.device_id for b in active_bindings]
+            devs = {d.id: d for d in Device.query.filter(Device.id.in_(dev_ids)).all()}
+            for b in active_bindings:
+                dv = devs.get(b.device_id)
+                if not dv: continue
+                active_devs.append({
+                    'binding_id': b.id,
+                    'device_id': dv.id,
+                    'device_name': dv.name,
+                    'device_code': dv.device_code,
+                    'device_type': dv.device_type,
+                    'system_id': dv.system_id,
+                    'bound_at': b.bound_at.isoformat() if b.bound_at else None,
+                })
+
         d = {
             'id': self.id,
             'name': self.name,
@@ -57,14 +78,15 @@ class Personnel(db.Model):
             'location_desc': self.location_desc,
             'pos': [self.position_lng, self.position_lat] if self.position_lng else None,
             'online': self.is_online,
-            'bound_device_id': self.bound_device_id,
-            'is_bind': self.bound_device_id is not None,
+            # active_bindings 是完整列表; bound_device_id / is_bind 保留但派生自第一条活动绑定 (兼容老前端)
+            'active_bindings': active_devs,
+            'bound_device_id': active_devs[0]['device_id'] if active_devs else None,
+            'is_bind': bool(active_devs),
         }
-        if self.bound_device_id:
-            dev = Device.query.get(self.bound_device_id)
-            if dev:
-                d['bound_device_name'] = dev.name
-                d['bound_device_type'] = dev.device_type
+        if active_devs:
+            first = active_devs[0]
+            d['bound_device_name'] = first['device_name']
+            d['bound_device_type'] = first['device_type']
         if self.area_id:
             d['area_id'] = self.area_id
         if self.floor_id:

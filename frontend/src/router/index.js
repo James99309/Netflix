@@ -8,6 +8,12 @@ const routes = [
     meta: { public: true },
   },
   {
+    path: '/change-password',
+    name: 'ChangePassword',
+    component: () => import('../views/ChangePassword.vue'),
+    meta: { title: '修改密码', allowMustChange: true },
+  },
+  {
     path: '/',
     component: () => import('../layouts/MainLayout.vue'),
     children: [
@@ -25,11 +31,13 @@ const routes = [
       { path: 'work-orders', name: 'WorkOrders', component: () => import('../views/WorkOrders.vue'), meta: { title: '服务工单' } },
       { path: 'alarms/realtime', name: 'AlarmsRealtime', component: () => import('../views/AlarmsRealtime.vue'), meta: { title: '实时告警' } },
       { path: 'alarms/history', name: 'AlarmsHistory', component: () => import('../views/AlarmsHistory.vue'), meta: { title: '历史告警' } },
-      { path: 'alarms/rules', name: 'AlarmRules', component: () => import('../views/AlarmRules.vue'), meta: { title: '告警规则', role: 'admin' } },
+      { path: 'alarms/rules', name: 'AlarmRules', component: () => import('../views/AlarmRules.vue'), meta: { title: '告警规则 (旧)', role: 'admin' } },
+      { path: 'alarm-rule-templates', name: 'AlarmRuleTemplates', component: () => import('../views/AlarmRuleTemplates.vue'), meta: { title: '告警规则', role: 'admin' } },
       { path: 'recordings', name: 'Recordings', component: () => import('../views/Recordings.vue'), meta: { title: '录音管理' } },
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
       { path: 'my-project', redirect: '/my-project/overview' },
       { path: 'my-project/:tab', name: 'MyProject', component: () => import('../views/MyProject.vue'), meta: { title: '我的项目' } },
+      { path: 'me', name: 'PersonalCenter', component: () => import('../views/PersonalCenter.vue'), meta: { title: '个人中心' } },
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
       { path: 'roles', name: 'RolesPermissions', component: () => import('../views/RolesPermissions.vue'), meta: { title: '角色与权限', role: 'admin' } },
       { path: 'units', name: 'UnitManagement', component: () => import('../views/UnitManagement.vue'), meta: { title: '单位管理', role: 'admin' } },
@@ -55,6 +63,18 @@ router.beforeEach((to) => {
   const token = localStorage.getItem('netflex_token')
   if (!to.meta.public && !token) {
     return { name: 'Login' }
+  }
+  // 首次登录强制改密: 必须先到 /change-password
+  if (token) {
+    let userStr = localStorage.getItem('netflex_user')
+    if (userStr) {
+      try {
+        const u = JSON.parse(userStr)
+        if (u.must_change_password && !to.meta.allowMustChange && to.name !== 'Login') {
+          return { name: 'ChangePassword' }
+        }
+      } catch { /* ignore */ }
+    }
   }
 })
 

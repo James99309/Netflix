@@ -156,6 +156,13 @@ class System(db.Model):
     status = db.Column(db.Integer, default=1)
     is_online = db.Column(db.Boolean, default=False)
 
+    # 告警规则模板 (一对一): NULL = 不应用任何规则; 有值 = 引用的模板 (公共或独占)
+    alarm_template_id = db.Column(
+        db.Integer,
+        db.ForeignKey('alarm_rule_templates.id', ondelete='SET NULL'),
+        nullable=True,
+    )
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -174,6 +181,7 @@ class System(db.Model):
             'tag': self.tag,
             'status': self.status,
             'is_online': self.is_online,
+            'alarm_template_id': self.alarm_template_id,
         }
 
 
