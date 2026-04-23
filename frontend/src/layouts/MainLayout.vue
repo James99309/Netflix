@@ -52,16 +52,16 @@
           <span class="user-name">{{ auth.user?.realname || auth.user?.account }}</span>
           <ChevronDown :size="16" />
           <div class="dropdown" v-show="showUserMenu">
-            <div class="dropdown-item" @click="goPersonalCenter">
+            <div class="dropdown-item" @click.stop="goPersonalCenter">
               <User :size="16" />
               个人中心
             </div>
-            <div class="dropdown-item" @click="goChangePassword">
+            <div class="dropdown-item" @click.stop="goChangePassword">
               <KeyRound :size="16" />
               修改密码
             </div>
             <div class="dropdown-divider"></div>
-            <div class="dropdown-item" @click="handleLogout">
+            <div class="dropdown-item" @click.stop="handleLogout">
               <LogOut :size="16" />
               退出登录
             </div>
