@@ -79,10 +79,21 @@ class Project(db.Model):
 
     description = db.Column(db.Text, default='')  # 项目概况描述
 
-    # 三方单位
-    construction_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))  # 建设单位
-    engineering_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))   # 工程单位
-    operating_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))     # 运营单位
+    # 三方单位 (直接内嵌文本, 不再用字典. 每个单位 4 字段: 单位名 / 联系人 / 电话 / 邮箱)
+    construction_unit_name = db.Column(db.String(255), default='')   # 建设单位
+    construction_unit_leader = db.Column(db.String(100), default='')
+    construction_unit_phone = db.Column(db.String(64), default='')
+    construction_unit_email = db.Column(db.String(128), default='')
+
+    engineering_unit_name = db.Column(db.String(255), default='')    # 工程单位
+    engineering_unit_leader = db.Column(db.String(100), default='')
+    engineering_unit_phone = db.Column(db.String(64), default='')
+    engineering_unit_email = db.Column(db.String(128), default='')
+
+    operating_unit_name = db.Column(db.String(255), default='')      # 运营单位
+    operating_unit_leader = db.Column(db.String(100), default='')
+    operating_unit_phone = db.Column(db.String(64), default='')
+    operating_unit_email = db.Column(db.String(128), default='')
 
     sort_order = db.Column(db.Integer, default=50)
     tag = db.Column(db.String(255), default='')
@@ -109,12 +120,21 @@ class Project(db.Model):
             'address': self.address,
             'location': self.location,
             'description': self.description or '',
-            'construction_unit_id': self.construction_unit_id,
             'channel_machine_num': self.channel_machine_num,
             'terminal_num': self.terminal_num,
             'intercom_num': self.intercom_num,
-            'engineering_unit_id': self.engineering_unit_id,
-            'operating_unit_id': self.operating_unit_id,
+            'construction_unit_name': self.construction_unit_name or '',
+            'construction_unit_leader': self.construction_unit_leader or '',
+            'construction_unit_phone': self.construction_unit_phone or '',
+            'construction_unit_email': self.construction_unit_email or '',
+            'engineering_unit_name': self.engineering_unit_name or '',
+            'engineering_unit_leader': self.engineering_unit_leader or '',
+            'engineering_unit_phone': self.engineering_unit_phone or '',
+            'engineering_unit_email': self.engineering_unit_email or '',
+            'operating_unit_name': self.operating_unit_name or '',
+            'operating_unit_leader': self.operating_unit_leader or '',
+            'operating_unit_phone': self.operating_unit_phone or '',
+            'operating_unit_email': self.operating_unit_email or '',
             'sort_order': self.sort_order,
             'tag': self.tag,
             'status': self.status,

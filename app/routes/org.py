@@ -10,6 +10,7 @@ from app.models.user import User
 from app.utils.auth import login_required, role_required
 from app.utils.data_scope import apply_project_scope
 from app.utils.sync_code import get_or_create_sync_code
+from app.utils.ulid import project_code as _new_project_code
 
 bp = Blueprint('org', __name__)
 
@@ -21,22 +22,22 @@ _WU_FIELDS = ('name', 'type', 'parent_id', 'province', 'city', 'county',
 _PROJ_FIELDS = ('name', 'type', 'description', 'province', 'city', 'county', 'address',
                 'location',
                 'channel_machine_num', 'terminal_num', 'intercom_num',
-                'construction_unit_id', 'engineering_unit_id', 'operating_unit_id',
-                'sort_order', 'tag', 'status',
+                'construction_unit_name', 'construction_unit_leader',
+                'construction_unit_phone', 'construction_unit_email',
+                'engineering_unit_name', 'engineering_unit_leader',
+                'engineering_unit_phone', 'engineering_unit_email',
+                'operating_unit_name', 'operating_unit_leader',
+                'operating_unit_phone', 'operating_unit_email',
+                'sort_order', 'tag',
                 'beacon_threshold_min', 'beacon_threshold_max', 'effective_time')
+# 注: status 字段保留在 DB, 前端不再编辑 (语义将改为 "是否接入云平台", 由运行时判定)
 
 # _PROJ_FIELDS 中必须强制转换为 int 的字段（None / '' 视为 NULL）
 _PROJ_INT_FIELDS = frozenset({
     'type', 'channel_machine_num', 'terminal_num', 'intercom_num',
-    'construction_unit_id', 'engineering_unit_id', 'operating_unit_id',
-    'sort_order', 'status',
+    'sort_order',
     'beacon_threshold_min', 'beacon_threshold_max', 'effective_time',
 })
-
-# WorkUnit 类型常量
-_UNIT_TYPE_ENGINEERING = 1
-_UNIT_TYPE_OPERATING = 3
-
 
 def _validate_parent_id(parent_id, unit_type, self_id=None):
     """Return (error_message, status_code) or (None, None) if valid."""
@@ -75,33 +76,8 @@ def list_work_units():
 
 
 def _enrich_projects(projects):
-    """批量回填 三方单位 name / leader / contact, 避免 N+1。"""
-    unit_ids = set()
-    for p in projects:
-        for uid in (p.construction_unit_id, p.engineering_unit_id, p.operating_unit_id):
-            if uid: unit_ids.add(uid)
-    unit_map = {}
-    if unit_ids:
-        rows = WorkUnit.query.filter(WorkUnit.id.in_(unit_ids)).all()
-        unit_map = {w.id: w for w in rows}
-
-    def _unit_info(uid):
-        w = unit_map.get(uid) if uid else None
-        if not w: return {}
-        return {'name': w.name, 'leader': w.leader or '', 'contact': w.contact or ''}
-
-    result = []
-    for p in projects:
-        d = p.to_dict()
-        d['construction_unit'] = _unit_info(p.construction_unit_id)
-        d['engineering_unit'] = _unit_info(p.engineering_unit_id)
-        d['operating_unit'] = _unit_info(p.operating_unit_id)
-        # 兼容老前端的扁平 name 字段
-        d['construction_unit_name'] = d['construction_unit'].get('name')
-        d['engineering_unit_name'] = d['engineering_unit'].get('name')
-        d['operating_unit_name'] = d['operating_unit'].get('name')
-        result.append(d)
-    return result
+    """项目列表 JSON 化. 三方单位信息已平展到 Project 列中 (name/leader/phone/email), 无需再 join."""
+    return [p.to_dict() for p in projects]
 
 
 @bp.route('/api/projects', methods=['GET'])
@@ -113,19 +89,7 @@ def list_projects():
     if request.args.get('q'):
         q = q.filter(Project.name.ilike(f"%{request.args['q']}%"))
 
-    op_id = request.args.get('operating_unit_id')
-    if op_id:
-        try:
-            q = q.filter(Project.operating_unit_id == int(op_id))
-        except ValueError:
-            return jsonify({'error': '运营单位参数格式错误'}), 400
-
-    eng_id = request.args.get('engineering_unit_id')
-    if eng_id:
-        try:
-            q = q.filter(Project.engineering_unit_id == int(eng_id))
-        except ValueError:
-            return jsonify({'error': '服务单位参数格式错误'}), 400
+    # 三方单位已改为内嵌文本, 不再支持按单位 id 过滤
 
     q = q.order_by(Project.sort_order.asc(), Project.id.asc())
     return jsonify(_enrich_projects(q.all()))
@@ -252,33 +216,13 @@ def delete_work_unit(wid):
     if not w:
         return jsonify({'error': '单位不存在'}), 404
 
-    # 关联检查：有非软删除的项目引用该单位则拒绝
-    referenced = Project.query.filter(
-        Project.deleted_at.is_(None),
-        db.or_(
-            Project.operating_unit_id == wid,
-            Project.engineering_unit_id == wid,
-        ),
-    ).first()
-    if referenced:
-        return jsonify({
-            'error': f'仍有项目「{referenced.name}」关联该单位，无法删除'
-        }), 400
-
+    # 三方单位已与项目表解耦为内嵌文本, 此处不再检查项目引用
     w.deleted_at = datetime.now(timezone.utc)
     db.session.commit()
     return jsonify({'ok': True})
 
 
 # ── Project CRUD ─────────────────────────────────────────
-
-def _validate_unit(unit_id, expected_type, label):
-    """unit_id 已为 int。返回 error_response 或 None。"""
-    w = WorkUnit.query.filter_by(id=unit_id).filter(WorkUnit.deleted_at.is_(None)).first()
-    if not w or w.type != expected_type:
-        return jsonify({'error': f'{label}不存在或类型不匹配'}), 400
-    return None
-
 
 def _coerce_project_payload(data):
     """白名单 + int 强制转换 + 空值归一。
@@ -339,16 +283,7 @@ def _validate_and_build_project_payload(data, existing=None):
     else:
         payload.pop('name', None)
 
-    # 单位类型校验（如果本次请求提交了这些字段且非 None）
-    if 'operating_unit_id' in payload and payload['operating_unit_id'] is not None:
-        bad = _validate_unit(payload['operating_unit_id'], _UNIT_TYPE_OPERATING, '运营单位')
-        if bad:
-            return None, bad
-    if 'engineering_unit_id' in payload and payload['engineering_unit_id'] is not None:
-        bad = _validate_unit(payload['engineering_unit_id'], _UNIT_TYPE_ENGINEERING, '服务单位')
-        if bad:
-            return None, bad
-
+    # 三方单位已内嵌为文本, 无需校验字典 id
     return payload, None
 
 
@@ -374,18 +309,13 @@ def _apply_member_ids(project, data, key, rel_attr):
 
 
 def _generate_project_code():
-    """P + YYYYMMDD + 3位序号（基于 MAX(code) 前缀，不依赖 count，避免并发下重复）。"""
-    prefix = 'P' + datetime.now(timezone.utc).strftime('%Y%m%d')
-    row = db.session.query(db.func.max(Project.code)).filter(
-        Project.code.like(f'{prefix}%')
-    ).scalar()
-    next_seq = 1
-    if row and len(row) == len(prefix) + 3:
-        try:
-            next_seq = int(row[-3:]) + 1
-        except ValueError:
-            next_seq = 1
-    return f'{prefix}{next_seq:03d}'
+    """生成 NF-ULID 格式项目编号.
+
+    NF- 前缀 + 26 字符 Crockford Base32 ULID (48 bit 时间戳 + 80 bit 随机).
+    用作上级云平台接入标识, 全局唯一, 字典序 = 创建时间序.
+    创建后永不可变.
+    """
+    return _new_project_code()
 
 
 @bp.route('/api/projects/<int:pid>', methods=['GET'])

@@ -628,6 +628,39 @@ def _auto_migrate():
         ))
         db.session.commit()
 
+    # A'. 三方单位改为内嵌文本 (4 字段 × 3 单位)
+    # 先 ADD 新列, 再从老 FK 回填, 再 DROP 老 FK. 保证 ORM SELECT 新列时 DB 已就绪.
+    proj_cols_now = {c['name'] for c in inspect(db.engine).get_columns('projects')}
+    for unit in ('construction', 'engineering', 'operating'):
+        for field, length in (('name', 255), ('leader', 100), ('phone', 64), ('email', 128)):
+            col = f'{unit}_unit_{field}'
+            if col not in proj_cols_now:
+                db.session.execute(text(
+                    f"ALTER TABLE projects ADD COLUMN {col} VARCHAR({length}) DEFAULT ''"
+                ))
+    db.session.commit()
+
+    proj_cols_now = {c['name'] for c in inspect(db.engine).get_columns('projects')}
+    has_old_fk = any(f'{u}_unit_id' in proj_cols_now for u in ('construction', 'engineering', 'operating'))
+    if has_old_fk and inspect(db.engine).has_table('work_units'):
+        for unit in ('construction', 'engineering', 'operating'):
+            fk_col = f'{unit}_unit_id'
+            if fk_col in proj_cols_now:
+                db.session.execute(text(f"""
+                    UPDATE projects p SET
+                      {unit}_unit_name   = COALESCE(NULLIF(p.{unit}_unit_name,''),   COALESCE(wu.name,'')),
+                      {unit}_unit_leader = COALESCE(NULLIF(p.{unit}_unit_leader,''), COALESCE(wu.leader,'')),
+                      {unit}_unit_phone  = COALESCE(NULLIF(p.{unit}_unit_phone,''),  COALESCE(wu.contact,''))
+                    FROM work_units wu
+                    WHERE p.{fk_col} = wu.id
+                """))
+        db.session.commit()
+
+    for fk_col in ('construction_unit_id', 'engineering_unit_id', 'operating_unit_id'):
+        if fk_col in proj_cols_now:
+            db.session.execute(text(f'ALTER TABLE projects DROP COLUMN IF EXISTS {fk_col}'))
+    db.session.commit()
+
     # B. Department 加 parent_id (树形)
     dep_cols = [c['name'] for c in inspect(db.engine).get_columns('departments')]
     if 'parent_id' not in dep_cols:
@@ -715,16 +748,28 @@ def _auto_migrate():
                 ), {'aid': anchor_id})
     db.session.commit()
 
-    for tbl in ['project_engineering_users', 'project_maintenance_users', 'project_contact_users']:
-        if not insp.has_table(tbl):
-            db.session.execute(db.text(f"""
-                CREATE TABLE {tbl} (
-                    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                    PRIMARY KEY (project_id, user_id)
-                )
-            """))
-            db.session.commit()
+    # 清理已废弃的 3 张 M2M 表 (项目信息重构后模型已不再引用; DROP IF EXISTS 幂等)
+    for tbl in ('project_engineering_users', 'project_maintenance_users', 'project_contact_users'):
+        db.session.execute(db.text(f'DROP TABLE IF EXISTS {tbl} CASCADE'))
+    db.session.commit()
+
+
+    # 项目编号升级到 NF-ULID (全局唯一, 作上级云平台接入标识)
+    # 非 NF- 前缀的历史 code (SH0001, P20260423001 等) 原地重写成新 ULID
+    from app.utils.ulid import project_code as _new_code
+    legacy_rows = db.session.execute(text(
+        "SELECT id, code FROM projects WHERE code NOT LIKE 'NF-%' AND deleted_at IS NULL"
+    )).fetchall()
+    if legacy_rows:
+        import logging as _log
+        for row in legacy_rows:
+            new_code = _new_code()
+            db.session.execute(
+                text('UPDATE projects SET code = :new_code WHERE id = :id'),
+                {'new_code': new_code, 'id': row.id},
+            )
+            _log.info('[migration] project %s code: %s -> %s', row.id, row.code, new_code)
+        db.session.commit()
 
     # Seed alarm_codes once (idempotent: skip if table already populated)
     if AlarmCode.query.count() == 0:
