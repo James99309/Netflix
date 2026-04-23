@@ -7,23 +7,10 @@ from datetime import datetime, timezone
 from app.extensions import db
 
 
-project_engineering_users = db.Table(
-    'project_engineering_users',
-    db.Column('project_id', db.Integer, db.ForeignKey('projects.id', ondelete='CASCADE'), primary_key=True),
-    db.Column('user_id', db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), primary_key=True),
-)
-
-project_maintenance_users = db.Table(
-    'project_maintenance_users',
-    db.Column('project_id', db.Integer, db.ForeignKey('projects.id', ondelete='CASCADE'), primary_key=True),
-    db.Column('user_id', db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), primary_key=True),
-)
-
-project_contact_users = db.Table(
-    'project_contact_users',
-    db.Column('project_id', db.Integer, db.ForeignKey('projects.id', ondelete='CASCADE'), primary_key=True),
-    db.Column('user_id', db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), primary_key=True),
-)
+# 注: 以下 3 张 M2M 表 (project_engineering_users / project_maintenance_users /
+# project_contact_users) 已于 2026-04-23 项目信息重构时废弃, 运行时 DROP。
+# 项目的"建设/工程/运营"三方直接用 WorkUnit + Project.construction_unit_id /
+# engineering_unit_id / operating_unit_id 承载, 不再关联 User。
 
 
 class WorkUnit(db.Model):
@@ -90,8 +77,12 @@ class Project(db.Model):
     terminal_num = db.Column(db.Integer, default=0)         # 远近端机数量
     intercom_num = db.Column(db.Integer, default=0)         # 对讲机数量
 
-    engineering_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))
-    operating_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))
+    description = db.Column(db.Text, default='')  # 项目概况描述
+
+    # 三方单位
+    construction_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))  # 建设单位
+    engineering_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))   # 工程单位
+    operating_unit_id = db.Column(db.Integer, db.ForeignKey('work_units.id', ondelete='SET NULL'))     # 运营单位
 
     sort_order = db.Column(db.Integer, default=50)
     tag = db.Column(db.String(255), default='')
@@ -106,10 +97,6 @@ class Project(db.Model):
                            onupdate=lambda: datetime.now(timezone.utc))
     deleted_at = db.Column(db.DateTime, nullable=True)
 
-    engineering_users = db.relationship('User', secondary=project_engineering_users, lazy='selectin')
-    maintenance_users = db.relationship('User', secondary=project_maintenance_users, lazy='selectin')
-    contact_users = db.relationship('User', secondary=project_contact_users, lazy='selectin')
-
     def to_dict(self):
         return {
             'id': self.id,
@@ -121,6 +108,8 @@ class Project(db.Model):
             'county': self.county,
             'address': self.address,
             'location': self.location,
+            'description': self.description or '',
+            'construction_unit_id': self.construction_unit_id,
             'channel_machine_num': self.channel_machine_num,
             'terminal_num': self.terminal_num,
             'intercom_num': self.intercom_num,
@@ -134,9 +123,6 @@ class Project(db.Model):
             'effective_time': self.effective_time,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
-            'engineering_user_ids': [u.id for u in self.engineering_users if u.deleted_at is None],
-            'maintenance_user_ids': [u.id for u in self.maintenance_users if u.deleted_at is None],
-            'contact_user_ids': [u.id for u in self.contact_users if u.deleted_at is None],
         }
 
 
@@ -186,11 +172,12 @@ class System(db.Model):
 
 
 class Department(db.Model):
-    """部门（项目内部组织单位）。"""
+    """部门（项目内部组织单位，支持树形嵌套）。"""
     __tablename__ = 'departments'
 
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.Integer, db.ForeignKey('projects.id', ondelete='CASCADE'), nullable=False)
+    parent_id = db.Column(db.Integer, db.ForeignKey('departments.id', ondelete='SET NULL'), nullable=True)
     name = db.Column(db.String(255), nullable=False, default='')
     status = db.Column(db.Integer, default=1)
     sort_order = db.Column(db.Integer, default=50)
@@ -205,6 +192,7 @@ class Department(db.Model):
         return {
             'id': self.id,
             'project_id': self.project_id,
+            'parent_id': self.parent_id,
             'name': self.name,
             'status': self.status,
             'sort_order': self.sort_order,

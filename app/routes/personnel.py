@@ -67,8 +67,11 @@ def list_personnel():
         q = q.filter(Personnel.name.ilike(f"%{request.args['q']}%"))
     if request.args.get('area_id'):
         q = q.filter_by(area_id=int(request.args['area_id']))
-    if request.args.get('department'):
-        q = q.filter_by(department=request.args['department'])
+    # 部门过滤: department_id (数字); 同时兼容 unassigned=1 查未分配的
+    if request.args.get('department_id'):
+        q = q.filter_by(department_id=int(request.args['department_id']))
+    if request.args.get('unassigned') == '1':
+        q = q.filter(Personnel.department_id.is_(None))
     if request.args.get('role'):
         q = q.filter_by(role=request.args['role'])
     if request.args.get('status'):
@@ -84,6 +87,13 @@ def create_personnel():
     data = request.get_json()
     pos = data.get('pos', [None, None])
     indoor = data.get('indoorPos')
+    # project_id: 本地单项目, 若调用方未传则自动归到唯一项目
+    from app.models.org import Project
+    pid = data.get('project_id')
+    if not pid:
+        anchor = Project.query.filter(Project.deleted_at.is_(None)).order_by(Project.id.asc()).first()
+        pid = anchor.id if anchor else None
+
     p = Personnel(
         name=data['name'],
         nickname=data.get('nickname'),
@@ -97,7 +107,8 @@ def create_personnel():
         role=data.get('role', 'engineer'),
         status=data.get('status', 'active'),
         remark=data.get('remark'),
-        department=data.get('department'),
+        department_id=data.get('department_id'),
+        title=data.get('title') or '',
         location_desc=data.get('location_desc'),
         position_lng=pos[0], position_lat=pos[1],
         area_id=data.get('area_id'),
@@ -105,7 +116,7 @@ def create_personnel():
         indoor_pos_x=indoor[0] if indoor else None,
         indoor_pos_y=indoor[1] if indoor else None,
         is_online=data.get('online', False),
-        project_id=data.get('project_id'),
+        project_id=pid,
     )
     db.session.add(p)
     db.session.flush()  # 获得 p.id 供 binding 使用
@@ -122,7 +133,8 @@ def update_personnel(pid):
     p = Personnel.query.filter_by(id=pid).filter(Personnel.deleted_at.is_(None)).first_or_404()
     data = request.get_json()
     for key in (
-        'name', 'nickname', 'avatar', 'department', 'location_desc',
+        'name', 'nickname', 'avatar', 'department_id', 'title',
+        'location_desc',
         'is_online', 'phone', 'email', 'gender', 'age', 'employee_id',
         'role', 'status', 'remark',
     ):

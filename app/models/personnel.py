@@ -8,7 +8,9 @@ class Personnel(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(50), nullable=False)
-    department = db.Column(db.String(100))
+    # 新: 部门 FK + 职务 (2026-04-23 重构; 同时 drop 原 department 字符串字段)
+    department_id = db.Column(db.Integer, db.ForeignKey('departments.id', ondelete='SET NULL'))
+    title = db.Column(db.String(100), default='')
     location_desc = db.Column(db.String(200))
     position_lng = db.Column(db.Float)
     position_lat = db.Column(db.Float)
@@ -38,6 +40,7 @@ class Personnel(db.Model):
 
     def to_dict(self):
         from app.models.device import Device, DeviceBinding
+        from app.models.org import Department
         # 活动绑定以 device_bindings 为唯一真相源 (一人可多绑, 跨系统)
         active_bindings = DeviceBinding.query.filter_by(
             personnel_id=self.id, unbound_at=None,
@@ -59,6 +62,13 @@ class Personnel(db.Model):
                     'bound_at': b.bound_at.isoformat() if b.bound_at else None,
                 })
 
+        # 部门名派生
+        dep_name = None
+        if self.department_id:
+            dep = Department.query.get(self.department_id)
+            if dep and dep.deleted_at is None:
+                dep_name = dep.name
+
         d = {
             'id': self.id,
             'name': self.name,
@@ -74,7 +84,9 @@ class Personnel(db.Model):
             'status': self.status,
             'remark': self.remark,
             'last_active_at': self.last_active_at.isoformat() if self.last_active_at else None,
-            'department': self.department,
+            'department_id': self.department_id,
+            'department_name': dep_name,
+            'title': self.title or '',
             'location_desc': self.location_desc,
             'pos': [self.position_lng, self.position_lat] if self.position_lng else None,
             'online': self.is_online,

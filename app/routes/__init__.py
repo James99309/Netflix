@@ -24,6 +24,7 @@ def register_blueprints(app):
     from app.routes.systems import bp as systems_bp
     from app.routes.alarm_rule_templates import bp as alarm_rule_templates_bp
     from app.routes.northbound import bp as northbound_bp
+    from app.routes.departments import bp as departments_bp
 
     app.register_blueprint(areas_bp)
     app.register_blueprint(devices_bp)
@@ -50,3 +51,4 @@ def register_blueprints(app):
     app.register_blueprint(systems_bp)
     app.register_blueprint(alarm_rule_templates_bp)
     app.register_blueprint(northbound_bp)
+    app.register_blueprint(departments_bp)

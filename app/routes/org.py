@@ -18,16 +18,17 @@ bp = Blueprint('org', __name__)
 _WU_FIELDS = ('name', 'type', 'parent_id', 'province', 'city', 'county',
               'address', 'leader', 'contact', 'sort_order', 'tag', 'status', 'level')
 
-_PROJ_FIELDS = ('name', 'type', 'province', 'city', 'county', 'address',
+_PROJ_FIELDS = ('name', 'type', 'description', 'province', 'city', 'county', 'address',
+                'location',
                 'channel_machine_num', 'terminal_num', 'intercom_num',
-                'engineering_unit_id', 'operating_unit_id',
+                'construction_unit_id', 'engineering_unit_id', 'operating_unit_id',
                 'sort_order', 'tag', 'status',
                 'beacon_threshold_min', 'beacon_threshold_max', 'effective_time')
 
 # _PROJ_FIELDS 中必须强制转换为 int 的字段（None / '' 视为 NULL）
 _PROJ_INT_FIELDS = frozenset({
     'type', 'channel_machine_num', 'terminal_num', 'intercom_num',
-    'engineering_unit_id', 'operating_unit_id',
+    'construction_unit_id', 'engineering_unit_id', 'operating_unit_id',
     'sort_order', 'status',
     'beacon_threshold_min', 'beacon_threshold_max', 'effective_time',
 })
@@ -74,22 +75,31 @@ def list_work_units():
 
 
 def _enrich_projects(projects):
-    """批量回填 engineering_unit_name / operating_unit_name，避免 N+1。"""
+    """批量回填 三方单位 name / leader / contact, 避免 N+1。"""
     unit_ids = set()
     for p in projects:
-        if p.engineering_unit_id:
-            unit_ids.add(p.engineering_unit_id)
-        if p.operating_unit_id:
-            unit_ids.add(p.operating_unit_id)
-    name_map = {}
+        for uid in (p.construction_unit_id, p.engineering_unit_id, p.operating_unit_id):
+            if uid: unit_ids.add(uid)
+    unit_map = {}
     if unit_ids:
         rows = WorkUnit.query.filter(WorkUnit.id.in_(unit_ids)).all()
-        name_map = {w.id: w.name for w in rows}
+        unit_map = {w.id: w for w in rows}
+
+    def _unit_info(uid):
+        w = unit_map.get(uid) if uid else None
+        if not w: return {}
+        return {'name': w.name, 'leader': w.leader or '', 'contact': w.contact or ''}
+
     result = []
     for p in projects:
         d = p.to_dict()
-        d['engineering_unit_name'] = name_map.get(p.engineering_unit_id)
-        d['operating_unit_name'] = name_map.get(p.operating_unit_id)
+        d['construction_unit'] = _unit_info(p.construction_unit_id)
+        d['engineering_unit'] = _unit_info(p.engineering_unit_id)
+        d['operating_unit'] = _unit_info(p.operating_unit_id)
+        # 兼容老前端的扁平 name 字段
+        d['construction_unit_name'] = d['construction_unit'].get('name')
+        d['engineering_unit_name'] = d['engineering_unit'].get('name')
+        d['operating_unit_name'] = d['operating_unit'].get('name')
         result.append(d)
     return result
 
@@ -402,15 +412,6 @@ def create_project():
         payload['code'] = _generate_project_code()
         p = Project(**payload)
         db.session.add(p)
-        for key, attr in [
-            ('engineering_user_ids', 'engineering_users'),
-            ('maintenance_user_ids', 'maintenance_users'),
-            ('contact_user_ids', 'contact_users'),
-        ]:
-            member_err = _apply_member_ids(p, data, key, attr)
-            if member_err:
-                db.session.rollback()
-                return jsonify({'error': f'{key}: {member_err}'}), 400
         try:
             db.session.commit()
             return jsonify(_enrich_projects([p])[0]), 201
@@ -439,16 +440,6 @@ def update_project(pid):
     # code 不可更新：即使客户端传了也忽略（_PROJ_FIELDS 中本就没有 code）
     for key, value in payload.items():
         setattr(p, key, value)
-
-    for key, attr in [
-        ('engineering_user_ids', 'engineering_users'),
-        ('maintenance_user_ids', 'maintenance_users'),
-        ('contact_user_ids', 'contact_users'),
-    ]:
-        member_err = _apply_member_ids(p, data, key, attr)
-        if member_err:
-            db.session.rollback()
-            return jsonify({'error': f'{key}: {member_err}'}), 400
 
     db.session.commit()
     return jsonify(_enrich_projects([p])[0])

@@ -14,6 +14,12 @@ const routes = [
     meta: { title: '修改密码', allowMustChange: true },
   },
   {
+    path: '/setup-project',
+    name: 'SetupProject',
+    component: () => import('../views/SetupProject.vue'),
+    meta: { title: '系统初始化', allowMustChange: true, allowNoProject: true },
+  },
+  {
     path: '/',
     component: () => import('../layouts/MainLayout.vue'),
     children: [
@@ -76,6 +82,30 @@ router.beforeEach((to) => {
       } catch { /* ignore */ }
     }
   }
+})
+
+// 项目未初始化守卫 (独立 after hook, 允许异步拉取): 若 /api/projects 返空,
+// 且当前路由不是 /setup-project, 则跳转引导页。只在登录后触发。
+router.beforeEach(async (to) => {
+  const token = localStorage.getItem('netflex_token')
+  if (!token) return
+  if (to.meta.public || to.meta.allowNoProject) return
+  if (to.name === 'Login' || to.name === 'SetupProject' || to.name === 'ChangePassword') return
+  // 缓存: 只在会话首次校验一次, 后续由 SetupProject 创建成功后刷新
+  if (window.__netflex_project_inited === true) return
+  try {
+    const resp = await fetch('/api/projects', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (resp.ok) {
+      const data = await resp.json()
+      const list = Array.isArray(data) ? data : (data.items || [])
+      if (list.length === 0) {
+        return { name: 'SetupProject' }
+      }
+      window.__netflex_project_inited = true
+    }
+  } catch { /* 网络失败不强制跳转 */ }
 })
 
 export default router

@@ -614,6 +614,79 @@ def _auto_migrate():
         ))
         db.session.commit()
 
+    # ── 阶段(项目信息重构 2026-04-23): 本地单项目模型 ──────────────
+    # A. Project 新增 description / construction_unit_id
+    insp = inspect(db.engine)
+    proj_cols = [c['name'] for c in insp.get_columns('projects')]
+    if 'description' not in proj_cols:
+        db.session.execute(text('ALTER TABLE projects ADD COLUMN description TEXT DEFAULT \'\''))
+        db.session.commit()
+    if 'construction_unit_id' not in proj_cols:
+        db.session.execute(text(
+            'ALTER TABLE projects ADD COLUMN construction_unit_id INTEGER '
+            'REFERENCES work_units(id) ON DELETE SET NULL'
+        ))
+        db.session.commit()
+
+    # B. Department 加 parent_id (树形)
+    dep_cols = [c['name'] for c in inspect(db.engine).get_columns('departments')]
+    if 'parent_id' not in dep_cols:
+        db.session.execute(text(
+            'ALTER TABLE departments ADD COLUMN parent_id INTEGER '
+            'REFERENCES departments(id) ON DELETE SET NULL'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS ix_departments_parent_id ON departments(parent_id)'
+        ))
+        db.session.commit()
+
+    # C. Personnel 加 department_id + title, 并 drop 老 department 字符串字段
+    p_cols = [c['name'] for c in inspect(db.engine).get_columns('personnel')]
+    if 'department_id' not in p_cols:
+        db.session.execute(text(
+            'ALTER TABLE personnel ADD COLUMN department_id INTEGER '
+            'REFERENCES departments(id) ON DELETE SET NULL'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS ix_personnel_department_id ON personnel(department_id)'
+        ))
+        # 尝试按老 department 字符串名匹配 departments.name 迁移
+        db.session.execute(text('''
+            UPDATE personnel p
+               SET department_id = d.id
+              FROM departments d
+             WHERE d.deleted_at IS NULL
+               AND d.name = p.department
+               AND (p.project_id = d.project_id OR p.project_id IS NULL)
+        '''))
+        db.session.commit()
+    if 'title' not in p_cols:
+        db.session.execute(text("ALTER TABLE personnel ADD COLUMN title VARCHAR(100) DEFAULT ''"))
+        db.session.commit()
+    # drop 老 department 字符串 (观察期已过, 用户明确要求直接清理)
+    p_cols2 = [c['name'] for c in inspect(db.engine).get_columns('personnel')]
+    if 'department' in p_cols2:
+        db.session.execute(text('ALTER TABLE personnel DROP COLUMN department'))
+        db.session.commit()
+
+    # D. DROP 3 张废弃 M2M 表 (项目的工程/维保/联系人 已改用 WorkUnit 三方)
+    for m2m in ('project_engineering_users', 'project_maintenance_users', 'project_contact_users'):
+        if inspect(db.engine).has_table(m2m):
+            db.session.execute(text(f'DROP TABLE IF EXISTS {m2m} CASCADE'))
+            db.session.commit()
+
+    # E. 本地单项目清理: 硬删除除 id=1 (SH0001 上海虹桥国家会展中心) 外的所有项目
+    # 只在存在多项目时执行一次 (幂等保护)
+    from app.models.org import Project as _Proj
+    proj_count = db.session.query(_Proj).count()
+    if proj_count > 1:
+        import logging as _log
+        _log.info('项目信息重构: 检测到 %d 个项目, 保留 id=1, 硬删其它', proj_count)
+        # 先删跟踪任务: personnel/devices/alarms/... 的 project_id SET NULL (CASCADE/SET NULL 已有)
+        # systems/departments 会 CASCADE; service_accounts 只引用 id 不会阻塞 (没 project_id=非1 数据)
+        db.session.execute(text('DELETE FROM projects WHERE id != 1'))
+        db.session.commit()
+
     # Multi-project context: add project_id FK to tables that lack it
     for tbl in ('personnel', 'recordings', 'patrol_routes', 'patrol_plans',
                 'patrol_tasks', 'work_orders', 'alarms',
@@ -627,86 +700,19 @@ def _auto_migrate():
                 ))
     db.session.commit()
 
-    # ---------- project_id backfill (idempotent: WHERE project_id IS NULL) ----------
-    # Data sourced from old NetFlex30 heyuan_cloud.sql dump.
-
-    # 1) personnel: 38 records with NULL project_id are core employees → project 1 (虹桥)
-    db.session.execute(text(
-        'UPDATE personnel SET project_id = 1 WHERE project_id IS NULL'
-    ))
-
-    # 2) recordings: mapped from old system's project_id field
-    #    old pid 16,32,35 → new 35 (办公室平台);  old 17 → 17;  old 19 → 19
-    #    pid=17: 96 records in 3 contiguous ranges
-    db.session.execute(text(
-        'UPDATE recordings SET project_id = 17 '
-        'WHERE project_id IS NULL AND ('
-        '  (id BETWEEN 1013 AND 1028) OR '
-        '  (id BETWEEN 1343 AND 1413) OR '
-        '  (id BETWEEN 1440 AND 1448))'
-    ))
-    #    pid=19: 8 records
-    db.session.execute(text(
-        'UPDATE recordings SET project_id = 19 '
-        'WHERE project_id IS NULL AND id IN (1465,1466,1479,1480,1481,1482,1483,1527)'
-    ))
-    #    Everything else → pid=35 (covers old pid=16, 32, 35)
-    db.session.execute(text(
-        'UPDATE recordings SET project_id = 35 WHERE project_id IS NULL'
-    ))
-
-    # 3) patrol_routes: from old patrol_path.project_id
-    #    old pid=25 → 25;  old pid=32 → 35;  old pid=35 → 35;  id=36 → 19 (海外演示)
-    db.session.execute(text(
-        'UPDATE patrol_routes SET project_id = 25 '
-        'WHERE id IN (7,15,16,17,18,19,20,21,23,24) AND project_id IS NULL'
-    ))
-    db.session.execute(text(
-        'UPDATE patrol_routes SET project_id = 35 '
-        'WHERE id IN (22,25,26,33,34,35) AND project_id IS NULL'
-    ))
-    db.session.execute(text(
-        'UPDATE patrol_routes SET project_id = 19 '
-        'WHERE id = 36 AND project_id IS NULL'
-    ))
-
-    # 4) patrol_plans: all 3 plans → pid=35 (from old system)
-    db.session.execute(text(
-        'UPDATE patrol_plans SET project_id = 35 WHERE project_id IS NULL'
-    ))
-
-    # 5) patrol_tasks: inherit from plan; fall back to route for ad-hoc tasks (plan_id NULL)
-    db.session.execute(text(
-        'UPDATE patrol_tasks SET project_id = ('
-        '  SELECT pp.project_id FROM patrol_plans pp WHERE pp.id = patrol_tasks.plan_id'
-        ') WHERE project_id IS NULL AND plan_id IS NOT NULL'
-    ))
-    db.session.execute(text(
-        'UPDATE patrol_tasks SET project_id = ('
-        '  SELECT pr.project_id FROM patrol_routes pr WHERE pr.id = patrol_tasks.route_id'
-        ') WHERE project_id IS NULL AND route_id IS NOT NULL'
-    ))
-
-    # 6) work_orders: id 2,3,13 → 19 (海外演示); rest → 1 (虹桥)
-    db.session.execute(text(
-        'UPDATE work_orders SET project_id = 19 '
-        'WHERE id IN (2, 3, 13) AND project_id IS NULL'
-    ))
-    db.session.execute(text(
-        'UPDATE work_orders SET project_id = 1 WHERE project_id IS NULL'
-    ))
-
-    # 7) Map data: areas / floors / patrol_checkpoints → project 35 (办公室平台)
-    db.session.execute(text(
-        'UPDATE areas SET project_id = 35 WHERE project_id IS NULL'
-    ))
-    db.session.execute(text(
-        'UPDATE floors SET project_id = 35 WHERE project_id IS NULL'
-    ))
-    db.session.execute(text(
-        'UPDATE patrol_checkpoints SET project_id = 35 WHERE project_id IS NULL'
-    ))
-
+    # ---------- project_id 归一化: 本地单项目, 所有悬空 project_id 挂到 id=1 ----------
+    # (老的多项目映射补丁已移除, 那些项目已在 "项目信息重构" 阶段被硬删)
+    from app.models.org import Project as _P
+    anchor = db.session.query(_P).order_by(_P.id.asc()).first()
+    anchor_id = anchor.id if anchor else None
+    if anchor_id:
+        for tbl in ('personnel', 'recordings', 'patrol_routes', 'patrol_plans',
+                    'patrol_tasks', 'work_orders', 'areas', 'floors',
+                    'patrol_checkpoints'):
+            if insp.has_table(tbl):
+                db.session.execute(text(
+                    f'UPDATE {tbl} SET project_id = :aid WHERE project_id IS NULL'
+                ), {'aid': anchor_id})
     db.session.commit()
 
     for tbl in ['project_engineering_users', 'project_maintenance_users', 'project_contact_users']:
