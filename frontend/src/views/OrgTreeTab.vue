@@ -96,7 +96,14 @@
                 </tr>
                 <tr v-for="(p, i) in pagedPersonnel" :key="p.id">
                   <td class="mono">{{ (pgPage - 1) * pgSize + i + 1 }}</td>
-                  <td>{{ p.name }}</td>
+                  <td>
+                    <div class="name-cell">
+                      <span class="avatar" :class="avatarGenderClass(p.gender)">
+                        {{ firstChar(p.name) }}
+                      </span>
+                      <span>{{ p.name }}</span>
+                    </div>
+                  </td>
                   <td>{{ genderText(p.gender) }}</td>
                   <td>{{ p.title || '—' }}</td>
                   <td class="mono">{{ p.phone || '—' }}</td>
@@ -413,6 +420,13 @@
             <button class="btn-icon" @click="closePersonnelDrawer"><X :size="18" /></button>
           </header>
           <form class="drawer-body" @submit.prevent="savePersonnel">
+            <!-- 大头像 (跟随性别自动变色, 系统默认无自定义) -->
+            <div class="drawer-avatar-row">
+              <span class="avatar avatar-lg" :class="avatarGenderClass(personnelForm.gender)">
+                {{ firstChar(personnelForm.name) || '?' }}
+              </span>
+              <div class="muted sm">头像由姓名首字 + 性别色系自动生成</div>
+            </div>
             <div class="form-grid-2">
               <div class="form-row">
                 <label>姓名 <span class="req">*</span></label>
@@ -424,8 +438,15 @@
               </div>
               <div class="form-row">
                 <label>所属部门</label>
-                <NfSelect v-model="personnelForm.department_id"
-                          :options="flatDeptOptions" placeholder="未分配" />
+                <!-- 无论新建还是编辑都只读:
+                     - 新建: 用户从树里某个部门进来的, 自动挂到该部门即可
+                     - 编辑: 迁部门请走 ⇄ 转移按钮 (带两步确认防误操作) -->
+                <div class="ctrl ctrl-input readonly-dept">
+                  {{ drawerDeptName || '未分配' }}
+                  <span class="muted sm dept-hint">
+                    {{ personnelDrawer.editing ? '改部门请用表格里的 ⇄ 转移' : '将挂到当前选中部门' }}
+                  </span>
+                </div>
               </div>
               <div class="form-row">
                 <label>职务</label>
@@ -434,12 +455,17 @@
               </div>
               <div class="form-row">
                 <label>手机号</label>
-                <input v-model="personnelForm.phone" class="ctrl ctrl-input" placeholder="11 位手机号" />
+                <input v-model="personnelForm.phone" class="ctrl ctrl-input"
+                       :class="{ 'input-error': phoneFieldError }"
+                       placeholder="11 位手机号 / 座机 如 021-12345678" />
+                <div v-if="phoneFieldError" class="field-error">{{ phoneFieldError }}</div>
               </div>
               <div class="form-row">
                 <label>邮箱</label>
                 <input v-model="personnelForm.email" type="email" class="ctrl ctrl-input"
+                       :class="{ 'input-error': emailFieldError }"
                        placeholder="example@domain.com" />
+                <div v-if="emailFieldError" class="field-error">{{ emailFieldError }}</div>
               </div>
             </div>
             <div v-if="personnelFormError" class="error-box">{{ personnelFormError }}</div>
@@ -754,23 +780,23 @@ const genderOptions = [
 ]
 function genderText(g) { return g === 'M' ? '男' : g === 'F' ? '女' : '—' }
 
+// 头像: 跟随性别自动上色, 显示姓名首字 (中文取首字, 英文取首字母大写)
+function avatarGenderClass(g) {
+  if (g === 'M') return 'avatar-male'
+  if (g === 'F') return 'avatar-female'
+  return 'avatar-unknown'
+}
+function firstChar(name) {
+  if (!name) return ''
+  const c = name.trim().charAt(0)
+  return /[a-zA-Z]/.test(c) ? c.toUpperCase() : c
+}
+
 // 扁平部门列表 (用于抽屉的"所属部门" + 转移菜单. 保持树形顺序, 前缀缩进空格)
 const allDeps = ref([])
 async function fetchAllDeps() {
   try { allDeps.value = await api.get('/api/departments') }
   catch { allDeps.value = [] }
-}
-const flatDeptOptions = computed(() => [
-  { value: null, label: '— 未分配 —' },
-  ...flattenTreeForSelect(tree.value, 0),
-])
-function flattenTreeForSelect(nodes, depth) {
-  const out = []
-  for (const n of nodes) {
-    out.push({ value: n.id, label: '　'.repeat(depth) + n.name })
-    if (n.children?.length) out.push(...flattenTreeForSelect(n.children, depth + 1))
-  }
-  return out
 }
 const xferDeptOptions = computed(() => flattenTreeForXfer(tree.value, 0))
 function flattenTreeForXfer(nodes, depth) {
@@ -809,15 +835,48 @@ function openPersonnelDrawer(p = null) {
 }
 function closePersonnelDrawer() { if (!personnelSaving.value) personnelDrawer.visible = false }
 
+// 抽屉里展示的部门名 (只读):
+// - 编辑态: 看这个人当前挂在哪个部门
+// - 新建态: 跟随树里当前选中的节点 (进入抽屉时已经把 selectedId 写进 form.department_id)
+const drawerDeptName = computed(() => {
+  const id = personnelDrawer.editing?.department_id ?? personnelForm.department_id
+  if (!id) return ''
+  return flatMap.value[id]?.name || ''
+})
+// 实时手机号/邮箱校验 (保存前也会再校一次)
+const phoneFieldError = computed(() => validatePhoneStr(personnelForm.phone))
+const emailFieldError = computed(() => validateEmailStr(personnelForm.email))
+
+// 手机号: 大陆手机 1[3-9]XXXXXXXXX 或 座机 0XX-XXXXXXXX / 0XXX-XXXXXXX 都支持
+function validatePhoneStr(v) {
+  if (!v) return ''
+  const s = v.trim()
+  if (/^1[3-9]\d{9}$/.test(s)) return ''              // 手机
+  if (/^0\d{2,3}-?\d{7,8}$/.test(s)) return ''        // 座机
+  return '手机号/座机号格式不正确'
+}
+function validateEmailStr(v) {
+  if (!v) return ''
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim())
+    ? '' : '邮箱格式不正确'
+}
+
 async function savePersonnel() {
   if (!personnelForm.name.trim()) { personnelFormError.value = '姓名不能为空'; return }
+  const phoneErr = validatePhoneStr(personnelForm.phone)
+  if (phoneErr) { personnelFormError.value = phoneErr; return }
+  const emailErr = validateEmailStr(personnelForm.email)
+  if (emailErr) { personnelFormError.value = emailErr; return }
   personnelSaving.value = true; personnelFormError.value = ''
   try {
     const body = {
       name: personnelForm.name.trim(),
       gender: personnelForm.gender || null,
-      department_id: personnelForm.department_id || null,
       title: personnelForm.title, phone: personnelForm.phone, email: personnelForm.email,
+    }
+    // 编辑时不带 department_id, 避免误转移. 部门变更走专门的 ⇄ 转移按钮 (带确认)
+    if (!personnelDrawer.editing) {
+      body.department_id = personnelForm.department_id || null
     }
     if (personnelDrawer.editing) {
       await api.put(`/api/personnel/${personnelDrawer.editing.id}`, body)
@@ -1373,6 +1432,56 @@ onMounted(async () => {
 }
 
 .ctrl-sm { height: 26px; padding: 0 10px; font-size: 12px; min-width: 48px; }
+
+/* 表单字段错误提示 */
+.input-error {
+  border-color: var(--danger) !important;
+}
+.field-error {
+  color: var(--danger); font-size: 11px; margin-top: 3px;
+}
+
+/* 性别默认头像 */
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px;
+  border-radius: 50%;
+  font-size: 12px; font-weight: 600;
+  color: #fff;
+  user-select: none;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.avatar-lg {
+  width: 60px; height: 60px; font-size: 24px;
+}
+.avatar-male    { background: linear-gradient(135deg, #60a5fa, #3b82f6); }    /* 蓝 */
+.avatar-female  { background: linear-gradient(135deg, #f472b6, #ec4899); }    /* 粉 */
+.avatar-unknown { background: linear-gradient(135deg, #94a3b8, #64748b); }    /* 灰 */
+
+/* 人员表 姓名单元格 */
+.name-cell { display: flex; align-items: center; gap: 8px; }
+
+/* 抽屉顶部大头像区 */
+.drawer-avatar-row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 4px 0 16px;
+  margin-bottom: 8px;
+  border-bottom: 1px dashed var(--border-light);
+}
+
+/* 编辑抽屉 所属部门 只读显示 */
+.readonly-dept {
+  background: var(--surface);
+  color: var(--text-2);
+  cursor: default;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px;
+}
+.readonly-dept .dept-hint {
+  font-size: 11px; color: var(--text-3);
+  font-weight: normal;
+}
 
 /* 人员表 "绑定终端" 列的小徽章 */
 .binding-chip {
