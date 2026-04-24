@@ -454,6 +454,19 @@ def create_device_binding():
     data = request.get_json()
     personnel_id = data['personnel_id']
     device_id = data['device_id']
+    # 只允许 "对讲机" 类型设备绑定给人员; 信道机/远端机/天线 等不是手持终端
+    dev = Device.query.filter_by(id=device_id).filter(Device.deleted_at.is_(None)).first()
+    if not dev:
+        return jsonify({'error': '设备不存在'}), 404
+    if not dev.device_type_id:
+        return jsonify({'error': '设备未分类产品类型, 无法判断是否为对讲机'}), 400
+    pt = ProductType.query.get(dev.device_type_id)
+    if not pt or pt.product_type != '对讲机':
+        return jsonify({
+            'error': f'仅对讲机可绑定给人员; 当前设备类型: {pt.product_type if pt else "未知"}',
+            'reason': 'wrong_device_type',
+        }), 400
+
     existing = DeviceBinding.query.filter_by(
         device_id=device_id, unbound_at=None
     ).first()

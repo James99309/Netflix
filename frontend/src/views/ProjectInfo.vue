@@ -90,6 +90,13 @@ const activeComponent = computed(() =>
 .tab-body > :deep(*) {
   flex: 1; min-height: 0;
 }
+/* 让 PageLayout 的 .pg-scroll 本身成 flex-column, 这样 .tab-body flex:1
+   能真正拿到视口剩余高度 (默认它只有 overflow:auto 不是 flex, 导致 flex:1 无效) */
+:deep(.pg-scroll) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
 
 .muted { color: var(--text-3); }
 .center { text-align: center; }

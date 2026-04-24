@@ -144,6 +144,7 @@ class Device(db.Model):
                 d['product_model'] = pt.model
                 d['product_brand'] = pt.brand
                 d['product_name'] = pt.name
+                d['product_type'] = pt.product_type    # 对讲机 / 信道机 / 远端机 / ...
         return d
 
 
@@ -169,8 +170,20 @@ class DeviceBinding(db.Model):
         }
         if self.personnel:
             d['personnel_name'] = self.personnel.name
-            d['personnel_department'] = self.personnel.department
+            # personnel.department 字符串字段已被 drop, 改用 department_id join 出来
+            if self.personnel.department_id:
+                from app.models.org import Department
+                dep = Department.query.get(self.personnel.department_id)
+                d['personnel_department'] = dep.name if dep else None
+            else:
+                d['personnel_department'] = None
         if self.device:
             d['device_name'] = self.device.name
             d['device_type'] = self.device.device_type
+            # 绑定列表里也带上 product_type, 方便前端过滤 "仅对讲机"
+            if self.device.device_type_id:
+                pt = ProductType.query.get(self.device.device_type_id)
+                if pt:
+                    d['product_type'] = pt.product_type
+                    d['device_code'] = self.device.device_code
         return d
