@@ -29,6 +29,7 @@ export const api = {
   delete: (url) => request(url, { method: 'DELETE' }),
   patch:  (url, body) => request(url, { method: 'PATCH', body: JSON.stringify(body) }),
   upload: (url, formData) => request(url, { method: 'POST', body: formData }),
+  uploadPut: (url, formData) => request(url, { method: 'PUT', body: formData }),
 }
 
 /** Download a binary file (e.g. Excel export). Triggers browser download. */

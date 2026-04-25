@@ -19,6 +19,18 @@
         <span class="area-name">{{ area?.name || '' }}</span>
       </h2>
       <div class="step-num muted sm">Step {{ step }} / {{ STEPS.length }}</div>
+      <div class="head-buttons">
+        <button v-if="step > 1" class="ctrl ctrl-ghost" @click="prevStep">
+          上一步
+        </button>
+        <button v-if="step < STEPS.length" class="ctrl ctrl-primary"
+                :disabled="!canNext" @click="nextStep">
+          下一步 <ChevronRight :size="13" />
+        </button>
+        <button v-else class="ctrl ctrl-primary" @click="onFinish">
+          <Check :size="13" /> 完成
+        </button>
+      </div>
     </header>
 
     <!-- 步骤进度条 -->
@@ -46,72 +58,135 @@
     <!-- 主工作区 -->
     <div class="wizard-body">
       <!-- ── Step 1: 上传图纸 ── -->
-      <div v-if="step === 1" class="step-content">
-        <!-- 拖拽/点选 区 -->
-        <div class="upload-zone"
-             :class="{ dragover: isDragOver }"
-             @dragover.prevent="isDragOver = true"
-             @dragleave.prevent="isDragOver = false"
-             @drop.prevent="onDrop"
-             @click="$refs.fileInput.click()">
-          <Upload :size="36" />
-          <div class="upload-title">拖拽 PDF/PNG/JPG 文件到此处</div>
-          <div class="muted sm">或点击选择文件 (支持多选)</div>
-          <input ref="fileInput" type="file"
-                 accept=".pdf,.png,.jpg,.jpeg"
-                 multiple style="display:none"
-                 @change="onFileInput" />
-        </div>
-
-        <!-- 上传列表 -->
-        <div v-if="uploads.length" class="upload-list">
-          <div class="list-head">
-            <span>{{ uploads.length }} 个文件 · 成功 {{ successCount }} · 失败 {{ failedCount }} · 处理中 {{ uploadingCount }}</span>
+      <div v-if="step === 1" class="step-content step-upload">
+        <!-- 标题 + 上传按钮 (一行) -->
+        <div class="upload-bar">
+          <div class="upload-title-row">
+            <span class="upload-title-txt">上传图纸</span>
+            <span class="muted sm">
+              ({{ uploads.length }} 个 · 成功
+              <strong class="t-ok">{{ successCount }}</strong> ·
+              处理中 <strong>{{ uploadingCount }}</strong> ·
+              失败 <strong class="t-err">{{ failedCount }}</strong>)
+            </span>
           </div>
-          <div v-for="(u, i) in uploads" :key="u.uid" class="upload-item"
-               :class="{ ok: u.status === 'ok', failed: u.status === 'failed', uploading: u.status === 'uploading' }">
-            <!-- 状态图标 -->
-            <div class="item-status">
-              <Loader2 v-if="u.status === 'uploading'" :size="16" class="spin" />
-              <CheckCircle2 v-else-if="u.status === 'ok'" :size="16" />
-              <XCircle v-else-if="u.status === 'failed'" :size="16" />
-            </div>
-            <!-- 文件信息 -->
-            <div class="item-info">
-              <div class="item-line1">
-                <span class="filename">{{ u.file.name }}</span>
-                <span class="filesize muted sm">{{ fmtBytes(u.file.size) }}</span>
-              </div>
-              <!-- 上传成功后显示可编辑的楼层名 / 楼层号 -->
-              <div v-if="u.status === 'ok'" class="item-meta">
-                <input v-model="u.name" class="ctrl ctrl-input ctrl-sm"
-                       placeholder="楼层名" @blur="renameUpload(u)" />
-                <input v-model="u.floor_num" type="number" class="ctrl ctrl-input ctrl-sm"
-                       placeholder="层号" style="width:70px"
-                       @blur="renameUpload(u)" />
-                <span v-if="u.image_type" class="badge-type"
-                      :class="u.image_type">{{ u.image_type.toUpperCase() }}</span>
-              </div>
-              <div v-else-if="u.status === 'failed'" class="item-error">
-                <span class="error-msg">{{ u.error }}</span>
-              </div>
-              <div v-else class="muted sm">解析为楼层 "{{ u.parsedName }}"<span v-if="u.parsedNum != null"> / 层号 {{ u.parsedNum }}</span> · 上传中…</div>
-            </div>
-            <!-- 操作 -->
-            <div class="item-actions">
-              <button v-if="u.status === 'failed'" class="ctrl ctrl-ghost ctrl-sm" @click="retryUpload(u)">
-                <RotateCcw :size="12" /> 重试
-              </button>
-              <button class="btn-icon-mini" @click="removeUpload(u)" title="删除">
-                <X :size="13" />
-              </button>
-            </div>
+          <div class="upload-actions">
+            <input ref="fileInput" type="file"
+                   accept=".pdf,.png,.jpg,.jpeg"
+                   multiple style="display:none"
+                   @change="onFileInput" />
+            <button class="ctrl ctrl-primary" @click="$refs.fileInput.click()">
+              <Upload :size="13" /> 选择文件
+            </button>
           </div>
         </div>
 
-        <div v-else class="upload-empty muted">
-          还没添加文件 · 拖拽或点击上方区域选择
+        <!-- 表格 (内部滚动) -->
+        <div class="table-card scrollable">
+          <table class="data-table">
+            <colgroup>
+              <col style="width:56px" />
+              <col style="width:130px" />
+              <col style="width:80px" />
+              <col style="width:96px" />
+              <col />
+              <col style="width:70px" />
+              <col style="width:90px" />
+              <col style="width:130px" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>序号</th><th>楼层名</th><th>层号</th>
+                <th>状态</th><th>文件名</th><th>转换类型</th><th>大小</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!uploads.length">
+                <td colspan="8" class="muted center" style="padding:30px">
+                  还没添加文件 · 点击右上角 <strong>选择文件</strong>
+                </td>
+              </tr>
+              <tr v-for="(u, i) in pagedUploads" :key="u.uid"
+                  :class="{ ok: u.status === 'ok', failed: u.status === 'failed', uploading: u.status === 'uploading' }">
+                <td class="mono">{{ (pgPage - 1) * pgSize + i + 1 }}</td>
+                <!-- 楼层名 -->
+                <td>
+                  <input v-if="u.status === 'ok'"
+                         v-model="u.name" class="ctrl ctrl-input ctrl-cell"
+                         placeholder="楼层名" @blur="renameUpload(u)" />
+                  <span v-else class="muted sm">{{ u.parsedName }}</span>
+                </td>
+                <!-- 层号 -->
+                <td>
+                  <input v-if="u.status === 'ok'"
+                         v-model.number="u.floor_num" type="number"
+                         class="ctrl ctrl-input ctrl-cell mono"
+                         placeholder="层号" @blur="renameUpload(u)" />
+                  <span v-else class="muted sm mono">{{ u.parsedNum ?? '—' }}</span>
+                </td>
+                <!-- 状态 -->
+                <td>
+                  <span v-if="u.status === 'uploading'" class="status-tag uploading">
+                    <Loader2 :size="12" class="spin" /> 处理中
+                  </span>
+                  <span v-else-if="u.status === 'ok'" class="status-tag ok">
+                    <CheckCircle2 :size="12" /> 成功
+                  </span>
+                  <span v-else class="status-tag failed" :title="u.error">
+                    <XCircle :size="12" /> 失败
+                  </span>
+                </td>
+                <!-- 文件名 -->
+                <td class="filename-cell" :title="u.file.name">{{ u.file.name }}</td>
+                <!-- 类型 -->
+                <td>
+                  <span v-if="u.image_type" class="badge-type" :class="u.image_type">
+                    {{ u.image_type.toUpperCase() }}
+                  </span>
+                  <span v-else class="muted sm">—</span>
+                </td>
+                <!-- 大小 -->
+                <td class="mono sm">{{ fmtBytes(u.file.size) }}</td>
+                <!-- 操作 -->
+                <td>
+                  <button v-if="u.status === 'ok'" class="btn-icon" @click="openPreview(u)" title="预览">
+                    <Eye :size="14" />
+                  </button>
+                  <button v-if="u.status === 'failed'" class="btn-icon" @click="retryUpload(u)" title="重试">
+                    <RotateCcw :size="14" />
+                  </button>
+                  <button v-if="u.status === 'ok'" class="btn-icon" @click="triggerReupload(u)" title="更新图纸">
+                    <RefreshCw :size="14" />
+                  </button>
+                  <button class="btn-icon danger" @click="removeUpload(u)" title="删除">
+                    <Trash2 :size="14" />
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
+
+        <!-- 失败原因显示 (在表格下面, 可展开) -->
+        <div v-if="failedCount" class="failed-summary">
+          <details>
+            <summary>展开 {{ failedCount }} 个失败原因</summary>
+            <ul>
+              <li v-for="u in uploads.filter(x => x.status === 'failed')" :key="u.uid">
+                <strong>{{ u.file.name }}</strong>: {{ u.error }}
+              </li>
+            </ul>
+          </details>
+        </div>
+
+        <!-- 分页 -->
+        <NfPagination class="pg-bar"
+                      :total="uploads.length"
+                      :page="pgPage"
+                      :page-size="pgSize"
+                      :page-sizes="[10, 20, 50, 100]"
+                      @update:page="pgPage = $event"
+                      @update:pageSize="pgSize = $event" />
       </div>
 
       <!-- ── Step 2: 基准比例尺 + 参考点 (P4.3 实现) ── -->
@@ -147,7 +222,7 @@
       </div>
     </div>
 
-    <!-- 底栏 -->
+    <!-- 底栏 (仅状态信息, 按钮已迁移到顶栏) -->
     <footer class="wizard-foot">
       <div class="foot-info muted sm">
         <template v-if="floors.length">
@@ -157,33 +232,66 @@
           请先在 Step 1 上传图纸
         </template>
       </div>
-      <div class="foot-buttons">
-        <button v-if="step > 1" class="ctrl ctrl-ghost" @click="prevStep">
-          上一步
-        </button>
-        <button v-if="step < STEPS.length" class="ctrl ctrl-primary"
-                :disabled="!canNext" @click="nextStep">
-          下一步 <ChevronRight :size="13" />
-        </button>
-        <button v-else class="ctrl ctrl-primary" @click="onFinish">
-          <Check :size="13" /> 完成
-        </button>
-      </div>
     </footer>
+
+    <!-- 图纸预览弹窗 (支持滚轮缩放 + 拖拽平移) -->
+    <div v-if="previewVisible" class="preview-modal" @click.self="closePreview">
+      <div class="preview-box">
+        <header class="preview-head">
+          <div class="preview-title">
+            <span>{{ previewU?.name || '' }}</span>
+            <span v-if="previewU?.image_type" class="badge-type" :class="previewU.image_type">
+              {{ previewU.image_type.toUpperCase() }}
+            </span>
+            <span class="muted sm mono">缩放 {{ Math.round(previewScale * 100) }}%</span>
+          </div>
+          <div class="preview-controls">
+            <button class="btn-icon" @click="previewZoom(1 / 1.25)" title="缩小">
+              <Minus :size="14" />
+            </button>
+            <button class="btn-icon" @click="previewZoom(1.25)" title="放大">
+              <Plus :size="14" />
+            </button>
+            <button class="btn-icon" @click="previewReset" title="复位">
+              <Maximize2 :size="14" />
+            </button>
+            <button class="btn-icon" @click="closePreview" title="关闭 (Esc)">
+              <X :size="14" />
+            </button>
+          </div>
+        </header>
+        <div class="preview-canvas"
+             @wheel.prevent="onPreviewWheel"
+             @mousedown="onPreviewDown"
+             @mousemove="onPreviewMove"
+             @mouseup="onPreviewUp"
+             @mouseleave="onPreviewUp">
+          <img v-if="previewUrl" :src="previewUrl"
+               :style="previewImgStyle" draggable="false" />
+          <div v-else class="muted preview-loading">加载图纸中...</div>
+        </div>
+        <footer class="preview-foot muted sm">
+          滚轮缩放 · 拖动平移 · Esc 关闭
+        </footer>
+      </div>
+    </div>
 
     <NfToast v-model:visible="toast.visible" :message="toast.msg" :type="toast.type" />
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   ArrowLeft, Layers, Check, ChevronRight,
   Upload, Ruler, Crop, ArrowDownUp, MapPin,
   CheckCircle2, XCircle, Loader2, RotateCcw, X,
+  RefreshCw, Trash2,
+  Eye, Plus, Minus, Maximize2,
 } from 'lucide-vue-next'
 import { api } from '../api'
 import NfToast from '../components/NfToast.vue'
+import NfPagination from '../components/NfPagination.vue'
 
 const props = defineProps({
   area: { type: Object, required: true },     // { id, name, ... }
@@ -204,14 +312,37 @@ const step = ref(1)
 const floors = ref([])  // 已上传成功的楼层数据 [{id, name, floor_num, image_path, ...}, ...]
 
 // ── Step 1 状态 ──
-const isDragOver = ref(false)
 const uploads = ref([])     // [{ uid, file, status: 'uploading'|'ok'|'failed', error, parsedName, parsedNum, id, name, floor_num, image_type }]
 let _uidSeq = 0
 const fileInput = ref(null)
+const pgPage = ref(1)
+const pgSize = ref(10)
 
 const successCount = computed(() => uploads.value.filter(u => u.status === 'ok').length)
 const failedCount = computed(() => uploads.value.filter(u => u.status === 'failed').length)
 const uploadingCount = computed(() => uploads.value.filter(u => u.status === 'uploading').length)
+
+// 按 floor_num 升序; 没有 floor_num 的项放到末尾. 允许重复值.
+const sortedUploads = computed(() => {
+  return uploads.value.slice().sort((a, b) => {
+    const an = a.floor_num
+    const bn = b.floor_num
+    if (an == null && bn == null) return a.uid - b.uid
+    if (an == null) return 1
+    if (bn == null) return -1
+    return an - bn || a.uid - b.uid
+  })
+})
+const pagedUploads = computed(() => {
+  const s = (pgPage.value - 1) * pgSize.value
+  return sortedUploads.value.slice(s, s + pgSize.value)
+})
+watch(pgSize, () => { pgPage.value = 1 })
+// uploads 数量变化时, 如果当前页超出 → 回到最后一页
+watch(() => uploads.value.length, (n) => {
+  const totalPages = Math.max(1, Math.ceil(n / pgSize.value))
+  if (pgPage.value > totalPages) pgPage.value = totalPages
+})
 const toast = reactive({ visible: false, msg: '', type: 'success' })
 function showToast(msg, type = 'success') {
   toast.msg = msg; toast.type = type; toast.visible = true
@@ -264,11 +395,6 @@ function onFileInput(e) {
   e.target.value = ''  // 允许同名文件再次选择
   addFiles(files)
 }
-function onDrop(e) {
-  isDragOver.value = false
-  const files = Array.from(e.dataTransfer?.files || [])
-  addFiles(files)
-}
 function addFiles(files) {
   for (const f of files) {
     const ext = f.name.split('.').pop().toLowerCase()
@@ -318,6 +444,35 @@ async function doUpload(u) {
 
 function retryUpload(u) { doUpload(u) }
 
+// 已成功上传的楼层 → 选新文件覆盖原图纸 (PUT /api/floors/:id/image)
+function triggerReupload(u) {
+  if (u.status !== 'ok' || !u.id) return
+  const fi = document.createElement('input')
+  fi.type = 'file'
+  fi.accept = '.pdf,.png,.jpg,.jpeg'
+  fi.onchange = async (e) => {
+    const f = e.target.files?.[0]
+    if (!f) return
+    u.status = 'uploading'
+    u.error = ''
+    const fd = new FormData()
+    fd.append('image', f)
+    try {
+      const updated = await api.uploadPut(`/api/floors/${u.id}/image`, fd)
+      u.file = f
+      u.image_type = updated.image_type
+      u.status = 'ok'
+      const idx = floors.value.findIndex(f2 => f2.id === u.id)
+      if (idx >= 0) floors.value[idx] = updated
+      showToast('图纸已更新', 'success')
+    } catch (err) {
+      u.status = 'failed'
+      u.error = err.message || '更新失败'
+    }
+  }
+  fi.click()
+}
+
 async function removeUpload(u) {
   // 已上传成功 → 调 DELETE
   if (u.status === 'ok' && u.id) {
@@ -346,15 +501,150 @@ async function renameUpload(u) {
   }
 }
 
+// ── Step 1 校验 (查重 + 查缺) ──
+function validateStep1() {
+  const oks = uploads.value.filter(u => u.status === 'ok')
+  if (oks.length === 0) {
+    showToast('请先成功上传至少一个图纸', 'error')
+    return false
+  }
+
+  const missingName = []
+  const missingNum = []
+  const nameMap = new Map()    // name → [u, ...]
+  const numMap = new Map()     // floor_num → [u, ...]
+
+  for (const u of oks) {
+    const nm = (u.name == null) ? '' : String(u.name).trim()
+    const fn = (u.floor_num === '' || u.floor_num == null) ? null : Number(u.floor_num)
+
+    if (!nm) {
+      missingName.push(u.file?.name || `#${u.uid}`)
+    } else {
+      if (!nameMap.has(nm)) nameMap.set(nm, [])
+      nameMap.get(nm).push(u)
+    }
+    if (fn == null || Number.isNaN(fn)) {
+      missingNum.push(nm || u.file?.name || `#${u.uid}`)
+    } else {
+      if (!numMap.has(fn)) numMap.set(fn, [])
+      numMap.get(fn).push(u)
+    }
+  }
+
+  const errs = []
+  if (missingName.length) errs.push(`缺楼层名: ${missingName.slice(0, 5).join('、')}${missingName.length > 5 ? ' 等' : ''}`)
+  if (missingNum.length)  errs.push(`缺层号: ${missingNum.slice(0, 5).join('、')}${missingNum.length > 5 ? ' 等' : ''}`)
+  for (const [k, arr] of nameMap) {
+    if (arr.length > 1) errs.push(`楼层名重复 "${k}" (${arr.length} 处)`)
+  }
+  for (const [k, arr] of numMap) {
+    if (arr.length > 1) errs.push(`层号重复 ${k} (${arr.length} 处)`)
+  }
+
+  if (errs.length) {
+    showToast(errs.join('；'), 'error')
+    return false
+  }
+  return true
+}
+
 // ── Step 切换 ──
 function nextStep() {
   if (!canNext.value) return
+  if (step.value === 1 && !validateStep1()) return
   if (step.value < STEPS.length) step.value += 1
 }
 function prevStep() { if (step.value > 1) step.value -= 1 }
 function goToStep(target) {
   if (target < step.value) step.value = target
 }
+
+// ── 预览弹窗 (滚轮缩放 + 拖动平移) ──
+const previewVisible = ref(false)
+const previewU = ref(null)
+const previewUrl = ref('')
+const previewScale = ref(1)
+const previewTx = ref(0)
+const previewTy = ref(0)
+let _panStart = null
+
+const previewImgStyle = computed(() => ({
+  position: 'absolute',
+  left: '50%',
+  top: '50%',
+  maxWidth: 'none',
+  maxHeight: 'none',
+  transformOrigin: 'center center',
+  transform: `translate(calc(-50% + ${previewTx.value}px), calc(-50% + ${previewTy.value}px)) scale(${previewScale.value})`,
+  userSelect: 'none',
+  pointerEvents: 'none',
+}))
+
+async function openPreview(u) {
+  if (u.status !== 'ok' || !u.id) return
+  previewU.value = u
+  previewScale.value = 1
+  previewTx.value = 0
+  previewTy.value = 0
+  previewVisible.value = true
+  // 用 fetch 带 Bearer 拉, 转 blob URL (满足后端 auth)
+  try {
+    const token = localStorage.getItem('netflex_token')
+    const resp = await fetch(`/api/floors/${u.id}/image`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
+    if (!resp.ok) throw new Error('加载图纸失败')
+    const blob = await resp.blob()
+    if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+    previewUrl.value = URL.createObjectURL(blob)
+  } catch (e) {
+    showToast(e.message || '预览失败', 'error')
+    closePreview()
+  }
+}
+
+function closePreview() {
+  previewVisible.value = false
+  previewU.value = null
+  if (previewUrl.value) {
+    URL.revokeObjectURL(previewUrl.value)
+    previewUrl.value = ''
+  }
+}
+
+function previewZoom(factor) {
+  previewScale.value = Math.max(0.1, Math.min(20, previewScale.value * factor))
+}
+
+function previewReset() {
+  previewScale.value = 1
+  previewTx.value = 0
+  previewTy.value = 0
+}
+
+function onPreviewWheel(e) {
+  const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
+  previewZoom(factor)
+}
+function onPreviewDown(e) {
+  _panStart = { x: e.clientX - previewTx.value, y: e.clientY - previewTy.value }
+}
+function onPreviewMove(e) {
+  if (!_panStart) return
+  previewTx.value = e.clientX - _panStart.x
+  previewTy.value = e.clientY - _panStart.y
+}
+function onPreviewUp() { _panStart = null }
+
+function _onKeyDown(e) {
+  if (e.key === 'Escape' && previewVisible.value) closePreview()
+}
+onMounted(() => window.addEventListener('keydown', _onKeyDown))
+onUnmounted(() => {
+  window.removeEventListener('keydown', _onKeyDown)
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+})
 
 // ── 退出 / 完成 ──
 function onCancel() {
@@ -394,6 +684,14 @@ function onFinish() {
 }
 .area-name { color: var(--accent); }
 .step-num { font-family: var(--font-num); }
+
+.head-buttons {
+  display: flex; gap: 8px; align-items: center;
+  flex-shrink: 0;
+}
+.head-buttons .ctrl {
+  display: inline-flex; align-items: center; gap: 4px;
+}
 
 /* 进度条 */
 .step-bar {
@@ -458,115 +756,167 @@ function onFinish() {
   flex-shrink: 0;
   height: 52px;
 }
-.foot-buttons {
-  display: flex; gap: 10px;
-}
-.foot-buttons .ctrl {
-  display: inline-flex; align-items: center; gap: 4px;
-}
-
 /* ── Step 1 上传 ── */
-.upload-zone {
-  border: 2px dashed var(--border-light);
-  border-radius: var(--radius-md);
-  padding: 40px;
-  text-align: center;
-  cursor: pointer;
-  background: var(--surface);
-  color: var(--text-3);
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  transition: all 0.15s;
+.step-upload {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0;
+}
+.upload-bar {
+  display: flex; align-items: center; gap: 16px;
+  margin-bottom: 12px;
   flex-shrink: 0;
 }
-.upload-zone:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+.upload-title-row {
+  display: flex; align-items: baseline; gap: 8px;
+  flex: 1; min-width: 0;
 }
-.upload-zone.dragover {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent);
-}
-.upload-title { font-size: 14px; font-weight: 500; }
-
-.upload-list {
-  margin-top: 16px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
-  background: var(--white);
-  overflow: hidden;
-}
-.list-head {
-  padding: 8px 14px; font-size: 12px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border-light);
-  color: var(--text-2);
-}
-.upload-item {
-  display: flex; align-items: center; gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-light);
-  font-size: 13px;
-}
-.upload-item:last-child { border-bottom: none; }
-.upload-item.ok { background: rgba(34, 197, 94, 0.04); }
-.upload-item.failed { background: rgba(239, 68, 68, 0.06); }
-.upload-item.uploading { background: rgba(59, 130, 246, 0.04); }
-
-.item-status { width: 20px; flex-shrink: 0; }
-.item-status :deep(svg) { display: block; }
-.upload-item.ok .item-status { color: #16a34a; }
-.upload-item.failed .item-status { color: var(--danger); }
-.upload-item.uploading .item-status { color: var(--accent); }
+.upload-title-txt { font-size: 14px; font-weight: 600; color: var(--text); }
+.t-ok { color: #16a34a; }
+.t-err { color: var(--danger); }
+.upload-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.upload-actions .ctrl { display: inline-flex; align-items: center; gap: 4px; }
 
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.item-info { flex: 1; min-width: 0; }
-.item-line1 {
-  display: flex; align-items: center; gap: 8px;
-  font-weight: 500; color: var(--text);
+/* 表格 */
+.table-card {
+  background: var(--white); border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  flex: 1; min-height: 0;
+  overflow: auto;
 }
-.filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.filesize { font-family: var(--font-num); flex-shrink: 0; }
+.data-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.data-table th, .data-table td {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 8px 12px; text-align: left; font-size: 13px;
+  border-bottom: 1px solid var(--border-light);
+}
+.data-table thead th {
+  position: sticky; top: 0; z-index: 1;
+  font-size: 12px; font-weight: 500; color: var(--text-3);
+  background: var(--surface);
+}
+.data-table tbody tr.ok { background: rgba(34, 197, 94, 0.04); }
+.data-table tbody tr.failed { background: rgba(239, 68, 68, 0.05); }
+.data-table tbody tr.uploading { background: rgba(59, 130, 246, 0.04); }
+.data-table tbody tr:hover td { background: rgba(0,0,0,0.025); }
+.mono { font-family: var(--font-num); }
+.filename-cell {
+  font-family: var(--font-num);
+  color: var(--text-2);
+}
 
-.item-meta {
-  display: flex; gap: 8px; align-items: center;
-  margin-top: 4px;
+.ctrl-cell {
+  height: 28px; padding: 2px 8px; font-size: 12px;
+  width: 100%;
 }
-.item-meta .ctrl-input { height: 26px; padding: 0 8px; font-size: 12px; max-width: 180px; }
+
+/* 状态 tag */
+.status-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; font-size: 11px; font-weight: 500;
+  border-radius: 10px;
+}
+.status-tag.uploading { background: rgba(59, 130, 246, 0.15); color: var(--accent); }
+.status-tag.ok { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
+.status-tag.failed { background: var(--danger-bg); color: var(--danger); }
+
+/* 类型 badge */
 .badge-type {
   display: inline-block;
-  padding: 1px 6px; font-size: 10px; font-weight: 600;
-  border-radius: 3px;
-  font-family: var(--font-num);
+  padding: 1px 7px; font-size: 10px; font-weight: 600;
+  border-radius: 3px; font-family: var(--font-num);
 }
 .badge-type.svg { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
 .badge-type.png { background: rgba(148, 163, 184, 0.18); color: var(--text-3); }
 
-.item-error {
-  margin-top: 4px;
-  font-size: 12px; color: var(--danger);
-  white-space: pre-wrap;
-}
-
-.item-actions { display: flex; gap: 6px; flex-shrink: 0; }
-.item-actions .ctrl-sm {
-  display: inline-flex; align-items: center; gap: 4px;
-  height: 26px; padding: 0 10px; font-size: 12px;
-}
-.btn-icon-mini {
-  width: 26px; height: 26px; border: none; background: transparent;
-  color: var(--text-3); cursor: pointer; border-radius: 3px;
+/* 操作按钮 */
+.btn-icon {
+  width: 28px; height: 28px; border: none; background: transparent;
+  color: var(--text-3); cursor: pointer; border-radius: var(--radius-sm);
   display: inline-flex; align-items: center; justify-content: center;
 }
-.btn-icon-mini:hover { background: var(--danger-bg); color: var(--danger); }
+.btn-icon:hover { background: var(--surface); color: var(--text); }
+.btn-icon.danger:hover { background: var(--danger-bg); color: var(--danger); }
 
-.upload-empty {
-  margin-top: 30px; text-align: center; padding: 20px;
+/* 失败摘要 */
+.failed-summary {
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--danger-bg);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.failed-summary summary { cursor: pointer; color: var(--danger); font-weight: 500; }
+.failed-summary ul { margin: 8px 0 0; padding-left: 20px; }
+.failed-summary li { margin-bottom: 4px; color: var(--text-2); }
+
+/* 分页吸底 */
+.pg-bar {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-light);
+  padding: 8px 0 4px;
+  margin-top: 8px;
 }
 
 .muted { color: var(--text-3); }
 .sm { font-size: 11px; }
 .center { text-align: center; }
+
+/* ── 预览弹窗 ── */
+.preview-modal {
+  position: fixed; inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  z-index: 2000;
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+}
+.preview-box {
+  width: 90vw; max-width: 1280px;
+  height: 88vh;
+  background: var(--white);
+  border-radius: var(--radius-md);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+}
+.preview-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-light);
+  flex-shrink: 0;
+}
+.preview-title {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 14px; font-weight: 600;
+  min-width: 0;
+}
+.preview-controls { display: flex; gap: 4px; align-items: center; }
+.preview-canvas {
+  flex: 1; min-height: 0;
+  position: relative; overflow: hidden;
+  background:
+    linear-gradient(45deg, #e2e8f0 25%, transparent 25%) 0 0/20px 20px,
+    linear-gradient(-45deg, #e2e8f0 25%, transparent 25%) 0 10px/20px 20px,
+    linear-gradient(45deg, transparent 75%, #e2e8f0 75%) 10px -10px/20px 20px,
+    linear-gradient(-45deg, transparent 75%, #e2e8f0 75%) -10px 0/20px 20px,
+    #f8fafc;
+  cursor: grab;
+}
+.preview-canvas:active { cursor: grabbing; }
+.preview-loading {
+  position: absolute; left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 13px;
+}
+.preview-foot {
+  padding: 6px 16px;
+  text-align: center;
+  border-top: 1px solid var(--border-light);
+  background: var(--surface);
+  flex-shrink: 0;
+}
 </style>
