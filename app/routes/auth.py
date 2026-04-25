@@ -74,7 +74,7 @@ def me():
 @login_required
 def my_projects():
     """当前用户可见的项目列表。admin 返回全部;其他角色按 data_scope 规则过滤。"""
-    from app.models.org import Project, WorkUnit
+    from app.models.org import Project
     user_id = get_jwt_identity()
     user = User.query.filter_by(id=int(user_id)).filter(User.deleted_at.is_(None)).first()
     if not user:
@@ -89,19 +89,10 @@ def my_projects():
     q = q.order_by(Project.sort_order.asc(), Project.id.asc())
     projects = q.all()
 
-    unit_ids = {p.engineering_unit_id for p in projects if p.engineering_unit_id} \
-        | {p.operating_unit_id for p in projects if p.operating_unit_id}
-    name_map = {}
-    if unit_ids:
-        rows = WorkUnit.query.filter(WorkUnit.id.in_(unit_ids)).all()
-        name_map = {w.id: w.name for w in rows}
-    out = []
-    for p in projects:
-        d = p.to_dict()
-        d['engineering_unit_name'] = name_map.get(p.engineering_unit_id)
-        d['operating_unit_name'] = name_map.get(p.operating_unit_id)
-        out.append(d)
-    return jsonify(out)
+    # 三方单位 2026-04-24 重构: FK engineering_unit_id/operating_unit_id 已 DROP,
+    # 改为 Project 上的 engineering_unit_name / operating_unit_name 内嵌文本字段,
+    # to_dict 已自动携带这些字段. 不再 join work_units.
+    return jsonify([p.to_dict() for p in projects])
 
 
 @bp.route('/api/auth/change-password', methods=['POST'])

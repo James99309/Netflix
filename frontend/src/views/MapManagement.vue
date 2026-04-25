@@ -84,6 +84,15 @@
       </section>
     </div>
 
+    <!-- P3: 创建/编辑 区域向导抽屉 -->
+    <CreateAreaDrawer
+      v-model:visible="createAreaVisible"
+      :map="map"
+      :project-id="projectId"
+      :editing-area="editingArea"
+      @created="onAreaCreated"
+      @updated="onAreaUpdated" />
+
     <NfToast v-model:visible="toast.visible" :message="toast.msg" :type="toast.type" />
   </div>
 </template>
@@ -95,12 +104,20 @@ import {
 } from 'lucide-vue-next'
 import { api } from '../api'
 import NfToast from '../components/NfToast.vue'
+import CreateAreaDrawer from '../components/CreateAreaDrawer.vue'
 
 // ── State ──
 const loading = ref(true)
 const areas = ref([])
 const openAreas = reactive(new Set())
 const selectedAreaId = ref(null)
+
+// P3: 创建/编辑 区域向导
+const createAreaVisible = ref(false)
+const editingArea = ref(null)        // null=创建; 对象=编辑
+
+// 当前项目 ID (从路由 / 全局 store 取; 本地单项目暂从 area.project_id 推)
+const projectId = ref(null)
 
 const toast = reactive({ visible: false, msg: '', type: 'success' })
 function showToast(msg, type = 'success') {
@@ -113,6 +130,17 @@ async function loadAreas() {
   try {
     const list = await api.get('/api/areas')
     areas.value = Array.isArray(list) ? list : (list.items || [])
+    // 推断项目 id (本地单项目, 任一区域的 project_id 即可)
+    if (areas.value.length && areas.value[0].project_id) {
+      projectId.value = areas.value[0].project_id
+    } else {
+      // 兜底: 拉一次项目列表取首个
+      try {
+        const projs = await api.get('/api/projects')
+        const arr = Array.isArray(projs) ? projs : (projs.items || [])
+        if (arr.length) projectId.value = arr[0].id
+      } catch { /* ignore */ }
+    }
     if (areas.value.length && openAreas.size === 0) openAreas.add(areas.value[0].id)
     await nextTick()
     drawAllPolygons()
@@ -210,12 +238,37 @@ function toggleArea(id) {
   openAreas.has(id) ? openAreas.delete(id) : openAreas.add(id)
 }
 
-// ── 占位入口 (P3/P4/P5 实现后再接) ──
-function onCreateArea() { showToast('创建区域向导 (P3) 待上线', 'info') }
-function onEditArea(a) { showToast(`编辑区域「${a.name}」(P5) 待上线`, 'info') }
+// ── 入口 ──
+function onCreateArea() {
+  editingArea.value = null
+  createAreaVisible.value = true
+}
+function onEditArea(a) {
+  // 传入完整区域对象, 抽屉直接打开 Step 3 锁定预览态
+  editingArea.value = {
+    id: a.id,
+    name: a.name,
+    center: a.center,
+    boundaryPolygon: a.boundaryPolygon || [],
+  }
+  createAreaVisible.value = true
+}
 function onAddFloor(a) { showToast(`添加楼层向导 (P4) 待上线 — 区域: ${a.name}`, 'info') }
 function onEditFloor(a, f) { showToast(`编辑楼层「${f.name}」(P5) 待上线`, 'info') }
 function onSelectFloor(a, f) { selectArea(a) /* P4 后续: 加载平面图叠加 */ }
+
+async function onAreaCreated(newId) {
+  showToast('区域创建成功', 'success')
+  await loadAreas()
+  const created = areas.value.find(a => a.id === newId)
+  if (created) selectArea(created)
+}
+async function onAreaUpdated(id) {
+  showToast('区域已更新', 'success')
+  await loadAreas()
+  const updated = areas.value.find(a => a.id === id)
+  if (updated) selectArea(updated)
+}
 
 // ── 生命周期 ──
 onMounted(async () => {
