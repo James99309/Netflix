@@ -6,7 +6,14 @@
 -->
 <template>
   <div class="map-tab">
-    <div class="layout">
+    <!-- P4: 楼层批量添加向导 (全屏接管 Tab 内容区) -->
+    <FloorBatchWizard v-if="floorWizardArea"
+                      :area="floorWizardArea"
+                      :map="map"
+                      @done="onFloorWizardDone"
+                      @cancel="onFloorWizardCancel" />
+
+    <div v-else class="layout">
       <!-- 左: 区域 / 楼层 列表 -->
       <aside class="panel panel-tree">
         <div class="panel-head">
@@ -105,6 +112,7 @@ import {
 import { api } from '../api'
 import NfToast from '../components/NfToast.vue'
 import CreateAreaDrawer from '../components/CreateAreaDrawer.vue'
+import FloorBatchWizard from './FloorBatchWizard.vue'
 
 // ── State ──
 const loading = ref(true)
@@ -115,6 +123,9 @@ const selectedAreaId = ref(null)
 // P3: 创建/编辑 区域向导
 const createAreaVisible = ref(false)
 const editingArea = ref(null)        // null=创建; 对象=编辑
+
+// P4: 楼层批量添加向导. 非 null 时全屏接管 Tab
+const floorWizardArea = ref(null)
 
 // 当前项目 ID (从路由 / 全局 store 取; 本地单项目暂从 area.project_id 推)
 const projectId = ref(null)
@@ -253,7 +264,16 @@ function onEditArea(a) {
   }
   createAreaVisible.value = true
 }
-function onAddFloor(a) { showToast(`添加楼层向导 (P4) 待上线 — 区域: ${a.name}`, 'info') }
+function onAddFloor(a) {
+  // 全屏进入楼层批量添加向导
+  floorWizardArea.value = { id: a.id, name: a.name, project_id: a.project_id }
+}
+function onFloorWizardCancel() { floorWizardArea.value = null }
+async function onFloorWizardDone(addedFloors) {
+  showToast(`已完成 ${addedFloors?.length || 0} 个楼层添加`, 'success')
+  floorWizardArea.value = null
+  await loadAreas()
+}
 function onEditFloor(a, f) { showToast(`编辑楼层「${f.name}」(P5) 待上线`, 'info') }
 function onSelectFloor(a, f) { selectArea(a) /* P4 后续: 加载平面图叠加 */ }
 
