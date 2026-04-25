@@ -189,11 +189,152 @@
                       @update:pageSize="pgSize = $event" />
       </div>
 
-      <!-- ── Step 2: 基准比例尺 + 参考点 (P4.3 实现) ── -->
-      <div v-else-if="step === 2" class="step-content">
-        <div class="ph muted center" style="padding:80px">
-          <Ruler :size="40" />
-          <p>Step 2 基准比例尺 + 参考点 — 待 P4.3 实现</p>
+      <!-- ── Step 2: 基准比例尺 + 参考点 ── -->
+      <div v-else-if="step === 2" class="step-content step-scale">
+        <!-- 楼层选择 -->
+        <div class="basis-row">
+          <span class="muted sm">基准楼层 (在此设置比例尺与参考点, 其它楼层将以此对齐):</span>
+          <div class="floor-chips">
+            <button v-for="f in floorsSorted" :key="f.id"
+                    class="floor-chip"
+                    :class="{ active: basisFloorId === f.id }"
+                    @click="setBasis(f.id)">
+              <Star v-if="basisFloorId === f.id" :size="11" />
+              {{ f.name }}
+              <span v-if="f.floor_num != null" class="muted sm mono">({{ f.floor_num }})</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 主区域: 图纸 + 工具 -->
+        <div class="scale-workspace">
+          <!-- SVG 视口 -->
+          <div ref="scaleViewerEl" class="scale-viewer"
+               :class="{ 'mode-scale': scaleMode === 'scale', 'mode-anchor': scaleMode === 'anchor' }"
+               @wheel.prevent="onScaleWheel"
+               @mousedown="onStageDown"
+               @mousemove="onStageMove"
+               @mouseup="onStageUp"
+               @mouseleave="onStageUp">
+            <div class="scale-stage" :style="stageStyle">
+              <svg v-if="scaleImgUrl"
+                   :width="imgNatW" :height="imgNatH"
+                   class="scale-svg"
+                   @click="onSvgClick"
+                   @mousemove="onSvgMouseMove">
+                <image :href="scaleImgUrl" :width="imgNatW" :height="imgNatH" />
+                <!-- 比例尺线 -->
+                <g v-if="scaleP1">
+                  <line :x1="scaleP1.x" :y1="scaleP1.y"
+                        :x2="(scaleP2 || hoverPt || scaleP1).x"
+                        :y2="(scaleP2 || hoverPt || scaleP1).y"
+                        stroke="#ef4444" :stroke-width="3 / stageScale"
+                        :stroke-dasharray="!scaleP2 ? `${6 / stageScale},${4 / stageScale}` : 'none'" />
+                  <circle :cx="scaleP1.x" :cy="scaleP1.y" :r="6 / stageScale" fill="#ef4444" />
+                  <circle v-if="scaleP2" :cx="scaleP2.x" :cy="scaleP2.y" :r="6 / stageScale" fill="#ef4444" />
+                  <text v-if="scaleP2 && pixelsPerMeter"
+                        :x="(scaleP1.x + scaleP2.x) / 2"
+                        :y="(scaleP1.y + scaleP2.y) / 2 - 10 / stageScale"
+                        fill="#ef4444"
+                        :font-size="14 / stageScale"
+                        font-weight="700"
+                        text-anchor="middle"
+                        :stroke="'white'" :stroke-width="3 / stageScale" paint-order="stroke">
+                    {{ scaleMetersInput }}m
+                  </text>
+                </g>
+                <!-- 参考点 -->
+                <g v-if="anchorPoint">
+                  <circle :cx="anchorPoint.x" :cy="anchorPoint.y" :r="14 / stageScale"
+                          fill="rgba(34,197,94,0.25)" stroke="#16a34a" :stroke-width="2 / stageScale" />
+                  <circle :cx="anchorPoint.x" :cy="anchorPoint.y" :r="3 / stageScale" fill="#16a34a" />
+                  <line :x1="anchorPoint.x - 20 / stageScale" :y1="anchorPoint.y"
+                        :x2="anchorPoint.x + 20 / stageScale" :y2="anchorPoint.y"
+                        stroke="#16a34a" :stroke-width="1 / stageScale" />
+                  <line :x1="anchorPoint.x" :y1="anchorPoint.y - 20 / stageScale"
+                        :x2="anchorPoint.x" :y2="anchorPoint.y + 20 / stageScale"
+                        stroke="#16a34a" :stroke-width="1 / stageScale" />
+                </g>
+              </svg>
+            </div>
+            <div v-if="loadingImg" class="img-overlay muted">加载图纸中...</div>
+            <!-- 视口工具按钮 (右下) -->
+            <div class="viewer-actions">
+              <button class="btn-icon" @click="zoomScale(1.25)" title="放大"><Plus :size="14" /></button>
+              <button class="btn-icon" @click="zoomScale(1 / 1.25)" title="缩小"><Minus :size="14" /></button>
+              <button class="btn-icon" @click="fitToView" title="适应窗口"><Maximize2 :size="14" /></button>
+              <span class="zoom-pct mono sm">{{ Math.round(stageScale * 100) }}%</span>
+            </div>
+          </div>
+
+          <!-- 工具侧栏 -->
+          <aside class="scale-tools">
+            <div class="tool-group">
+              <h4>工具</h4>
+              <button class="tool-btn"
+                      :class="{ active: scaleMode === 'scale' }"
+                      @click="setScaleMode('scale')">
+                <Ruler :size="14" />
+                <span>
+                  <strong>比例尺</strong>
+                  <span class="muted sm">点 2 个点画一条已知距离的线</span>
+                </span>
+              </button>
+              <button class="tool-btn"
+                      :class="{ active: scaleMode === 'anchor' }"
+                      @click="setScaleMode('anchor')">
+                <MapPin :size="14" />
+                <span>
+                  <strong>参考点</strong>
+                  <span class="muted sm">点击对齐用的固定锚点 (电梯井等)</span>
+                </span>
+              </button>
+            </div>
+
+            <div v-if="scaleP1 && scaleP2" class="tool-group">
+              <h4>实际距离</h4>
+              <div class="meters-row">
+                <input ref="metersInputRef" type="number" min="0" step="0.01"
+                       class="ctrl ctrl-input" v-model="scaleMetersInput"
+                       placeholder="米" @keyup.enter="metersInputRef?.blur()" />
+                <span class="muted sm">米</span>
+              </div>
+              <div v-if="scaleLinePixels" class="muted sm mono">
+                像素长度: {{ scaleLinePixels.toFixed(1) }} px
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <h4>当前数据</h4>
+              <div class="data-row">
+                <span class="muted sm">比例尺</span>
+                <strong v-if="pixelsPerMeter" class="mono t-ok">{{ pixelsPerMeter.toFixed(2) }} px/m</strong>
+                <span v-else class="muted">未设置</span>
+              </div>
+              <div class="data-row">
+                <span class="muted sm">参考点</span>
+                <strong v-if="anchorPoint" class="mono t-ok">
+                  ({{ Math.round(anchorPoint.x) }}, {{ Math.round(anchorPoint.y) }})
+                </strong>
+                <span v-else class="muted">未设置</span>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <button v-if="scaleP1 || anchorPoint"
+                      class="ctrl ctrl-ghost" @click="clearAnnotations">
+                <RotateCcw :size="13" /> 清空全部标注
+              </button>
+              <button v-if="scaleP1 || scaleP2"
+                      class="ctrl ctrl-ghost" @click="clearScale">
+                <RotateCcw :size="13" /> 仅清空比例尺
+              </button>
+              <button v-if="anchorPoint"
+                      class="ctrl ctrl-ghost" @click="clearAnchor">
+                <RotateCcw :size="13" /> 仅清空参考点
+              </button>
+            </div>
+          </aside>
         </div>
       </div>
 
@@ -281,13 +422,13 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   ArrowLeft, Layers, Check, ChevronRight,
   Upload, Ruler, Crop, ArrowDownUp, MapPin,
   CheckCircle2, XCircle, Loader2, RotateCcw, X,
   RefreshCw, Trash2,
-  Eye, Plus, Minus, Maximize2,
+  Eye, Plus, Minus, Maximize2, Star,
 } from 'lucide-vue-next'
 import { api } from '../api'
 import NfToast from '../components/NfToast.vue'
@@ -351,7 +492,7 @@ function showToast(msg, type = 'success') {
 // 下一步是否可用 (各 step 的前置条件)
 const canNext = computed(() => {
   if (step.value === 1) return successCount.value > 0
-  if (step.value === 2) return true   // 占位, P4.3 完善
+  if (step.value === 2) return pixelsPerMeter.value != null && anchorPoint.value != null
   if (step.value === 3) return true   // 占位, P4.4
   if (step.value === 4) return true   // 占位, P4.5
   return false
@@ -501,6 +642,234 @@ async function renameUpload(u) {
   }
 }
 
+// ── Step 2: 基准比例尺 + 参考点 ──
+const basisFloorId = ref(null)
+const scaleImgUrl = ref('')
+const imgNatW = ref(1000)
+const imgNatH = ref(1000)
+const loadingImg = ref(false)
+const scaleViewerEl = ref(null)
+const metersInputRef = ref(null)
+
+// SVG 视口的 zoom/pan
+const stageScale = ref(1)
+const stageTx = ref(0)
+const stageTy = ref(0)
+const stageStyle = computed(() => ({
+  transform: `translate(${stageTx.value}px, ${stageTy.value}px) scale(${stageScale.value})`,
+  transformOrigin: 'top left',
+}))
+
+// 比例尺 / 参考点 标注
+const scaleMode = ref('idle')   // 'idle' | 'scale' | 'anchor'
+const scaleP1 = ref(null)
+const scaleP2 = ref(null)
+const hoverPt = ref(null)
+const scaleMetersInput = ref('')
+const anchorPoint = ref(null)
+
+const floorsSorted = computed(() => {
+  return uploads.value
+    .filter(u => u.status === 'ok')
+    .slice()
+    .sort((a, b) => {
+      if (a.floor_num == null && b.floor_num == null) return a.uid - b.uid
+      if (a.floor_num == null) return 1
+      if (b.floor_num == null) return -1
+      return a.floor_num - b.floor_num
+    })
+})
+
+const scaleLinePixels = computed(() => {
+  if (!scaleP1.value || !scaleP2.value) return null
+  const dx = scaleP2.value.x - scaleP1.value.x
+  const dy = scaleP2.value.y - scaleP1.value.y
+  return Math.sqrt(dx * dx + dy * dy)
+})
+const pixelsPerMeter = computed(() => {
+  const px = scaleLinePixels.value
+  const m = Number(scaleMetersInput.value)
+  if (!px || !m || m <= 0) return null
+  return px / m
+})
+
+// 进入 Step 2 时初始化
+watch(step, async (n) => {
+  if (n === 2) {
+    if (!basisFloorId.value && floorsSorted.value.length) {
+      // 默认选第 1 个 (排序后最低层)
+      basisFloorId.value = floorsSorted.value[0].id
+    }
+    if (basisFloorId.value) await loadBasisImage()
+  } else {
+    // 离开 Step 2: 不释放 url, 用户回来还要看
+  }
+})
+
+async function loadBasisImage() {
+  if (!basisFloorId.value) return
+  loadingImg.value = true
+  try {
+    const token = localStorage.getItem('netflex_token')
+    const resp = await fetch(`/api/floors/${basisFloorId.value}/image`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
+    if (!resp.ok) throw new Error('加载图纸失败')
+    const blob = await resp.blob()
+    if (scaleImgUrl.value) URL.revokeObjectURL(scaleImgUrl.value)
+    scaleImgUrl.value = URL.createObjectURL(blob)
+    // 取自然尺寸
+    const img = new Image()
+    await new Promise((res, rej) => {
+      img.onload = res; img.onerror = rej; img.src = scaleImgUrl.value
+    })
+    imgNatW.value = img.naturalWidth || 1000
+    imgNatH.value = img.naturalHeight || 1000
+    await nextTick()
+    fitToView()
+  } catch (e) {
+    showToast(e.message || '加载图纸失败', 'error')
+  } finally {
+    loadingImg.value = false
+  }
+}
+
+function fitToView() {
+  if (!scaleViewerEl.value) return
+  const rect = scaleViewerEl.value.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const sx = rect.width / imgNatW.value
+  const sy = rect.height / imgNatH.value
+  const s = Math.min(sx, sy) * 0.92
+  stageScale.value = s
+  stageTx.value = (rect.width - imgNatW.value * s) / 2
+  stageTy.value = (rect.height - imgNatH.value * s) / 2
+}
+
+function setBasis(id) {
+  if (basisFloorId.value === id) return
+  if (scaleP1.value || anchorPoint.value) {
+    showToast('切换基准已清空之前的标注', 'info')
+    clearAnnotations()
+  }
+  basisFloorId.value = id
+  loadBasisImage()
+}
+
+function setScaleMode(m) {
+  scaleMode.value = scaleMode.value === m ? 'idle' : m
+}
+
+function clearAnnotations() {
+  scaleP1.value = null; scaleP2.value = null
+  scaleMetersInput.value = ''
+  anchorPoint.value = null
+  scaleMode.value = 'idle'
+}
+function clearScale() {
+  scaleP1.value = null; scaleP2.value = null
+  scaleMetersInput.value = ''
+}
+function clearAnchor() { anchorPoint.value = null }
+
+// SVG 点击 → 取图纸像素坐标
+function svgPointFromEvent(e) {
+  const svg = e.currentTarget
+  const pt = svg.createSVGPoint()
+  pt.x = e.clientX; pt.y = e.clientY
+  return pt.matrixTransform(svg.getScreenCTM().inverse())
+}
+
+function onSvgClick(e) {
+  if (scaleMode.value === 'idle') return
+  if (_panMoved) { _panMoved = false; return }   // 拖动结束的 click 不计数
+  const p = svgPointFromEvent(e)
+  if (scaleMode.value === 'scale') {
+    if (!scaleP1.value) {
+      scaleP1.value = { x: p.x, y: p.y }
+    } else if (!scaleP2.value) {
+      scaleP2.value = { x: p.x, y: p.y }
+      hoverPt.value = null
+      nextTick(() => metersInputRef.value?.focus())
+    } else {
+      // 已有线 → 重画
+      scaleP1.value = { x: p.x, y: p.y }
+      scaleP2.value = null
+      scaleMetersInput.value = ''
+    }
+  } else if (scaleMode.value === 'anchor') {
+    anchorPoint.value = { x: p.x, y: p.y }
+    scaleMode.value = 'idle'
+  }
+}
+
+function onSvgMouseMove(e) {
+  if (scaleMode.value === 'scale' && scaleP1.value && !scaleP2.value) {
+    const p = svgPointFromEvent(e)
+    hoverPt.value = { x: p.x, y: p.y }
+  }
+}
+
+// 视口缩放 (鼠标位置为锚)
+function zoomScale(factor) {
+  if (!scaleViewerEl.value) return
+  const rect = scaleViewerEl.value.getBoundingClientRect()
+  const cx = rect.width / 2, cy = rect.height / 2
+  zoomAt(factor, cx, cy)
+}
+function zoomAt(factor, cx, cy) {
+  const ns = Math.max(0.05, Math.min(40, stageScale.value * factor))
+  const ratio = ns / stageScale.value
+  stageTx.value = cx - (cx - stageTx.value) * ratio
+  stageTy.value = cy - (cy - stageTy.value) * ratio
+  stageScale.value = ns
+}
+function onScaleWheel(e) {
+  if (!scaleViewerEl.value) return
+  const rect = scaleViewerEl.value.getBoundingClientRect()
+  const cx = e.clientX - rect.left
+  const cy = e.clientY - rect.top
+  zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, cx, cy)
+}
+
+// 视口拖动平移 (在 idle 模式 OR 鼠标中键 OR 按住 Space — 这里简单用空模式拖)
+let _panStart3 = null
+let _panMoved = false
+function onStageDown(e) {
+  // 只在 idle 模式接受拖动 (避免与点击冲突)
+  if (scaleMode.value !== 'idle') return
+  _panStart3 = { x: e.clientX - stageTx.value, y: e.clientY - stageTy.value }
+  _panMoved = false
+}
+function onStageMove(e) {
+  if (!_panStart3) return
+  const nx = e.clientX - _panStart3.x
+  const ny = e.clientY - _panStart3.y
+  if (Math.abs(nx - stageTx.value) > 1 || Math.abs(ny - stageTy.value) > 1) {
+    _panMoved = true
+  }
+  stageTx.value = nx; stageTy.value = ny
+}
+function onStageUp() { _panStart3 = null }
+
+// 切换 step 离开时, 如果是 ok 状态 → PUT 保存到基准 floor
+async function persistBasisData() {
+  if (!basisFloorId.value || !pixelsPerMeter.value || !anchorPoint.value) return
+  try {
+    await api.put(`/api/floors/${basisFloorId.value}`, {
+      scale: pixelsPerMeter.value,
+      rulerData: {
+        p1: scaleP1.value, p2: scaleP2.value,
+        meters: Number(scaleMetersInput.value),
+      },
+      align_anchor: anchorPoint.value,
+    })
+  } catch (e) {
+    showToast('保存基准数据失败: ' + (e.message || ''), 'error')
+    throw e
+  }
+}
+
 // ── Step 1 校验 (查重 + 查缺) ──
 function validateStep1() {
   const oks = uploads.value.filter(u => u.status === 'ok')
@@ -550,9 +919,12 @@ function validateStep1() {
 }
 
 // ── Step 切换 ──
-function nextStep() {
+async function nextStep() {
   if (!canNext.value) return
   if (step.value === 1 && !validateStep1()) return
+  if (step.value === 2) {
+    try { await persistBasisData() } catch { return }
+  }
   if (step.value < STEPS.length) step.value += 1
 }
 function prevStep() { if (step.value > 1) step.value -= 1 }
@@ -864,6 +1236,133 @@ function onFinish() {
 .muted { color: var(--text-3); }
 .sm { font-size: 11px; }
 .center { text-align: center; }
+
+/* ── Step 2 比例尺 + 参考点 ── */
+.step-scale {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0;
+  padding: 12px 20px;
+}
+.basis-row {
+  display: flex; align-items: center; gap: 12px;
+  margin-bottom: 10px; flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.floor-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.floor-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 12px; border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border-light);
+  font-size: 12px; cursor: pointer;
+  color: var(--text-2);
+  transition: all 0.15s;
+}
+.floor-chip:hover { background: rgba(34, 197, 94, 0.08); }
+.floor-chip.active {
+  background: var(--accent); color: white;
+  border-color: var(--accent);
+}
+.floor-chip.active .muted { color: rgba(255,255,255,0.7); }
+
+.scale-workspace {
+  flex: 1; min-height: 0;
+  display: grid; grid-template-columns: 1fr 280px;
+  gap: 12px;
+}
+.scale-viewer {
+  position: relative; overflow: hidden;
+  background:
+    linear-gradient(45deg, #e2e8f0 25%, transparent 25%) 0 0/16px 16px,
+    linear-gradient(-45deg, #e2e8f0 25%, transparent 25%) 0 8px/16px 16px,
+    linear-gradient(45deg, transparent 75%, #e2e8f0 75%) 8px -8px/16px 16px,
+    linear-gradient(-45deg, transparent 75%, #e2e8f0 75%) -8px 0/16px 16px,
+    #f8fafc;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  cursor: grab;
+}
+.scale-viewer.mode-scale,
+.scale-viewer.mode-anchor { cursor: crosshair; }
+.scale-viewer:active { cursor: grabbing; }
+.scale-viewer.mode-scale:active,
+.scale-viewer.mode-anchor:active { cursor: crosshair; }
+
+.scale-stage {
+  position: absolute; left: 0; top: 0;
+  pointer-events: auto;
+}
+.scale-svg {
+  display: block;
+  user-select: none;
+}
+.img-overlay {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255,255,255,0.7);
+  font-size: 13px;
+  pointer-events: none;
+}
+.viewer-actions {
+  position: absolute; bottom: 12px; right: 12px;
+  display: flex; align-items: center; gap: 4px;
+  background: rgba(255,255,255,0.95);
+  padding: 4px 8px; border-radius: var(--radius-sm);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+.zoom-pct {
+  padding: 0 6px;
+  color: var(--text-3);
+  min-width: 38px; text-align: right;
+}
+
+.scale-tools {
+  background: var(--surface);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  display: flex; flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+}
+.scale-tools h4 {
+  margin: 0 0 8px;
+  font-size: 12px; font-weight: 600;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.tool-group { display: flex; flex-direction: column; gap: 8px; }
+.tool-btn {
+  display: flex; align-items: flex-start; gap: 10px;
+  width: 100%; padding: 10px 12px;
+  background: var(--white);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  cursor: pointer; text-align: left;
+  font-size: 13px; color: var(--text);
+  transition: all 0.15s;
+}
+.tool-btn:hover { background: rgba(34, 197, 94, 0.06); border-color: var(--accent); }
+.tool-btn.active {
+  background: var(--accent); color: white;
+  border-color: var(--accent);
+}
+.tool-btn.active .muted { color: rgba(255,255,255,0.85); }
+.tool-btn span { display: flex; flex-direction: column; gap: 2px; }
+.tool-btn strong { font-size: 13px; font-weight: 600; }
+
+.meters-row { display: flex; align-items: center; gap: 6px; }
+.meters-row .ctrl-input { flex: 1; }
+
+.data-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border-light);
+}
+.data-row:last-child { border-bottom: none; }
+.data-row .t-ok { color: #16a34a; }
+.basis-star { color: white; }
 
 /* ── 预览弹窗 ── */
 .preview-modal {
