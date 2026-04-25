@@ -301,6 +301,22 @@ def _auto_migrate():
                 db.session.execute(text(f'ALTER TABLE {table_name} ADD COLUMN deleted_at TIMESTAMP'))
                 db.session.commit()
 
+    # 地图区域重构 (2026-04-24): floors 表增加 PDF 源文件 / 楼层号 / 上下层对齐 字段
+    # 注: JSON DEFAULT 不放进 SQL (冒号会被 SQLAlchemy 当 bind 参数), 由 Python 层面处理 NULL
+    if insp.has_table('floors'):
+        floor_cols = {c['name'] for c in insp.get_columns('floors')}
+        for col_name, col_sql in [
+            ('source_path',  'VARCHAR(500)'),                # 原始 PDF/PNG 路径
+            ('source_type',  'VARCHAR(10)'),                 # 'pdf'/'png'/'jpg'
+            ('image_type',   "VARCHAR(10) DEFAULT 'png'"),   # 'svg'/'png' 展示用
+            ('floor_num',    'INTEGER'),                     # 1, 2, -1, NULL
+            ('align_anchor', 'JSON'),                        # {x, y} 参考点像素
+            ('align_offset', 'JSON'),                        # {x, y} 用户微调; NULL = 视为 {0,0}
+        ]:
+            if col_name not in floor_cols:
+                db.session.execute(text(f'ALTER TABLE floors ADD COLUMN {col_name} {col_sql}'))
+        db.session.commit()
+
     # Users table
     from app.models.user import User
     if not insp.has_table('users'):
