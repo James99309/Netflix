@@ -265,8 +265,9 @@ function onEditArea(a) {
 }
 function onEditFloors(a) {
   // 楼层编辑入口: 区域有楼层 → 加载现有数据进每一步; 没有 → 从 Step 1 开始
+  // 全字段透传 (含 center / bounds / boundaryPolygon / layerTransform), Step 5 地图位置校准依赖这些
   floorWizardArea.value = {
-    id: a.id, name: a.name, project_id: a.project_id,
+    ...a,
     floors: a.floors || [],
   }
 }
