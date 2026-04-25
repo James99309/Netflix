@@ -31,6 +31,11 @@ def save_floor_image(floor, file_obj):
     file_obj.save(source_full)
     floor.source_path = source_filename
     floor.source_type = detected_type
+    floor.original_filename = file_obj.filename or orig_filename
+    try:
+        floor.file_size = os.path.getsize(source_full)
+    except OSError:
+        floor.file_size = None
 
     if detected_type == 'pdf':
         svg_filename = f"{base}.svg"

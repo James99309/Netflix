@@ -68,6 +68,10 @@ class Floor(db.Model):
     source_type = db.Column(db.String(10))                   # 'pdf' / 'png' / 'jpg'
     align_anchor = db.Column(db.JSON)                        # {x, y} 上下层对齐参考点 (图纸像素)
     align_offset = db.Column(db.JSON)                        # {x, y} 用户对齐微调; NULL = {0,0}
+    crop_polygon = db.Column(db.JSON)                        # [{x,y},...] 选框 (NULL=全图)
+    is_basis = db.Column(db.Boolean, default=False, nullable=False)  # 是否为该 area 的基准楼层 (一 area 至多一个 True)
+    original_filename = db.Column(db.String(255))            # 用户上传时的原始文件名
+    file_size = db.Column(db.BigInteger)                     # 原始文件字节数
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -91,4 +95,8 @@ class Floor(db.Model):
             'source_type': self.source_type,
             'align_anchor': self.align_anchor,
             'align_offset': self.align_offset or {'x': 0, 'y': 0},
+            'crop_polygon': self.crop_polygon,
+            'is_basis': bool(self.is_basis),
+            'original_filename': self.original_filename,
+            'file_size': self.file_size,
         }

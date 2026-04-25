@@ -312,6 +312,10 @@ def _auto_migrate():
             ('floor_num',    'INTEGER'),                     # 1, 2, -1, NULL
             ('align_anchor', 'JSON'),                        # {x, y} 参考点像素
             ('align_offset', 'JSON'),                        # {x, y} 用户微调; NULL = 视为 {0,0}
+            ('crop_polygon', 'JSON'),                        # [{x,y},...] 选框, NULL=全图
+            ('is_basis',     'BOOLEAN NOT NULL DEFAULT FALSE'),  # 该 area 内基准楼层标记
+            ('original_filename', 'VARCHAR(255)'),           # 用户上传的原始文件名
+            ('file_size',         'BIGINT'),                 # 原始文件字节数
         ]:
             if col_name not in floor_cols:
                 db.session.execute(text(f'ALTER TABLE floors ADD COLUMN {col_name} {col_sql}'))

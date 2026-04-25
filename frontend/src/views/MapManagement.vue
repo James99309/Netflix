@@ -13,9 +13,10 @@
                       @done="onFloorWizardDone"
                       @cancel="onFloorWizardCancel" />
 
-    <div v-else class="layout">
+    <!-- 用 v-show 保持 layout 始终挂载, 避免地图实例丢失 -->
+    <div v-show="!floorWizardArea" class="layout">
       <!-- 左: 区域 / 楼层 列表 -->
-      <aside class="panel panel-tree">
+      <aside class="panel panel-tree" :class="{ disabled: createAreaVisible }">
         <div class="panel-head">
           <strong>项目区域</strong>
           <button class="ctrl ctrl-primary ctrl-sm" @click="onCreateArea">
@@ -44,34 +45,32 @@
                       :title="`${(a.floors || []).length} 个楼层`">
                   {{ (a.floors || []).length }}
                 </span>
-                <button class="btn-icon-mini" @click.stop="onEditArea(a)" title="编辑区域">
+                <button class="btn-icon-mini" @click.stop="onEditArea(a)" title="编辑区域边界">
                   <Pencil :size="12" />
+                </button>
+                <button class="btn-icon-mini" @click.stop="onEditFloors(a)" title="楼层编辑 (新建/修改楼层数据)">
+                  <Layers :size="12" />
                 </button>
               </div>
 
               <!-- 楼层子列表 -->
               <div v-if="openAreas.has(a.id)" class="floors-wrap">
                 <div v-if="!(a.floors || []).length" class="muted sm floor-empty">
-                  暂无楼层
+                  暂无楼层 · 点击区域行的 <Layers :size="11" style="vertical-align:-2px" /> 进入楼层编辑
                 </div>
                 <div v-else>
                   <div v-for="f in sortedFloors(a)" :key="f.id" class="floor-row"
                        @click="onSelectFloor(a, f)">
                     <Layers :size="12" class="floor-icon" />
                     <span class="floor-name">{{ f.name }}</span>
+                    <span v-if="f.is_basis" class="badge-basis" title="基准楼层">基准</span>
                     <span class="floor-meta muted sm">
                       <span v-if="f.image_type === 'svg'" class="badge-svg" title="矢量 SVG">SVG</span>
                       <span v-else-if="f.hasFloorPlan" class="badge-png" title="位图 PNG">PNG</span>
                       <span v-else class="muted">无图纸</span>
                     </span>
-                    <button class="btn-icon-mini" @click.stop="onEditFloor(a, f)" title="编辑楼层">
-                      <Pencil :size="11" />
-                    </button>
                   </div>
                 </div>
-                <button class="add-floor-btn" @click="onAddFloor(a)">
-                  <Plus :size="12" /> 添加楼层
-                </button>
               </div>
             </div>
           </div>
@@ -105,7 +104,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import {
   Plus, Pencil, Building2, Layers, MapPin, ChevronRight, ChevronDown,
 } from 'lucide-vue-next'
@@ -264,17 +263,19 @@ function onEditArea(a) {
   }
   createAreaVisible.value = true
 }
-function onAddFloor(a) {
-  // 全屏进入楼层批量添加向导
-  floorWizardArea.value = { id: a.id, name: a.name, project_id: a.project_id }
+function onEditFloors(a) {
+  // 楼层编辑入口: 区域有楼层 → 加载现有数据进每一步; 没有 → 从 Step 1 开始
+  floorWizardArea.value = {
+    id: a.id, name: a.name, project_id: a.project_id,
+    floors: a.floors || [],
+  }
 }
 function onFloorWizardCancel() { floorWizardArea.value = null }
 async function onFloorWizardDone(addedFloors) {
-  showToast(`已完成 ${addedFloors?.length || 0} 个楼层添加`, 'success')
+  showToast(`楼层编辑已保存`, 'success')
   floorWizardArea.value = null
   await loadAreas()
 }
-function onEditFloor(a, f) { showToast(`编辑楼层「${f.name}」(P5) 待上线`, 'info') }
 function onSelectFloor(a, f) { selectArea(a) /* P4 后续: 加载平面图叠加 */ }
 
 async function onAreaCreated(newId) {
@@ -289,6 +290,16 @@ async function onAreaUpdated(id) {
   const updated = areas.value.find(a => a.id === id)
   if (updated) selectArea(updated)
 }
+
+// 向导关闭后, layout 从 display:none 恢复, AMap 容器尺寸可能未自动刷
+watch(floorWizardArea, async (n, o) => {
+  if (o && !n) {
+    await nextTick()
+    if (map && typeof map.resize === 'function') {
+      try { map.resize() } catch { /* ignore */ }
+    }
+  }
+})
 
 // ── 生命周期 ──
 onMounted(async () => {
@@ -403,20 +414,21 @@ onBeforeUnmount(() => {
 }
 .badge-svg { background: rgba(34, 197, 94, 0.15); color: #16a34a; }
 .badge-png { background: rgba(148, 163, 184, 0.18); color: var(--text-3); }
-.floor-empty { padding: 6px 10px; }
-.add-floor-btn {
-  display: flex; align-items: center; gap: 4px;
-  width: 100%; padding: 4px 10px;
-  margin-top: 2px;
-  background: transparent; border: 1px dashed var(--border-light);
-  border-radius: var(--radius-sm);
-  color: var(--text-3); font-size: 11px;
-  cursor: pointer;
-  transition: all 0.12s;
+.badge-basis {
+  display: inline-block;
+  padding: 1px 6px; font-size: 10px; font-weight: 600;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #d97706;
+  flex-shrink: 0;
 }
-.add-floor-btn:hover {
-  border-color: var(--accent); color: var(--accent);
-  background: rgba(59, 130, 246, 0.05);
+.floor-empty { padding: 6px 10px; }
+
+/* 抽屉打开时禁用区域列表 */
+.panel-tree.disabled {
+  pointer-events: none;
+  opacity: 0.55;
+  filter: grayscale(0.2);
 }
 
 .btn-icon-mini {

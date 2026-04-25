@@ -203,6 +203,18 @@ def update_floor(floor_id):
         floor.align_anchor = data['align_anchor']
     if 'align_offset' in data:
         floor.align_offset = data['align_offset']
+    if 'crop_polygon' in data:
+        floor.crop_polygon = data['crop_polygon']
+    if 'is_basis' in data:
+        new_v = bool(data['is_basis'])
+        if new_v:
+            # 同 area 内仅允许一个基准, 清除其它
+            Floor.query.filter(
+                Floor.area_id == floor.area_id,
+                Floor.id != floor.id,
+                Floor.is_basis == True
+            ).update({Floor.is_basis: False}, synchronize_session=False)
+        floor.is_basis = new_v
 
     db.session.commit()
     return jsonify(floor.to_dict())
