@@ -814,11 +814,145 @@
         </div>
       </div>
 
-      <!-- ── Step 5: 地图位置 (P4.6 实现) ── -->
-      <div v-else-if="step === 5" class="step-content">
-        <div class="ph muted center" style="padding:80px">
-          <MapPin :size="40" />
-          <p>Step 5 地图位置校准 — 待 P4.6 实现</p>
+      <!-- ── Step 5: 地图位置校准 ── -->
+      <div v-else-if="step === 5" class="step-content step5-position">
+        <!-- 顶部状态条 -->
+        <div class="step5-status">
+          <div class="status-item">
+            <MapPin :size="13" style="color:#3b82f6" />
+            <span>区域中心</span>
+            <strong class="mono">{{ posCenter ? `${posCenter[0].toFixed(6)}, ${posCenter[1].toFixed(6)}` : '—' }}</strong>
+          </div>
+          <div class="status-item">
+            <Star :size="13" style="color:#f59e0b" />
+            <span>基准</span>
+            <strong>{{ basisFloorName || '未选' }}</strong>
+            <span v-if="basisFloor && basisFloor.image_width" class="muted sm">
+              ({{ basisFloor.image_width }}×{{ basisFloor.image_height }})
+            </span>
+          </div>
+          <div class="status-item">
+            <span>对角宽度</span>
+            <strong class="mono">{{ posDiagMeters ? posDiagMeters.toFixed(1) + ' m' : '—' }}</strong>
+          </div>
+          <div class="status-item">
+            <span>旋转</span>
+            <strong class="mono">{{ posRotate.toFixed(1) }}°</strong>
+          </div>
+        </div>
+
+        <!-- 主体: 左地图 + 右控制 -->
+        <div class="step5-body">
+          <!-- 左: 地图容器 + 叠加层 -->
+          <div class="step5-map-wrap">
+            <div ref="step5MapEl" class="step5-map"></div>
+            <!-- 图纸叠加 div (绝对定位在 map 容器之上) -->
+            <div v-if="basisFloor && step5MapReady"
+                 ref="step5OverlayEl"
+                 class="step5-overlay"
+                 :class="{ dragging: posDragging }"
+                 :style="overlayStyle"
+                 @mousedown="onOverlayDown">
+              <img :src="posOverlayImgUrl"
+                   :style="{ transform: `rotate(${posRotate}deg)` }"
+                   class="step5-overlay-img"
+                   draggable="false" />
+              <!-- 中心十字标 -->
+              <div v-if="posShowCenter" class="step5-overlay-cross"></div>
+            </div>
+            <!-- 浮层提示 -->
+            <div v-if="step5MapReady" class="step5-tip muted sm">
+              拖图纸平移 · 滚轮缩放地图 · 右侧控制旋转/透明度
+            </div>
+          </div>
+
+          <!-- 右: 控制面板 -->
+          <aside class="step5-panel">
+            <h4 class="panel-title">图纸叠加控制</h4>
+
+            <!-- 透明度 -->
+            <div class="ctrl-block">
+              <div class="ctrl-head">
+                <span>透明度</span>
+                <span class="mono">{{ posOpacity }}%</span>
+              </div>
+              <input type="range" min="10" max="100" step="5"
+                     v-model.number="posOpacity" class="slider" />
+            </div>
+
+            <!-- 旋转 -->
+            <div class="ctrl-block">
+              <div class="ctrl-head">
+                <span>旋转角度</span>
+                <span class="mono">{{ posRotate.toFixed(1) }}°</span>
+              </div>
+              <input type="range" min="-180" max="180" step="0.5"
+                     v-model.number="posRotate" class="slider" />
+              <div class="rotate-quick">
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = 0">0°</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate + 90 + 540) % 360 - 180">+90°</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate - 90 + 540) % 360 - 180">-90°</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = 180">180°</button>
+              </div>
+            </div>
+
+            <!-- 缩放 (整 stack) -->
+            <div class="ctrl-block">
+              <div class="ctrl-head">
+                <span>整体缩放</span>
+                <span class="mono">{{ Math.round(posScale * 100) }}%</span>
+              </div>
+              <input type="range" min="0.2" max="3" step="0.01"
+                     v-model.number="posScale" class="slider" />
+              <div class="rotate-quick">
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = 1">1×</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.max(0.2, posScale - 0.05)">−5%</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.min(3, posScale + 0.05)">+5%</button>
+              </div>
+              <p class="muted sm panel-note">
+                按 Step 2 比例尺 (1 px = {{ pixelsPerMeter ? (1/pixelsPerMeter).toFixed(3) : '—' }} m) 计算图纸物理大小, 再按整体缩放微调
+              </p>
+            </div>
+
+            <!-- 微调 (键盘步长 = 0.5m, Shift+方向 = 5m) -->
+            <div class="ctrl-block">
+              <div class="ctrl-head"><span>位置微调</span></div>
+              <div class="nudge-grid">
+                <span></span>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(0, -1)" title="向北 0.5m">↑</button>
+                <span></span>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(-1, 0)" title="向西 0.5m">←</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="recenterToArea" title="重置到区域中心">●</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(1, 0)" title="向东 0.5m">→</button>
+                <span></span>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(0, 1)" title="向南 0.5m">↓</button>
+                <span></span>
+              </div>
+            </div>
+
+            <!-- 显隐 -->
+            <div class="ctrl-block">
+              <div class="ctrl-head"><span>显示</span></div>
+              <label class="ctrl-check">
+                <input type="checkbox" v-model="posShowCenter" />
+                显示中心十字标
+              </label>
+              <label class="ctrl-check">
+                <input type="checkbox" v-model="posShowBoundary" @change="redrawAreaBoundary" />
+                显示原边界多边形 (P3 绘制)
+              </label>
+            </div>
+
+            <!-- 重置 -->
+            <div class="ctrl-block">
+              <button class="ctrl ctrl-ghost ctrl-sm full" @click="resetPositionFromOriginal">
+                <RefreshCw :size="12" /> 重置为初始 (按 Step 2 比例尺)
+              </button>
+              <button class="ctrl ctrl-ghost ctrl-sm full" @click="recenterToArea">
+                <MapPin :size="12" /> 平移到区域中心
+              </button>
+            </div>
+          </aside>
         </div>
       </div>
     </div>
@@ -1996,6 +2130,319 @@ function onAlignStageUp() {
   _layerDragStart = null
 }
 
+// ── Step 5: 地图位置校准 ──
+const step5MapEl = ref(null)
+const step5OverlayEl = ref(null)
+const step5MapReady = ref(false)
+let step5Map = null
+let step5BoundaryPoly = null
+const posOverlayImgUrl = ref('')
+const posSw = ref(null)         // [lng, lat] 西南
+const posNe = ref(null)         // [lng, lat] 东北
+const posRotate = ref(0)        // -180 ~ 180
+const posOpacity = ref(75)      // 10 ~ 100
+const posScale = ref(1)         // 0.2 ~ 3 (slider, watch 应用到 sw/ne)
+const posShowCenter = ref(true)
+const posShowBoundary = ref(true)
+const posDragging = ref(false)
+
+// 强制 overlayStyle 在地图 move/zoom 时重算的 tick
+const _step5Tick = ref(0)
+function _bumpTick() { _step5Tick.value++ }
+
+// 基准楼层 (优先 is_basis=true, 退到 basisFloorId)
+const basisFloor = computed(() => {
+  return floors.value.find(f => f.is_basis) ||
+         floors.value.find(f => f.id === basisFloorId.value) ||
+         floors.value[0] || null
+})
+const basisFloorName = computed(() => basisFloor.value?.name || '')
+
+// 中心 (从 sw/ne 算)
+const posCenter = computed(() => {
+  if (!posSw.value || !posNe.value) return null
+  return [(posSw.value[0] + posNe.value[0]) / 2, (posSw.value[1] + posNe.value[1]) / 2]
+})
+
+// 对角宽度 (米), Haversine
+const posDiagMeters = computed(() => {
+  if (!posSw.value || !posNe.value) return null
+  const R = 6371000
+  const toRad = d => d * Math.PI / 180
+  const dLat = toRad(posNe.value[1] - posSw.value[1])
+  const dLng = toRad(posNe.value[0] - posSw.value[0])
+  const a = Math.sin(dLat/2) ** 2 +
+            Math.cos(toRad(posSw.value[1])) * Math.cos(toRad(posNe.value[1])) *
+            Math.sin(dLng/2) ** 2
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+})
+
+// 叠加 div CSS (依赖 _step5Tick 在 map move 时重算)
+const overlayStyle = computed(() => {
+  void _step5Tick.value
+  if (!step5Map || !posSw.value || !posNe.value || !window.AMap) {
+    return { display: 'none' }
+  }
+  const sw = step5Map.lngLatToContainer(new window.AMap.LngLat(posSw.value[0], posSw.value[1]))
+  const ne = step5Map.lngLatToContainer(new window.AMap.LngLat(posNe.value[0], posNe.value[1]))
+  const left = Math.min(sw.x, ne.x)
+  const top  = Math.min(sw.y, ne.y)
+  const w    = Math.abs(ne.x - sw.x)
+  const h    = Math.abs(ne.y - sw.y)
+  return {
+    left: left + 'px',
+    top: top + 'px',
+    width: w + 'px',
+    height: h + 'px',
+    opacity: posOpacity.value / 100,
+  }
+})
+
+// 米 ↔ 经纬度 (近似, 球面投影 in metric)
+function metersToLat(m) { return m / 111319.5 }
+function metersToLng(m, lat) { return m / (111319.5 * Math.cos(lat * Math.PI / 180)) }
+
+function computeInitialBoundsFromBasis() {
+  const center = props.area?.center
+  if (!Array.isArray(center) || center.length < 2) return
+  const basis = basisFloor.value
+  let halfWm = 50, halfHm = 50
+  if (basis?.image_width && basis?.image_height && pixelsPerMeter.value) {
+    halfWm = (basis.image_width / pixelsPerMeter.value) / 2
+    halfHm = (basis.image_height / pixelsPerMeter.value) / 2
+  }
+  const dLat = metersToLat(halfHm)
+  const dLng = metersToLng(halfWm, center[1])
+  posSw.value = [center[0] - dLng, center[1] - dLat]
+  posNe.value = [center[0] + dLng, center[1] + dLat]
+}
+
+function loadPositionFromArea() {
+  // 二次进入: 已有 area.bounds → 用之
+  const b = props.area?.bounds
+  if (b?.sw && b?.ne && Array.isArray(b.sw) && Array.isArray(b.ne)) {
+    posSw.value = [b.sw[0], b.sw[1]]
+    posNe.value = [b.ne[0], b.ne[1]]
+  } else {
+    computeInitialBoundsFromBasis()
+  }
+  const lt = props.area?.layerTransform || {}
+  if (typeof lt.opacity === 'number') posOpacity.value = lt.opacity
+  if (typeof lt.rotate  === 'number') posRotate.value  = lt.rotate
+  // posScale 是 UI slider, 不从持久化 layerTransform.scale 恢复
+  // (因 scale 已 bake 进 sw/ne, 每次进入都从 1.0 起)
+  posScale.value = 1
+  _scaleApplied = 1
+}
+
+// 拉取基准楼层图纸 (blob URL, 满足后端鉴权)
+async function loadOverlayImage() {
+  const basis = basisFloor.value
+  if (!basis?.id) return
+  try {
+    const token = localStorage.getItem('netflex_token')
+    const headers = token ? { Authorization: `Bearer ${token}` } : {}
+    const r = await fetch(`/api/floors/${basis.id}/image`, { headers })
+    if (!r.ok) throw new Error('加载基准楼层图纸失败')
+    const blob = await r.blob()
+    if (posOverlayImgUrl.value) URL.revokeObjectURL(posOverlayImgUrl.value)
+    posOverlayImgUrl.value = URL.createObjectURL(blob)
+  } catch (e) {
+    showToast(e.message || '加载图纸失败', 'error')
+  }
+}
+
+// 初始化 Step 5 地图
+async function initStep5Map() {
+  if (!step5MapEl.value || !window.AMap || step5Map) return
+  step5Map = new window.AMap.Map(step5MapEl.value, {
+    zoom: 18,
+    center: posCenter.value || props.area?.center || [121.473701, 31.230416],
+    viewMode: '2D',
+  })
+  // 监听 move/zoom 触发 overlayStyle 重算
+  step5Map.on('mapmove', _bumpTick)
+  step5Map.on('zoomchange', _bumpTick)
+  step5Map.on('resize', _bumpTick)
+  step5Map.on('movestart', _bumpTick)
+  step5Map.on('moveend', _bumpTick)
+  step5Map.on('zoomend', _bumpTick)
+  // fitBounds 到 area
+  await nextTick()
+  fitMapToArea()
+  drawAreaBoundary()
+  step5MapReady.value = true
+}
+
+function fitMapToArea() {
+  if (!step5Map || !posSw.value || !posNe.value) return
+  const sw = new window.AMap.LngLat(posSw.value[0], posSw.value[1])
+  const ne = new window.AMap.LngLat(posNe.value[0], posNe.value[1])
+  step5Map.setBounds(new window.AMap.Bounds(sw, ne), false, [60, 60, 60, 60])
+}
+
+function drawAreaBoundary() {
+  if (!step5Map) return
+  if (step5BoundaryPoly) { step5Map.remove(step5BoundaryPoly); step5BoundaryPoly = null }
+  if (!posShowBoundary.value) return
+  const bp = props.area?.boundaryPolygon
+  if (!Array.isArray(bp) || bp.length < 3) return
+  step5BoundaryPoly = new window.AMap.Polygon({
+    path: bp.map(p => new window.AMap.LngLat(p[0], p[1])),
+    strokeColor: '#f59e0b', strokeWeight: 2, strokeOpacity: 0.85,
+    fillColor: '#f59e0b', fillOpacity: 0.06,
+    strokeStyle: 'dashed',
+  })
+  step5Map.add(step5BoundaryPoly)
+}
+function redrawAreaBoundary() { drawAreaBoundary() }
+
+function destroyStep5Map() {
+  if (step5BoundaryPoly && step5Map) { step5Map.remove(step5BoundaryPoly); step5BoundaryPoly = null }
+  if (step5Map) { step5Map.destroy(); step5Map = null }
+  step5MapReady.value = false
+  if (posOverlayImgUrl.value) {
+    URL.revokeObjectURL(posOverlayImgUrl.value)
+    posOverlayImgUrl.value = ''
+  }
+}
+
+// 拖动 (整体平移 sw/ne)
+let _posDragOrigin = null
+function onOverlayDown(e) {
+  if (!step5Map || !posSw.value || !posNe.value) return
+  e.preventDefault()
+  e.stopPropagation()
+  posDragging.value = true
+  _posDragOrigin = {
+    mx: e.clientX, my: e.clientY,
+    sw: [posSw.value[0], posSw.value[1]],
+    ne: [posNe.value[0], posNe.value[1]],
+  }
+  step5Map.setStatus({ dragEnable: false, doubleClickZoom: false })
+  window.addEventListener('mousemove', onOverlayMove)
+  window.addEventListener('mouseup', onOverlayUp)
+}
+function onOverlayMove(e) {
+  if (!_posDragOrigin || !step5Map) return
+  const dxPx = e.clientX - _posDragOrigin.mx
+  const dyPx = e.clientY - _posDragOrigin.my
+  // 把屏幕像素差 → lngLat 差: 通过 area center 投影前后反算
+  const center = step5Map.getCenter()
+  const cPx = step5Map.lngLatToContainer(center)
+  const newCenter = step5Map.containerToLngLat(
+    new window.AMap.Pixel(cPx.x + dxPx, cPx.y + dyPx)
+  )
+  const dLng = newCenter.lng - center.lng
+  const dLat = newCenter.lat - center.lat
+  posSw.value = [_posDragOrigin.sw[0] + dLng, _posDragOrigin.sw[1] + dLat]
+  posNe.value = [_posDragOrigin.ne[0] + dLng, _posDragOrigin.ne[1] + dLat]
+  _bumpTick()
+}
+function onOverlayUp() {
+  posDragging.value = false
+  _posDragOrigin = null
+  if (step5Map) step5Map.setStatus({ dragEnable: true, doubleClickZoom: true })
+  window.removeEventListener('mousemove', onOverlayMove)
+  window.removeEventListener('mouseup', onOverlayUp)
+}
+
+// 缩放 (slider): watch 应用到 sw/ne, 以中心为锚
+let _scaleApplied = 1
+let _skipScaleWatch = false
+watch(posScale, (n, o) => {
+  if (_skipScaleWatch) { _skipScaleWatch = false; _scaleApplied = n; return }
+  if (!posSw.value || !posNe.value) return
+  if (n === o) return
+  const center = posCenter.value
+  if (!center) return
+  const factor = n / _scaleApplied
+  _scaleApplied = n
+  posSw.value = [
+    center[0] - (center[0] - posSw.value[0]) * factor,
+    center[1] - (center[1] - posSw.value[1]) * factor,
+  ]
+  posNe.value = [
+    center[0] + (posNe.value[0] - center[0]) * factor,
+    center[1] + (posNe.value[1] - center[1]) * factor,
+  ]
+  _bumpTick()
+})
+
+// 微调 (方向键模拟): dx/dy ∈ {-1, 0, 1}, 单步 0.5m
+function nudgePos(dx, dy) {
+  if (!posSw.value || !posNe.value) return
+  const stepM = 0.5
+  const center = posCenter.value
+  const dLng = metersToLng(stepM * dx, center[1])
+  const dLat = metersToLat(stepM * (-dy))   // 屏幕向下=负, 但 dy=1 表示向南, lat 减小
+  posSw.value = [posSw.value[0] + dLng, posSw.value[1] + dLat]
+  posNe.value = [posNe.value[0] + dLng, posNe.value[1] + dLat]
+  _bumpTick()
+}
+
+function recenterToArea() {
+  const center = props.area?.center
+  if (!center || !posSw.value || !posNe.value) return
+  const cur = posCenter.value
+  if (!cur) return
+  const dLng = center[0] - cur[0]
+  const dLat = center[1] - cur[1]
+  posSw.value = [posSw.value[0] + dLng, posSw.value[1] + dLat]
+  posNe.value = [posNe.value[0] + dLng, posNe.value[1] + dLat]
+  _bumpTick()
+}
+
+function resetPositionFromOriginal() {
+  _skipScaleWatch = true
+  posScale.value = 1
+  _scaleApplied = 1
+  posRotate.value = 0
+  posOpacity.value = 75
+  computeInitialBoundsFromBasis()
+  fitMapToArea()
+  _bumpTick()
+}
+
+// Step 5 → 完成 持久化
+async function persistAreaPosition() {
+  if (!posSw.value || !posNe.value) {
+    showToast('地图位置未初始化, 跳过保存', 'warning')
+    return
+  }
+  try {
+    await api.put(`/api/areas/${props.area.id}`, {
+      bounds: { sw: posSw.value, ne: posNe.value },
+      layerTransform: {
+        opacity: posOpacity.value,
+        rotate:  posRotate.value,
+        scale:   100,    // 已 bake 进 sw/ne
+        x: 0, y: 0,
+      },
+    })
+  } catch (e) {
+    showToast('保存地图位置失败: ' + (e.message || ''), 'error')
+    throw e
+  }
+}
+
+// 进入 Step 5 时初始化 + 离开时销毁
+watch(step, async (n, o) => {
+  if (n === 5) {
+    loadPositionFromArea()
+    await nextTick()
+    await initStep5Map()
+    await loadOverlayImage()
+  } else if (o === 5) {
+    destroyStep5Map()
+  }
+})
+
+// posShowBoundary 切换时重画
+watch(posShowBoundary, () => {
+  if (step.value === 5 && step5Map) drawAreaBoundary()
+})
+
 // Step 4 → 5 转换前持久化每楼层的 align_anchor + align_offset
 async function persistAllAlignments() {
   const tasks = []
@@ -2212,11 +2659,14 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', _onKeyDown)
+  window.removeEventListener('mousemove', onOverlayMove)
+  window.removeEventListener('mouseup', onOverlayUp)
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
   if (scaleImgUrl.value) URL.revokeObjectURL(scaleImgUrl.value)
   if (cropImgUrl.value) URL.revokeObjectURL(cropImgUrl.value)
   if (alignImgUrl.value) URL.revokeObjectURL(alignImgUrl.value)
   if (alignBasisImgUrl.value) URL.revokeObjectURL(alignBasisImgUrl.value)
+  destroyStep5Map()
 })
 
 // 把已有 floor 数据加载进 Step 1-3 状态
@@ -2268,7 +2718,11 @@ function onCancel() {
   }
   emit('cancel')
 }
-function onFinish() {
+async function onFinish() {
+  // Step 5 完成时持久化 area 位置 (bounds + layerTransform)
+  if (step.value === 5) {
+    try { await persistAreaPosition() } catch { return }
+  }
   emit('done', floors.value)
 }
 </script>
@@ -2937,5 +3391,185 @@ function onFinish() {
   border-top: 1px solid var(--border-light);
   background: var(--surface);
   flex-shrink: 0;
+}
+
+/* ── Step 5 地图位置校准 ── */
+.step5-position {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0;
+  overflow: hidden;
+}
+.step5-status {
+  display: flex; gap: 18px; align-items: center;
+  padding: 8px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-light);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.step5-status .status-item {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--text-2);
+}
+.step5-status strong { color: var(--text); font-weight: 600; }
+.step5-status .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.step5-body {
+  display: grid; grid-template-columns: 1fr 320px;
+  gap: 0;
+  flex: 1; min-height: 0;
+  overflow: hidden;
+}
+.step5-map-wrap {
+  position: relative;
+  background: #e5e7eb;
+  overflow: hidden;
+  min-height: 0;
+}
+.step5-map { position: absolute; inset: 0; }
+.step5-overlay {
+  position: absolute;
+  cursor: grab;
+  z-index: 50;
+  pointer-events: auto;
+  transition: opacity 0.1s;
+}
+.step5-overlay.dragging { cursor: grabbing; }
+.step5-overlay-img {
+  width: 100%; height: 100%;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+  transform-origin: center center;
+  background: rgba(255,255,255,0.4);
+  border: 1px solid rgba(59, 130, 246, 0.6);
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.5);
+}
+.step5-overlay-cross {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 24px; height: 24px;
+  margin: -12px 0 0 -12px;
+  pointer-events: none;
+  z-index: 2;
+}
+.step5-overlay-cross::before,
+.step5-overlay-cross::after {
+  content: '';
+  position: absolute;
+  background: #ef4444;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.8);
+}
+.step5-overlay-cross::before {
+  left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px;
+}
+.step5-overlay-cross::after {
+  top: 50%; left: 0; right: 0; height: 2px; margin-top: -1px;
+}
+.step5-tip {
+  position: absolute;
+  left: 50%; bottom: 12px;
+  transform: translateX(-50%);
+  background: rgba(255,255,255,0.92);
+  padding: 4px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  font-size: 11px;
+  pointer-events: none;
+  z-index: 100;
+}
+
+.step5-panel {
+  border-left: 1px solid var(--border-light);
+  background: var(--white);
+  display: flex; flex-direction: column;
+  padding: 12px 14px;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.step5-panel .panel-title {
+  margin: 0 0 4px;
+  font-size: 13px; font-weight: 600;
+  color: var(--text);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-light);
+}
+.step5-panel .ctrl-block {
+  display: flex; flex-direction: column;
+  gap: 6px;
+}
+.step5-panel .ctrl-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.step5-panel .ctrl-head .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+  color: var(--text);
+}
+.step5-panel .slider {
+  -webkit-appearance: none;
+  width: 100%; height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  outline: none;
+}
+.step5-panel .slider::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 14px; height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: pointer;
+  border: 2px solid var(--white);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+}
+.step5-panel .slider::-moz-range-thumb {
+  width: 14px; height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: pointer;
+  border: 2px solid var(--white);
+}
+.step5-panel .rotate-quick {
+  display: flex; gap: 4px;
+  flex-wrap: wrap;
+}
+.step5-panel .ctrl-xs {
+  padding: 2px 8px;
+  font-size: 11px;
+  height: 22px;
+}
+.step5-panel .ctrl-sm.full { width: 100%; justify-content: center; }
+.step5-panel .ctrl-check {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.step5-panel .panel-note {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 4px 8px;
+  background: var(--surface);
+  border-radius: 4px;
+}
+.step5-panel .nudge-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.step5-panel .nudge-grid button {
+  height: 26px;
+  font-weight: 600;
+}
+
+@media (max-width: 1100px) {
+  .step5-body { grid-template-columns: 1fr 270px; }
 }
 </style>
