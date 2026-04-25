@@ -2150,13 +2150,12 @@ const posDragging = ref(false)
 const _step5Tick = ref(0)
 function _bumpTick() { _step5Tick.value++ }
 
-// 基准楼层 (优先 is_basis=true, 退到 basisFloorId)
+// 基准楼层对象 (优先 is_basis=true, 退到 basisFloorId; basisFloorName 已在前面 Step 3 处声明, 此处不重复)
 const basisFloor = computed(() => {
   return floors.value.find(f => f.is_basis) ||
          floors.value.find(f => f.id === basisFloorId.value) ||
          floors.value[0] || null
 })
-const basisFloorName = computed(() => basisFloor.value?.name || '')
 
 // 中心 (从 sw/ne 算)
 const posCenter = computed(() => {
