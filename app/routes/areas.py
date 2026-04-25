@@ -6,6 +6,7 @@ from flask import Blueprint, request, jsonify, abort, send_file, current_app
 from app.extensions import db
 from app.models import Area, Floor, Device
 from app.utils.image import save_floor_image, delete_floor_image
+from app.utils.pdf_to_svg import PdfConversionError
 from app.utils.auth import login_required
 
 bp = Blueprint('areas', __name__)
@@ -141,6 +142,9 @@ def create_floor(area_id):
         scale = request.form.get('scale')
         ruler_data = request.form.get('ruler_data')
         sort_order = request.form.get('sort_order', 0)
+        floor_num = request.form.get('floor_num')
+        align_anchor = request.form.get('align_anchor')
+        align_offset = request.form.get('align_offset')
         image = request.files.get('image')
     else:
         data = request.get_json()
@@ -148,6 +152,9 @@ def create_floor(area_id):
         scale = data.get('scale')
         ruler_data = data.get('rulerData')
         sort_order = data.get('sort_order', 0)
+        floor_num = data.get('floor_num')
+        align_anchor = data.get('align_anchor')
+        align_offset = data.get('align_offset')
         image = None
 
     floor = Floor(
@@ -155,14 +162,21 @@ def create_floor(area_id):
         project_id=area.project_id,  # inherit from parent area
         name=name,
         sort_order=int(sort_order),
+        floor_num=int(floor_num) if floor_num not in (None, '') else None,
         scale=float(scale) if scale else None,
         ruler_data=json.loads(ruler_data) if isinstance(ruler_data, str) else ruler_data,
+        align_anchor=json.loads(align_anchor) if isinstance(align_anchor, str) else align_anchor,
+        align_offset=json.loads(align_offset) if isinstance(align_offset, str) else align_offset,
     )
     db.session.add(floor)
     db.session.flush()  # get floor.id
 
     if image:
-        save_floor_image(floor, image)
+        try:
+            save_floor_image(floor, image)
+        except PdfConversionError as e:
+            db.session.rollback()
+            return jsonify({'error': str(e), 'reason': 'pdf_conversion_failed'}), 400
 
     db.session.commit()
     return jsonify(floor.to_dict()), 201
@@ -182,6 +196,13 @@ def update_floor(floor_id):
         floor.ruler_data = data['rulerData']
     if 'sort_order' in data:
         floor.sort_order = data['sort_order']
+    if 'floor_num' in data:
+        v = data['floor_num']
+        floor.floor_num = int(v) if v not in (None, '') else None
+    if 'align_anchor' in data:
+        floor.align_anchor = data['align_anchor']
+    if 'align_offset' in data:
+        floor.align_offset = data['align_offset']
 
     db.session.commit()
     return jsonify(floor.to_dict())
@@ -196,13 +217,18 @@ def replace_floor_image(floor_id):
         return jsonify({'error': 'No image provided'}), 400
 
     delete_floor_image(floor)
-    save_floor_image(floor, image)
+    try:
+        save_floor_image(floor, image)
+    except PdfConversionError as e:
+        db.session.rollback()
+        return jsonify({'error': str(e), 'reason': 'pdf_conversion_failed'}), 400
     db.session.commit()
     return jsonify(floor.to_dict())
 
 
 @bp.route('/api/floors/<int:floor_id>/image', methods=['GET'])
 def get_floor_image(floor_id):
+    """展示用文件: SVG 或 PNG (前端按 floor.image_type 决定怎么用)."""
     floor = _get_active_floor_or_404(floor_id)
     if not floor.image_path:
         abort(404)
@@ -210,6 +236,19 @@ def get_floor_image(floor_id):
     if not os.path.isfile(full_path):
         abort(404)
     return send_file(full_path)
+
+
+@bp.route('/api/floors/<int:floor_id>/source', methods=['GET'])
+def get_floor_source(floor_id):
+    """原始上传文件 (PDF/PNG/JPG). 后期重新调整图纸时下载用."""
+    floor = _get_active_floor_or_404(floor_id)
+    if not floor.source_path:
+        abort(404)
+    full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], floor.source_path)
+    if not os.path.isfile(full_path):
+        abort(404)
+    return send_file(full_path, as_attachment=True,
+                     download_name=os.path.basename(floor.source_path))
 
 
 @bp.route('/api/floors/<int:floor_id>', methods=['DELETE'])

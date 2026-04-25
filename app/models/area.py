@@ -57,11 +57,17 @@ class Floor(db.Model):
     area_id = db.Column(db.Integer, db.ForeignKey('areas.id', ondelete='CASCADE'), nullable=False)
     name = db.Column(db.String(50), nullable=False)
     sort_order = db.Column(db.Integer, default=0)
+    floor_num = db.Column(db.Integer, nullable=True)         # 1, 2, -1 (B1), 0 (G), NULL=未识别
     scale = db.Column(db.Float)
     ruler_data = db.Column(db.JSON)
-    image_path = db.Column(db.String(500))
+    image_path = db.Column(db.String(500))                   # 展示用 (SVG / PNG)
     image_width = db.Column(db.Integer)
     image_height = db.Column(db.Integer)
+    image_type = db.Column(db.String(10), default='png')     # 'svg' / 'png' (前端按此分路渲染)
+    source_path = db.Column(db.String(500))                  # 原始上传文件 (PDF/PNG/JPG)
+    source_type = db.Column(db.String(10))                   # 'pdf' / 'png' / 'jpg'
+    align_anchor = db.Column(db.JSON)                        # {x, y} 上下层对齐参考点 (图纸像素)
+    align_offset = db.Column(db.JSON)                        # {x, y} 用户对齐微调; NULL = {0,0}
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -74,9 +80,15 @@ class Floor(db.Model):
             'area_id': self.area_id,
             'name': self.name,
             'sort_order': self.sort_order,
+            'floor_num': self.floor_num,
             'hasFloorPlan': bool(self.image_path),
             'scale': self.scale,
             'rulerData': self.ruler_data,
             'image_width': self.image_width,
             'image_height': self.image_height,
+            'image_type': self.image_type or 'png',
+            'has_source': bool(self.source_path),
+            'source_type': self.source_type,
+            'align_anchor': self.align_anchor,
+            'align_offset': self.align_offset or {'x': 0, 'y': 0},
         }
