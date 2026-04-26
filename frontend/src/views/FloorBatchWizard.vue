@@ -2206,7 +2206,18 @@ function computeInitialBoundsFromBasis() {
   if (!Array.isArray(center) || center.length < 2) return
   const basis = basisFloor.value
   let halfWm = 50, halfHm = 50
-  if (basis?.image_width && basis?.image_height && pixelsPerMeter.value) {
+  const _poly = basis?.crop_polygon
+  if (_poly?.length && pixelsPerMeter.value) {
+    // crop_polygon 是 [{x,y},...] 格式，优先用其 bounding box 确定图纸物理尺寸
+    const xs = _poly.map(p => (p.x ?? p[0]) || 0)
+    const ys = _poly.map(p => (p.y ?? p[1]) || 0)
+    const bboxW = Math.max(...xs) - Math.min(...xs)
+    const bboxH = Math.max(...ys) - Math.min(...ys)
+    if (bboxW > 0 && bboxH > 0) {
+      halfWm = (bboxW / pixelsPerMeter.value) / 2
+      halfHm = (bboxH / pixelsPerMeter.value) / 2
+    }
+  } else if (basis?.image_width && basis?.image_height && pixelsPerMeter.value) {
     halfWm = (basis.image_width / pixelsPerMeter.value) / 2
     halfHm = (basis.image_height / pixelsPerMeter.value) / 2
   }
