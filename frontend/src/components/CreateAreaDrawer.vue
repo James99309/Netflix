@@ -651,6 +651,17 @@ async function submit() {
       form.center = [cx, cy]
     }
     if (isEdit.value) {
+      // 若已完成室内地图定位且边界发生变化，提示用户需重新校准
+      if (props.editingArea.layerTransform) {
+        const origPoly = props.editingArea.boundaryPolygon || []
+        const polyChanged = form.polygon.length !== origPoly.length ||
+          form.polygon.some((p, i) => p[0] !== origPoly[i]?.[0] || p[1] !== origPoly[i]?.[1])
+        if (polyChanged) {
+          submitting.value = false
+          if (!confirm('此区域已完成室内地图定位，修改边界后地图叠加层显示可能出现偏差。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。确认继续保存？')) return
+          submitting.value = true
+        }
+      }
       // 编辑现有区域: 一次 PUT 把 name/center/boundaryPolygon 全更新
       const id = props.editingArea.id
       await api.put(`/api/areas/${id}`, {

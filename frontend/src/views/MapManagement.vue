@@ -344,6 +344,7 @@ function onEditArea(a) {
     name: a.name,
     center: a.center,
     boundaryPolygon: a.boundaryPolygon || [],
+    layerTransform: a.layerTransform || null,
   }
   createAreaVisible.value = true
 }
