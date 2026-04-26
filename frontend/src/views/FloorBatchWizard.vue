@@ -860,6 +860,18 @@
               <!-- 中心十字标 -->
               <div v-if="posShowCenter" class="step5-overlay-cross"></div>
             </div>
+            <!-- 区域边界 SVG（叠在图纸之上，始终可见）-->
+            <svg v-if="step5MapReady && boundaryPolyScreenPoints.length > 0"
+                 class="step5-boundary-svg">
+              <polygon
+                :points="boundaryPolyScreenPoints.map(p => `${p.x},${p.y}`).join(' ')"
+                fill="rgba(239,68,68,0.06)"
+                stroke="#ef4444"
+                stroke-width="2.5"
+                stroke-dasharray="10,5"
+                stroke-linejoin="round"
+              />
+            </svg>
             <!-- 浮层提示 -->
             <div v-if="step5MapReady" class="step5-tip muted sm">
               拖图纸平移 · 滚轮缩放地图 · 右侧控制旋转/透明度
@@ -939,12 +951,16 @@
               </label>
               <label class="ctrl-check">
                 <input type="checkbox" v-model="posShowBoundary" @change="redrawAreaBoundary" />
-                显示原边界多边形 (P3 绘制)
+                显示区域边界（AMap 底层）
               </label>
             </div>
 
             <!-- 重置 -->
             <div class="ctrl-block">
+              <button class="ctrl ctrl-primary ctrl-sm full" @click="autoFitToBoundary"
+                      :disabled="!area?.boundaryPolygon?.length || !basisFloor">
+                <Target :size="12" /> 自动贴合边界
+              </button>
               <button class="ctrl ctrl-ghost ctrl-sm full" @click="resetPositionFromOriginal">
                 <RefreshCw :size="12" /> 重置为初始 (按 Step 2 比例尺)
               </button>
@@ -1022,7 +1038,7 @@ import {
   Upload, Ruler, Crop, ArrowDownUp, MapPin,
   CheckCircle2, XCircle, Loader2, RotateCcw, X,
   RefreshCw, Trash2,
-  Eye, Plus, Minus, Maximize2, Star, Pencil,
+  Eye, Plus, Minus, Maximize2, Star, Pencil, Target,
 } from 'lucide-vue-next'
 import { api } from '../api'
 import NfToast from '../components/NfToast.vue'
@@ -2207,6 +2223,18 @@ const overlayStyle = computed(() => {
   }
 })
 
+// 区域边界多边形的屏幕像素坐标（依赖 _step5Tick 随地图移动/缩放重算）
+const boundaryPolyScreenPoints = computed(() => {
+  void _step5Tick.value
+  if (!step5Map || !window.AMap) return []
+  const bp = props.area?.boundaryPolygon
+  if (!Array.isArray(bp) || bp.length < 3) return []
+  return bp.map(p => {
+    const px = step5Map.lngLatToContainer(new window.AMap.LngLat(p[0], p[1]))
+    return { x: px.x, y: px.y }
+  })
+})
+
 // 米 ↔ 经纬度 (近似, 球面投影 in metric)
 function metersToLat(m) { return m / 111319.5 }
 function metersToLng(m, lat) { return m / (111319.5 * Math.cos(lat * Math.PI / 180)) }
@@ -2329,6 +2357,42 @@ function drawAreaBoundary() {
   step5Map.add(step5BoundaryPoly)
 }
 function redrawAreaBoundary() { drawAreaBoundary() }
+
+function autoFitToBoundary() {
+  const bp = props.area?.boundaryPolygon
+  if (!Array.isArray(bp) || bp.length < 3) return
+  const basis = basisFloor.value
+  if (!basis) return
+
+  const lngs = bp.map(p => p[0]), lats = bp.map(p => p[1])
+  const bLng = (Math.min(...lngs) + Math.max(...lngs)) / 2
+  const bLat = (Math.min(...lats) + Math.max(...lats)) / 2
+  const bHalfWm = ((Math.max(...lngs) - Math.min(...lngs)) / 2) * 111319.5 * Math.cos(bLat * Math.PI / 180)
+  const bHalfHm = ((Math.max(...lats) - Math.min(...lats)) / 2) * 111319.5
+
+  const _ppm = pixelsPerMeter.value || basis.scale || null
+  const _poly = basis.crop_polygon
+  let halfWm = 50, halfHm = 50
+  if (_poly?.length && _ppm) {
+    const xs = _poly.map(p => (p.x ?? p[0]) || 0)
+    const ys = _poly.map(p => (p.y ?? p[1]) || 0)
+    const bboxW = Math.max(...xs) - Math.min(...xs)
+    const bboxH = Math.max(...ys) - Math.min(...ys)
+    if (bboxW > 0 && bboxH > 0) { halfWm = (bboxW / _ppm) / 2; halfHm = (bboxH / _ppm) / 2 }
+  } else if (basis.image_width && basis.image_height && _ppm) {
+    halfWm = (basis.image_width / _ppm) / 2
+    halfHm = (basis.image_height / _ppm) / 2
+  }
+
+  const scaleFactor = Math.min(bHalfWm / halfWm, bHalfHm / halfHm) * 0.95
+  const dLng = metersToLng(halfWm * scaleFactor, bLat)
+  const dLat = metersToLat(halfHm * scaleFactor)
+  posSw.value = [bLng - dLng, bLat - dLat]
+  posNe.value = [bLng + dLng, bLat + dLat]
+  _skipScaleWatch = true
+  posScale.value = 1
+  _scaleApplied = 1
+}
 
 function destroyStep5Map() {
   if (step5BoundaryPoly && step5Map) { step5Map.remove(step5BoundaryPoly); step5BoundaryPoly = null }
@@ -3462,6 +3526,13 @@ async function onFinish() {
   min-height: 0;
 }
 .step5-map { position: absolute; inset: 0; }
+.step5-boundary-svg {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  z-index: 60;
+  pointer-events: none;
+  overflow: visible;
+}
 .step5-overlay {
   position: absolute;
   cursor: grab;
