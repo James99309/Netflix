@@ -340,8 +340,9 @@
         </div>
       </div>
 
-      <!-- ── Step 3: 选框 + 地图定位 ── -->
-      <div v-else-if="step === 3" class="step-content step3-merged">
+      <!-- ── Step 3: 选框 cropPolygon (三列布局) ── -->
+      <div v-else-if="step === 3" class="step-content step3-three-col">
+        <!-- 左: 楼层列表 -->
         <aside class="floor-side">
           <div class="floor-side-head">
             <h4>楼层列表 <span class="muted sm">({{ floorsSorted.length }})</span></h4>
@@ -358,20 +359,33 @@
           </div>
           <div class="floor-side-list">
             <div v-for="f in floorsSorted" :key="f.id"
-                 class="floor-item"
-                 :class="{ active: cropFloorId === f.id }"
+                 class="floor-card"
+                 :class="{ active: cropFloorId === f.id, basis: basisFloorId === f.id, done: !!cropMap[f.id]?.length }"
                  @click="setCropFloor(f.id)">
-              <span class="floor-name">{{ f.name }}</span>
-              <span v-if="f.id === basisFloorId" class="badge badge-basis">基准</span>
-              <span v-if="cropFloorId === f.id" class="badge badge-edit">编辑中</span>
-              <span v-else-if="cropMap[f.id]?.length" class="badge badge-done">已配置</span>
-              <span v-else class="badge badge-todo">待配置</span>
+              <div class="card-name-row">
+                <span class="card-name">{{ f.name }}</span>
+                <span v-if="f.floor_num != null" class="muted sm mono">({{ f.floor_num }})</span>
+              </div>
+              <div class="card-status">
+                <span v-if="basisFloorId === f.id" class="badge basis-badge" title="基准楼层">
+                  <Star :size="10" /> 基准
+                </span>
+                <span v-if="cropFloorId === f.id" class="badge edit-badge">
+                  <Pencil :size="10" /> 编辑中
+                </span>
+                <span v-if="cropMap[f.id]?.length" class="badge done-badge">
+                  <CheckCircle2 :size="10" /> 已配置
+                </span>
+                <span v-else-if="cropFloorId !== f.id" class="badge pending-badge">
+                  待配置
+                </span>
+              </div>
             </div>
           </div>
         </aside>
 
-        <!-- 中: 选框画布 -->
-        <div class="step3-canvas-col">
+        <!-- 中 + 右 -->
+        <div class="scale-workspace step3-workspace">
           <div ref="cropViewerEl" class="scale-viewer"
                :class="{ 'mode-scale': cropMode !== 'idle' }"
                @wheel.prevent="onCropWheel"
@@ -386,12 +400,6 @@
                    @click="onCropSvgClick"
                    @mousemove="onCropSvgMouseMove">
                 <image :href="cropImgUrl" :width="cropImgW" :height="cropImgH" />
-                <!-- 参考边界多边形（来自地图逆投影，黄虚线） -->
-                <polygon v-if="projectedBoundary && step5MapReady"
-                  :points="projectedBoundary.map(p => `${p.x},${p.y}`).join(' ')"
-                  fill="rgba(251,191,36,0.08)" stroke="#f59e0b"
-                  :stroke-width="2/cropStageScale" stroke-dasharray="8,4"
-                  pointer-events="none" />
                 <!-- 选框 polygon -->
                 <g v-if="currentCrop && currentCrop.length">
                   <polygon
@@ -400,6 +408,7 @@
                     stroke="#16a34a"
                     :stroke-width="2 / cropStageScale"
                     stroke-dasharray="0" />
+                  <!-- 顶点 -->
                   <g v-for="(p, i) in currentCrop" :key="`v${i}`">
                     <circle :cx="p.x" :cy="p.y" :r="7 / cropStageScale"
                             fill="#16a34a" stroke="white"
@@ -408,6 +417,7 @@
                             @mousedown.stop="onVertexDown($event, i)"
                             @click.stop="onVertexClick(i)" />
                   </g>
+                  <!-- 中点 (用于插入新顶点) -->
                   <g v-if="cropMode === 'edit'" v-for="(mp, i) in midpoints" :key="`m${i}`">
                     <circle :cx="mp.x" :cy="mp.y" :r="5 / cropStageScale"
                             fill="rgba(34, 197, 94, 0.4)"
@@ -418,11 +428,13 @@
                             @click.stop="insertVertexAt(i)" />
                   </g>
                 </g>
+                <!-- 多边形绘制中: 预览线 -->
                 <g v-if="cropMode === 'draw' && drawPts.length">
                   <polyline
                     :points="(drawPts.concat(hoverPt2 ? [hoverPt2] : []))
                               .map(p => `${p.x},${p.y}`).join(' ')"
-                    fill="none" stroke="#ef4444"
+                    fill="none"
+                    stroke="#ef4444"
                     :stroke-width="2 / cropStageScale"
                     :stroke-dasharray="`${6 / cropStageScale},${4 / cropStageScale}`" />
                   <circle v-for="(p, i) in drawPts" :key="i"
@@ -439,79 +451,80 @@
               <span class="zoom-pct mono sm">{{ Math.round(cropStageScale * 100) }}%</span>
             </div>
           </div>
-          <!-- 画布下方工具栏 -->
-          <div class="step3-crop-bar">
-            <div class="crop-bar-group">
-              <span class="muted sm">选框:</span>
-              <button class="ctrl ctrl-ghost ctrl-sm" :class="{ 'ctrl-active': cropMode === 'rect' }" @click="setCropMode('rect')"><Crop :size="12" /> 矩形</button>
-              <button class="ctrl ctrl-ghost ctrl-sm" :class="{ 'ctrl-active': cropMode === 'draw' }" @click="setCropMode('draw')"><MapPin :size="12" /> 多边形</button>
-              <button class="ctrl ctrl-ghost ctrl-sm" :class="{ 'ctrl-active': cropMode === 'edit' }" :disabled="!currentCrop?.length" @click="setCropMode('edit')"><Eye :size="12" /> 编辑</button>
-            </div>
-            <div class="crop-bar-group">
-              <button class="ctrl ctrl-ghost ctrl-sm" @click="cropResetFull"><Maximize2 :size="12" /> 全图</button>
-              <button v-if="canCopyBasisCrop" class="ctrl ctrl-ghost ctrl-sm" @click="copyBasisCrop"><Layers :size="12" /> 复制基准</button>
-              <button v-if="currentCrop?.length" class="ctrl ctrl-ghost ctrl-sm" @click="clearCurrentCrop"><RotateCcw :size="12" /> 清空</button>
-              <button class="ctrl ctrl-primary ctrl-sm"
-                      :disabled="!currentCrop?.length || floorsSorted.length < 2"
-                      @click="applyCropToAllSameDim">
-                <Layers :size="12" /> 批量同步 ({{ floorsSorted.length - 1 }} 层)
+
+          <!-- 工具侧栏 -->
+          <aside class="scale-tools">
+            <div class="tool-group">
+              <h4>选框模式</h4>
+              <button class="tool-btn" :class="{ active: cropMode === 'rect' }"
+                      @click="setCropMode('rect')">
+                <Crop :size="14" />
+                <span>
+                  <strong>矩形</strong>
+                  <span class="muted sm">拖一个矩形 (4 顶点, 可后续编辑)</span>
+                </span>
+              </button>
+              <button class="tool-btn" :class="{ active: cropMode === 'draw' }"
+                      @click="setCropMode('draw')">
+                <MapPin :size="14" />
+                <span>
+                  <strong>多边形</strong>
+                  <span class="muted sm">逐点画, 点起点闭合; 双击也闭合</span>
+                </span>
+              </button>
+              <button class="tool-btn" :class="{ active: cropMode === 'edit' }"
+                      :disabled="!currentCrop || !currentCrop.length"
+                      @click="setCropMode('edit')">
+                <Eye :size="14" />
+                <span>
+                  <strong>编辑</strong>
+                  <span class="muted sm">拖顶点, 点中点插入, 点顶点删除</span>
+                </span>
               </button>
             </div>
-            <div class="crop-bar-group">
-              <span class="muted sm">顶点: <strong class="mono">{{ currentCrop?.length || 0 }}</strong></span>
-              <span v-if="projectedBoundary" class="muted sm" style="color:#f59e0b">● 地图参考已加载</span>
-              <span v-else-if="!step5MapReady" class="muted sm">地图加载中...</span>
-            </div>
-          </div>
-        </div>
 
-        <!-- 右: 地图定位 -->
-        <div class="step3-map-col">
-          <div class="step5-map-wrap" style="flex:1; min-height:0;">
-            <div ref="step5MapEl" class="step5-map"></div>
-            <div v-if="basisFloor && step5MapReady"
-                 ref="step5OverlayEl"
-                 class="step5-overlay"
-                 :class="{ dragging: posDragging }"
-                 :style="overlayStyle"
-                 @mousedown="onOverlayDown">
-              <img :src="posOverlayImgUrl"
-                   :style="{ transform: `rotate(${posRotate}deg)` }"
-                   class="step5-overlay-img"
-                   draggable="false" />
-              <div v-if="posShowCenter" class="step5-overlay-cross"></div>
+            <div class="tool-group">
+              <h4>当前楼层操作</h4>
+              <button class="ctrl ctrl-ghost" @click="cropResetFull">
+                <Maximize2 :size="13" /> 重置为全图矩形
+              </button>
+              <button v-if="canCopyBasisCrop" class="ctrl ctrl-ghost" @click="copyBasisCrop">
+                <Layers :size="13" /> 复制基准选框
+              </button>
+              <button v-if="currentCrop && currentCrop.length"
+                      class="ctrl ctrl-ghost" @click="clearCurrentCrop">
+                <RotateCcw :size="13" /> 清空当前楼层选框
+              </button>
             </div>
-            <div v-if="!step5MapReady" class="img-overlay muted sm">地图初始化中...</div>
-          </div>
-          <div class="step3-pos-panel" v-if="step5MapReady">
-            <div class="pos-row">
-              <span class="muted sm">透明度</span>
-              <input type="range" min="10" max="100" step="5" v-model.number="posOpacity" class="slider flex1" />
-              <span class="mono sm">{{ posOpacity }}%</span>
+
+            <!-- 批量同步: 突出显示 -->
+            <div class="batch-apply-card">
+              <div class="batch-head">
+                <Layers :size="16" /> 批量同步
+              </div>
+              <p class="batch-desc muted sm">把当前楼层的选框一键应用到其它所有楼层</p>
+              <button class="ctrl ctrl-primary batch-btn"
+                      :disabled="!currentCrop?.length || floorsSorted.length < 2"
+                      @click="applyCropToAllSameDim">
+                <Layers :size="14" />
+                应用到全部其它楼层
+                <span v-if="floorsSorted.length > 1" class="batch-count">
+                  ({{ floorsSorted.length - 1 }} 层)
+                </span>
+              </button>
             </div>
-            <div class="pos-row">
-              <span class="muted sm">旋转</span>
-              <input type="range" min="-180" max="180" step="0.5" v-model.number="posRotate" class="slider flex1" />
-              <span class="mono sm">{{ posRotate.toFixed(1) }}°</span>
+
+            <div class="tool-group">
+              <h4>当前数据</h4>
+              <div class="data-row">
+                <span class="muted sm">顶点数</span>
+                <strong v-if="currentCrop && currentCrop.length" class="mono t-ok">
+                  {{ currentCrop.length }}
+                </strong>
+                <span v-else class="muted">未设置</span>
+              </div>
             </div>
-            <div class="pos-row">
-              <span class="muted sm">缩放</span>
-              <input type="range" min="0.2" max="3" step="0.05" v-model.number="posScale" class="slider flex1" />
-              <span class="mono sm">{{ Math.round(posScale * 100) }}%</span>
-            </div>
-            <div class="pos-row">
-              <button class="ctrl ctrl-ghost ctrl-xs" @click="recenterToArea"><MapPin :size="11" /> 居中</button>
-              <button class="ctrl ctrl-ghost ctrl-xs" @click="resetPositionFromOriginal"><RefreshCw :size="11" /> 重置</button>
-              <label class="ctrl-check sm">
-                <input type="checkbox" v-model="posShowBoundary" @change="redrawAreaBoundary" />
-                区域边界
-              </label>
-            </div>
-            <div class="muted sm" style="margin-top:4px; line-height:1.4">
-              拖图纸平移 · 滚轮缩放地图<br>
-              <span style="color:#f59e0b">黄虚线</span> = 参考边界（画布左侧同步显示）
-            </div>
-          </div>
+          </aside>
         </div>
       </div>
 
@@ -801,6 +814,147 @@
         </div>
       </div>
 
+      <!-- ── Step 5: 地图位置校准 ── -->
+      <div v-else-if="step === 5" class="step-content step5-position">
+        <!-- 顶部状态条 -->
+        <div class="step5-status">
+          <div class="status-item">
+            <MapPin :size="13" style="color:#3b82f6" />
+            <span>区域中心</span>
+            <strong class="mono">{{ posCenter ? `${posCenter[0].toFixed(6)}, ${posCenter[1].toFixed(6)}` : '—' }}</strong>
+          </div>
+          <div class="status-item">
+            <Star :size="13" style="color:#f59e0b" />
+            <span>基准</span>
+            <strong>{{ basisFloorName || '未选' }}</strong>
+            <span v-if="basisFloor && basisFloor.image_width" class="muted sm">
+              ({{ basisFloor.image_width }}×{{ basisFloor.image_height }})
+            </span>
+          </div>
+          <div class="status-item">
+            <span>对角宽度</span>
+            <strong class="mono">{{ posDiagMeters ? posDiagMeters.toFixed(1) + ' m' : '—' }}</strong>
+          </div>
+          <div class="status-item">
+            <span>旋转</span>
+            <strong class="mono">{{ posRotate.toFixed(1) }}°</strong>
+          </div>
+        </div>
+
+        <!-- 主体: 左地图 + 右控制 -->
+        <div class="step5-body">
+          <!-- 左: 地图容器 + 叠加层 -->
+          <div class="step5-map-wrap">
+            <div ref="step5MapEl" class="step5-map"></div>
+            <!-- 图纸叠加 div (绝对定位在 map 容器之上) -->
+            <div v-if="basisFloor && step5MapReady"
+                 ref="step5OverlayEl"
+                 class="step5-overlay"
+                 :class="{ dragging: posDragging }"
+                 :style="overlayStyle"
+                 @mousedown="onOverlayDown">
+              <img :src="posOverlayImgUrl"
+                   :style="{ transform: `rotate(${posRotate}deg)` }"
+                   class="step5-overlay-img"
+                   draggable="false" />
+              <!-- 中心十字标 -->
+              <div v-if="posShowCenter" class="step5-overlay-cross"></div>
+            </div>
+            <!-- 浮层提示 -->
+            <div v-if="step5MapReady" class="step5-tip muted sm">
+              拖图纸平移 · 滚轮缩放地图 · 右侧控制旋转/透明度
+            </div>
+          </div>
+
+          <!-- 右: 控制面板 -->
+          <aside class="step5-panel">
+            <h4 class="panel-title">图纸叠加控制</h4>
+
+            <!-- 透明度 -->
+            <div class="ctrl-block">
+              <div class="ctrl-head">
+                <span>透明度</span>
+                <span class="mono">{{ posOpacity }}%</span>
+              </div>
+              <input type="range" min="10" max="100" step="5"
+                     v-model.number="posOpacity" class="slider" />
+            </div>
+
+            <!-- 旋转 -->
+            <div class="ctrl-block">
+              <div class="ctrl-head">
+                <span>旋转角度</span>
+                <span class="mono">{{ posRotate.toFixed(1) }}°</span>
+              </div>
+              <input type="range" min="-180" max="180" step="0.5"
+                     v-model.number="posRotate" class="slider" />
+              <div class="rotate-quick">
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = 0">0°</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate + 90 + 540) % 360 - 180">+90°</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate - 90 + 540) % 360 - 180">-90°</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = 180">180°</button>
+              </div>
+            </div>
+
+            <!-- 缩放 (整 stack) -->
+            <div class="ctrl-block">
+              <div class="ctrl-head">
+                <span>整体缩放</span>
+                <span class="mono">{{ Math.round(posScale * 100) }}%</span>
+              </div>
+              <input type="range" min="0.2" max="3" step="0.01"
+                     v-model.number="posScale" class="slider" />
+              <div class="rotate-quick">
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = 1">1×</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.max(0.2, posScale - 0.05)">−5%</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.min(3, posScale + 0.05)">+5%</button>
+              </div>
+              <p class="muted sm panel-note">
+                按 Step 2 比例尺 (1 px = {{ pixelsPerMeter ? (1/pixelsPerMeter).toFixed(3) : '—' }} m) 计算图纸物理大小, 再按整体缩放微调
+              </p>
+            </div>
+
+            <!-- 微调 (键盘步长 = 0.5m, Shift+方向 = 5m) -->
+            <div class="ctrl-block">
+              <div class="ctrl-head"><span>位置微调</span></div>
+              <div class="nudge-grid">
+                <span></span>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(0, -1)" title="向北 0.5m">↑</button>
+                <span></span>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(-1, 0)" title="向西 0.5m">←</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="recenterToArea" title="重置到区域中心">●</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(1, 0)" title="向东 0.5m">→</button>
+                <span></span>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="nudgePos(0, 1)" title="向南 0.5m">↓</button>
+                <span></span>
+              </div>
+            </div>
+
+            <!-- 显隐 -->
+            <div class="ctrl-block">
+              <div class="ctrl-head"><span>显示</span></div>
+              <label class="ctrl-check">
+                <input type="checkbox" v-model="posShowCenter" />
+                显示中心十字标
+              </label>
+              <label class="ctrl-check">
+                <input type="checkbox" v-model="posShowBoundary" @change="redrawAreaBoundary" />
+                显示原边界多边形 (P3 绘制)
+              </label>
+            </div>
+
+            <!-- 重置 -->
+            <div class="ctrl-block">
+              <button class="ctrl ctrl-ghost ctrl-sm full" @click="resetPositionFromOriginal">
+                <RefreshCw :size="12" /> 重置为初始 (按 Step 2 比例尺)
+              </button>
+              <button class="ctrl ctrl-ghost ctrl-sm full" @click="recenterToArea">
+                <MapPin :size="12" /> 平移到区域中心
+              </button>
+            </div>
+          </aside>
+        </div>
+      </div>
     </div>
 
     <!-- 底栏 (仅状态信息, 按钮已迁移到顶栏) -->
@@ -884,8 +1038,9 @@ const emit = defineEmits(['done', 'cancel'])
 const STEPS = [
   { key: 'upload',   label: '上传图纸' },
   { key: 'scale',    label: '基准比例 + 参考点' },
-  { key: 'crop',     label: '选框 + 地图定位' },
+  { key: 'crop',     label: '选框' },
   { key: 'align',    label: '上下层对齐' },
+  { key: 'position', label: '地图位置' },
 ]
 
 const step = ref(1)
@@ -932,9 +1087,10 @@ function showToast(msg, type = 'success') {
 const canNext = computed(() => {
   if (step.value === 1) return successCount.value > 0
   if (step.value === 2) return pixelsPerMeter.value != null && anchorPoint.value != null
-  // Step 3: 选框可选 (不设 = 用全图), 但绘制中不允许跳走; 且地图已就绪
-  if (step.value === 3) return (cropMode.value !== 'draw' || drawPts.value.length === 0) && step5MapReady.value
-  if (step.value === 4) return true
+  // Step 3: 选框可选 (不设 = 用全图), 但绘制中不允许跳走
+  if (step.value === 3) return cropMode.value !== 'draw' || drawPts.value.length === 0
+  if (step.value === 4) return true   // 占位, P4.5
+  return false
 })
 
 // ── Step 1: 上传 ──
@@ -1372,7 +1528,7 @@ const midpoints = computed(() => {
   return result
 })
 
-watch(step, async (n, o) => {
+watch(step, async (n) => {
   if (n === 3) {
     if (!cropFloorId.value && floorsSorted.value.length) {
       cropFloorId.value = floorsSorted.value[0].id
@@ -1384,13 +1540,6 @@ watch(step, async (n, o) => {
         cropMap[f.id] = null  // 留空, 用户主动设置
       }
     }
-    // 合并: 前置 Step 5 地图初始化
-    loadPositionFromArea()
-    await nextTick()
-    await initStep5Map()
-    await loadOverlayImage()
-  } else if (o === 3) {
-    destroyStep5Map()
   }
 })
 
@@ -2058,31 +2207,6 @@ const overlayStyle = computed(() => {
   }
 })
 
-// 区域边界多边形逆投影：地理坐标 → 图纸像素坐标，用于选框画布参考线
-const projectedBoundary = computed(() => {
-  const bp = props.area?.boundaryPolygon
-  if (!Array.isArray(bp) || bp.length < 3) return null
-  if (!posSw.value || !posNe.value) return null
-  const centerLng = (posSw.value[0] + posNe.value[0]) / 2
-  const centerLat = (posSw.value[1] + posNe.value[1]) / 2
-  const spanLng = posNe.value[0] - posSw.value[0]
-  const spanLat = posNe.value[1] - posSw.value[1]
-  if (!spanLng || !spanLat) return null
-  const a = -posRotate.value * Math.PI / 180
-  const cosA = Math.cos(a), sinA = Math.sin(a)
-  const W = cropImgW.value || 1000
-  const H = cropImgH.value || 1000
-  return bp.map(pt => {
-    const lng = Array.isArray(pt) ? pt[0] : pt.lng
-    const lat = Array.isArray(pt) ? pt[1] : pt.lat
-    const xn = (lng - centerLng) / spanLng
-    const yn = -(lat - centerLat) / spanLat
-    const xr = xn * cosA - yn * sinA
-    const yr = xn * sinA + yn * cosA
-    return { x: (xr + 0.5) * W, y: (yr + 0.5) * H }
-  })
-})
-
 // 米 ↔ 经纬度 (近似, 球面投影 in metric)
 function metersToLat(m) { return m / 111319.5 }
 function metersToLng(m, lat) { return m / (111319.5 * Math.cos(lat * Math.PI / 180)) }
@@ -2334,9 +2458,21 @@ async function persistAreaPosition() {
   }
 }
 
+// 进入 Step 5 时初始化 + 离开时销毁
+watch(step, async (n, o) => {
+  if (n === 5) {
+    loadPositionFromArea()
+    await nextTick()
+    await initStep5Map()
+    await loadOverlayImage()
+  } else if (o === 5) {
+    destroyStep5Map()
+  }
+})
+
 // posShowBoundary 切换时重画
 watch(posShowBoundary, () => {
-  if (step.value === 3 && step5Map) drawAreaBoundary()
+  if (step.value === 5 && step5Map) drawAreaBoundary()
 })
 
 // Step 4 → 5 转换前持久化每楼层的 align_anchor + align_offset
@@ -2455,7 +2591,6 @@ async function nextStep() {
   }
   if (step.value === 3) {
     try { await persistAllCrops() } catch { return }
-    try { await persistAreaPosition() } catch { return }
   }
   if (step.value === 4) {
     try { await persistAllAlignments() } catch { return }
@@ -2616,6 +2751,10 @@ function onCancel() {
   emit('cancel')
 }
 async function onFinish() {
+  // Step 5 完成时持久化 area 位置 (bounds + layerTransform)
+  if (step.value === 5) {
+    try { await persistAreaPosition() } catch { return }
+  }
   emit('done', floors.value)
 }
 </script>
@@ -3465,56 +3604,4 @@ async function onFinish() {
 @media (max-width: 1100px) {
   .step5-body { grid-template-columns: 1fr 270px; }
 }
-
-/* Step 3 合并布局 */
-.step3-merged {
-  display: grid;
-  grid-template-columns: 220px 1fr 380px;
-  gap: 12px;
-  flex: 1; min-height: 0;
-  padding: 12px 20px;
-}
-.step3-canvas-col {
-  display: flex; flex-direction: column;
-  gap: 8px; min-height: 0;
-}
-.step3-canvas-col .scale-viewer { flex: 1; min-height: 0; }
-.step3-crop-bar {
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  padding: 8px 10px;
-  background: var(--surface);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  flex-shrink: 0;
-}
-.crop-bar-group {
-  display: flex; align-items: center; gap: 6px;
-}
-.crop-bar-group + .crop-bar-group {
-  padding-left: 8px;
-  border-left: 1px solid var(--border-light);
-}
-.ctrl-active {
-  background: var(--primary-light, rgba(59,130,246,0.1)) !important;
-  color: var(--primary, #3b82f6) !important;
-  border-color: var(--primary, #3b82f6) !important;
-}
-.step3-map-col {
-  display: flex; flex-direction: column;
-  gap: 8px; min-height: 0;
-  background: var(--surface);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-.step3-pos-panel {
-  padding: 10px 12px;
-  display: flex; flex-direction: column; gap: 8px;
-  border-top: 1px solid var(--border-light);
-  flex-shrink: 0;
-}
-.pos-row {
-  display: flex; align-items: center; gap: 8px;
-}
-.pos-row .slider.flex1 { flex: 1; }
 </style>
