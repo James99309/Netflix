@@ -83,6 +83,15 @@
       <!-- 右: 共享主地图 -->
       <section class="panel panel-map">
         <div ref="mapEl" class="map-canvas"></div>
+        <!-- 图纸叠加层（layerTransform 已保存的区域）-->
+        <div v-for="ov in overlayPositions" :key="ov.areaId"
+             class="map-floor-overlay"
+             :style="ov.style">
+          <img :src="ov.imgUrl"
+               :style="{ transform: `rotate(${ov.rotate}deg)`, opacity: ov.opacity }"
+               class="map-floor-overlay-img"
+               draggable="false" />
+        </div>
         <div v-if="!areas.length && !loading" class="map-overlay-empty muted">
           <MapPin :size="40" />
           <p>暂无区域可展示</p>
@@ -134,6 +143,67 @@ function showToast(msg, type = 'success') {
   toast.msg = msg; toast.type = type; toast.visible = true
 }
 
+// ── 图纸叠加层 ──
+const mapTick = ref(0)
+const areaOverlays = ref(new Map())   // areaId → { imgUrl, sw, ne, rotate, opacity }
+const overlayPositions = computed(() => {
+  void mapTick.value
+  if (!map || !window.AMap) return []
+  const result = []
+  for (const [areaId, od] of areaOverlays.value) {
+    const sw = map.lngLatToContainer(new window.AMap.LngLat(od.sw[0], od.sw[1]))
+    const ne = map.lngLatToContainer(new window.AMap.LngLat(od.ne[0], od.ne[1]))
+    const left = Math.min(sw.x, ne.x)
+    const top  = Math.min(sw.y, ne.y)
+    const w    = Math.abs(ne.x - sw.x)
+    const h    = Math.abs(ne.y - sw.y)
+    result.push({
+      areaId,
+      imgUrl:  od.imgUrl,
+      rotate:  od.rotate || 0,
+      opacity: od.opacity != null ? od.opacity / 100 : 0.7,
+      style:   { position: 'absolute', left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', pointerEvents: 'none', zIndex: 50 },
+    })
+  }
+  return result
+})
+
+async function loadAreaOverlays() {
+  const token = localStorage.getItem('netflex_token')
+  for (const area of areas.value) {
+    const lt = area.layerTransform
+    if (!Array.isArray(lt?.sw) || !Array.isArray(lt?.ne)) continue
+    const floors = area.floors || []
+    if (!floors.length) continue
+    if (areaOverlays.value.has(area.id)) continue   // 已加载跳过
+    const sorted = [...floors].sort((a, b) => (a.floor_num ?? 999) - (b.floor_num ?? 999))
+    const basis = sorted.find(f => f.floor_num === 1) || sorted[0]
+    if (!basis) continue
+    try {
+      const resp = await fetch(`/api/floors/${basis.id}/image`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
+      if (!resp.ok) continue
+      const blob = await resp.blob()
+      const imgUrl = URL.createObjectURL(blob)
+      const next = new Map(areaOverlays.value)
+      next.set(area.id, { imgUrl, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, opacity: lt.opacity ?? 70 })
+      areaOverlays.value = next
+    } catch { /* skip */ }
+  }
+}
+
+function refreshAreaOverlay(area) {
+  // 更新单个区域的叠加层坐标（wizard 关闭后调用）
+  const lt = area?.layerTransform
+  if (!lt?.sw || !lt?.ne) return
+  if (!areaOverlays.value.has(area.id)) return   // 图片未加载，走 loadAreaOverlays 流程
+  const next = new Map(areaOverlays.value)
+  const existing = next.get(area.id)
+  next.set(area.id, { ...existing, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, opacity: lt.opacity ?? 70 })
+  areaOverlays.value = next
+}
+
 // ── 加载 ──
 async function loadAreas() {
   loading.value = true
@@ -154,6 +224,7 @@ async function loadAreas() {
     if (areas.value.length && openAreas.size === 0) openAreas.add(areas.value[0].id)
     await nextTick()
     drawAllPolygons()
+    loadAreaOverlays()
     if (areas.value.length && !selectedAreaId.value) {
       selectArea(areas.value[0], { skipFly: true })
     }
@@ -198,6 +269,8 @@ function initMap() {
     center: [121.473701, 31.230416],
     viewMode: '2D',
   })
+  map.on('mapmove', () => { mapTick.value++ })
+  map.on('zoomchange', () => { mapTick.value++ })
 }
 
 function drawAllPolygons() {
@@ -274,7 +347,16 @@ function onEditFloors(a) {
 function onFloorWizardCancel() { floorWizardArea.value = null }
 async function onFloorWizardDone(addedFloors) {
   showToast(`楼层编辑已保存`, 'success')
+  const editedId = floorWizardArea.value?.id
   floorWizardArea.value = null
+  // 清除旧叠加层缓存，让 loadAreas → loadAreaOverlays 重新拉取最新 layerTransform
+  if (editedId) {
+    const next = new Map(areaOverlays.value)
+    const old = next.get(editedId)
+    if (old?.imgUrl) URL.revokeObjectURL(old.imgUrl)
+    next.delete(editedId)
+    areaOverlays.value = next
+  }
   await loadAreas()
 }
 function onSelectFloor(a, f) { selectArea(a) /* P4 后续: 加载平面图叠加 */ }
@@ -310,6 +392,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (map) { map.destroy(); map = null }
   polygons.clear()
+  for (const od of areaOverlays.value.values()) {
+    if (od.imgUrl) URL.revokeObjectURL(od.imgUrl)
+  }
+  areaOverlays.value = new Map()
 })
 </script>
 
@@ -451,6 +537,16 @@ onBeforeUnmount(() => {
   padding: 0;
 }
 .map-canvas { width: 100%; height: 100%; }
+.map-floor-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 50;
+}
+.map-floor-overlay-img {
+  width: 100%; height: 100%;
+  display: block;
+  transform-origin: center center;
+}
 .map-overlay-empty {
   position: absolute; inset: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
