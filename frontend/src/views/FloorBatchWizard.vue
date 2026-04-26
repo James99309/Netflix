@@ -1299,6 +1299,16 @@ watch(step, async (n) => {
       basisFloorId.value = lvl1 ? lvl1.id : floorsSorted.value[0].id
     }
     if (basisFloorId.value) await loadBasisImage()
+    // 恢复已保存的比例尺标注 (重新编辑时 scaleP1/P2 为空，从 ruler_data 补回)
+    const bf = floors.value.find(f => f.id === basisFloorId.value)
+    if (bf?.ruler_data && !scaleP1.value) {
+      const rd = bf.ruler_data
+      if (rd.p1 && rd.p2) {
+        scaleP1.value = rd.p1
+        scaleP2.value = rd.p2
+        scaleMetersInput.value = String(rd.meters ?? '')
+      }
+    }
   } else {
     // 离开 Step 2: 不释放 url, 用户回来还要看
   }
@@ -2206,20 +2216,22 @@ function computeInitialBoundsFromBasis() {
   if (!Array.isArray(center) || center.length < 2) return
   const basis = basisFloor.value
   let halfWm = 50, halfHm = 50
+  // 优先用当前 wizard 实测的 pixelsPerMeter，回退到 DB 存储的 basis.scale
+  const _ppm = pixelsPerMeter.value || basis?.scale || null
   const _poly = basis?.crop_polygon
-  if (_poly?.length && pixelsPerMeter.value) {
-    // crop_polygon 是 [{x,y},...] 格式，优先用其 bounding box 确定图纸物理尺寸
+  if (_poly?.length && _ppm) {
+    // crop_polygon [{x,y},...] bounding box → 图纸物理尺寸
     const xs = _poly.map(p => (p.x ?? p[0]) || 0)
     const ys = _poly.map(p => (p.y ?? p[1]) || 0)
     const bboxW = Math.max(...xs) - Math.min(...xs)
     const bboxH = Math.max(...ys) - Math.min(...ys)
     if (bboxW > 0 && bboxH > 0) {
-      halfWm = (bboxW / pixelsPerMeter.value) / 2
-      halfHm = (bboxH / pixelsPerMeter.value) / 2
+      halfWm = (bboxW / _ppm) / 2
+      halfHm = (bboxH / _ppm) / 2
     }
-  } else if (basis?.image_width && basis?.image_height && pixelsPerMeter.value) {
-    halfWm = (basis.image_width / pixelsPerMeter.value) / 2
-    halfHm = (basis.image_height / pixelsPerMeter.value) / 2
+  } else if (basis?.image_width && basis?.image_height && _ppm) {
+    halfWm = (basis.image_width / _ppm) / 2
+    halfHm = (basis.image_height / _ppm) / 2
   }
   const dLat = metersToLat(halfHm)
   const dLng = metersToLng(halfWm, center[1])
