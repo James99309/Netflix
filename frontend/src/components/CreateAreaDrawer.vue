@@ -651,15 +651,37 @@ async function submit() {
       form.center = [cx, cy]
     }
     if (isEdit.value) {
-      // 若已完成室内地图定位且边界发生变化，提示用户需重新校准
-      if (props.editingArea.layerTransform) {
-        const origPoly = props.editingArea.boundaryPolygon || []
-        const polyChanged = form.polygon.length !== origPoly.length ||
-          form.polygon.some((p, i) => p[0] !== origPoly[i]?.[0] || p[1] !== origPoly[i]?.[1])
-        if (polyChanged) {
-          submitting.value = false
-          if (!confirm('此区域已完成室内地图定位，修改边界后地图叠加层显示可能出现偏差。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。确认继续保存？')) return
-          submitting.value = true
+      // 若室内地图已定位，检测新边界是否导致叠加层异常裁剪（部分重叠或完全分离）
+      if (props.editingArea.layerTransform && form.polygon.length >= 3) {
+        const lt = props.editingArea.layerTransform
+        if (lt.sw && lt.ne) {
+          const sw = lt.sw, ne = lt.ne
+          const corners = [sw, ne, [sw[0], ne[1]], [ne[0], sw[1]]]
+          const pip = (pt, poly) => {
+            let inside = false
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+              const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1]
+              if (((yi > pt[1]) !== (yj > pt[1])) && (pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi))
+                inside = !inside
+            }
+            return inside
+          }
+          const insideCount = corners.filter(c => pip(c, form.polygon)).length
+          // 部分重叠：叠加层跨越边界边缘，产生异常裁剪
+          const partialOverlap = insideCount > 0 && insideCount < 4
+          // 完全分离：4角全在外且边界重心不在叠加层范围内（两者无交集）
+          const bcx = form.polygon.reduce((s, p) => s + p[0], 0) / form.polygon.length
+          const bcy = form.polygon.reduce((s, p) => s + p[1], 0) / form.polygon.length
+          const centroidInOverlay = bcx >= sw[0] && bcx <= ne[0] && bcy >= sw[1] && bcy <= ne[1]
+          const disjoint = insideCount === 0 && !centroidInOverlay
+          if (partialOverlap || disjoint) {
+            submitting.value = false
+            const msg = disjoint
+              ? '新边界与室内地图叠加层完全不重叠，保存后地图上将看不到室内地图。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。确认继续保存？'
+              : '新边界边缘穿过了室内地图叠加层，保存后地图显示将被异常裁剪。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。确认继续保存？'
+            if (!confirm(msg)) return
+            submitting.value = true
+          }
         }
       }
       // 编辑现有区域: 一次 PUT 把 name/center/boundaryPolygon 全更新
