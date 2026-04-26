@@ -51,6 +51,9 @@
                 <button class="btn-icon-mini" @click.stop="onEditFloors(a)" title="楼层编辑 (新建/修改楼层数据)">
                   <Layers :size="12" />
                 </button>
+                <button class="btn-icon-mini btn-danger" @click.stop="onDeleteArea(a)" title="删除区域">
+                  <Trash2 :size="12" />
+                </button>
               </div>
 
               <!-- 楼层子列表 -->
@@ -115,7 +118,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import {
-  Plus, Pencil, Building2, Layers, MapPin, ChevronRight, ChevronDown,
+  Plus, Pencil, Trash2, Building2, Layers, MapPin, ChevronRight, ChevronDown,
 } from 'lucide-vue-next'
 import { api } from '../api'
 import NfToast from '../components/NfToast.vue'
@@ -385,6 +388,22 @@ async function onAreaUpdated(id) {
   const updated = areas.value.find(a => a.id === id)
   if (updated) selectArea(updated)
 }
+async function onDeleteArea(a) {
+  const floorCount = (a.floors || []).length
+  const msg = floorCount > 0
+    ? `确认删除区域「${a.name}」？该区域包含 ${floorCount} 个楼层及其上传图纸，删除后不可恢复。`
+    : `确认删除区域「${a.name}」？此操作不可恢复。`
+  if (!confirm(msg)) return
+  try {
+    await api.delete(`/api/areas/${a.id}`)
+    showToast('区域已删除', 'success')
+    if (selectedAreaId.value === a.id) selectedAreaId.value = null
+    openAreas.delete(a.id)
+    await loadAreas()
+  } catch (e) {
+    showToast(e.message || '删除失败', 'error')
+  }
+}
 
 // 向导关闭后, layout 从 display:none 恢复, AMap 容器尺寸可能未自动刷
 watch(floorWizardArea, async (n, o) => {
@@ -541,6 +560,10 @@ onBeforeUnmount(() => {
 .btn-icon-mini:hover {
   background: var(--white); box-shadow: 0 0 0 1px var(--border-light);
   color: var(--text);
+}
+.btn-icon-mini.btn-danger:hover {
+  background: #fee2e2; color: #dc2626;
+  box-shadow: 0 0 0 1px #fca5a5;
 }
 
 /* ── 右侧地图 ── */

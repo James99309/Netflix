@@ -107,7 +107,7 @@ def delete_area(area_id):
     `devices.area_id` / `devices.floor_id` 出现孤立行，pg_dump 带出来
     新实例初始化时 FK 校验失败（见 测试问题及建议记录.md 2026-04-15）。
     改为软删：devices.area_id 保持不变（前端查询走软删过滤），
-    图片文件保留以便将来恢复——真正的磁盘清理走后台任务。
+    删除区域时级联物理删除所有楼层图纸文件。
     """
     area = _get_active_area_or_404(area_id)
 
@@ -121,9 +121,10 @@ def delete_area(area_id):
 
     now = datetime.now(timezone.utc)
     area.deleted_at = now
-    # 同步软删未删的 floor
+    # 级联软删未删的 floor，同时物理删除图纸文件
     for floor in area.floors:
         if floor.deleted_at is None:
+            delete_floor_image(floor)
             floor.deleted_at = now
     db.session.commit()
     return jsonify({'ok': True})
@@ -266,7 +267,7 @@ def get_floor_source(floor_id):
 @bp.route('/api/floors/<int:floor_id>', methods=['DELETE'])
 @login_required
 def delete_floor(floor_id):
-    """软删除楼层。图片文件保留，不再物理删 Floor 行。"""
+    """软删除楼层，同时物理删除图纸文件。"""
     floor = _get_active_floor_or_404(floor_id)
     # 还有未软删的设备绑在这层 → 拒绝
     bound = Device.query.filter(
@@ -275,6 +276,7 @@ def delete_floor(floor_id):
     ).first()
     if bound:
         return jsonify({'error': f'仍有设备「{bound.name}」绑定在本楼层，无法删除'}), 400
+    delete_floor_image(floor)
     floor.deleted_at = datetime.now(timezone.utc)
     db.session.commit()
     return jsonify({'ok': True})
