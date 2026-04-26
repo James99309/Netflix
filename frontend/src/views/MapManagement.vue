@@ -88,7 +88,7 @@
              class="map-floor-overlay"
              :style="ov.style">
           <img :src="ov.imgUrl"
-               :style="{ transform: `rotate(${ov.rotate}deg)`, opacity: ov.opacity }"
+               :style="{ transform: `rotate(${ov.rotate}deg)` }"
                class="map-floor-overlay-img"
                draggable="false" />
         </div>
@@ -157,12 +157,23 @@ const overlayPositions = computed(() => {
     const top  = Math.min(sw.y, ne.y)
     const w    = Math.abs(ne.x - sw.x)
     const h    = Math.abs(ne.y - sw.y)
+    // clip-path: boundary polygon 各顶点换算为叠加 div 内的百分比坐标
+    let clipPath = 'none'
+    const bp = od.boundaryPolygon
+    if (Array.isArray(bp) && bp.length >= 3 && w > 0 && h > 0) {
+      const pts = bp.map(p => {
+        const ll = map.lngLatToContainer(new window.AMap.LngLat(p[0], p[1]))
+        const cx = ((ll.x - left) / w * 100).toFixed(2)
+        const cy = ((ll.y - top) / h * 100).toFixed(2)
+        return `${cx}% ${cy}%`
+      })
+      clipPath = `polygon(${pts.join(', ')})`
+    }
     result.push({
       areaId,
       imgUrl:  od.imgUrl,
       rotate:  od.rotate || 0,
-      opacity: od.opacity != null ? od.opacity / 100 : 0.7,
-      style:   { position: 'absolute', left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', pointerEvents: 'none', zIndex: 50 },
+      style:   { position: 'absolute', left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', pointerEvents: 'none', zIndex: 50, clipPath },
     })
   }
   return result
@@ -187,7 +198,7 @@ async function loadAreaOverlays() {
       const blob = await resp.blob()
       const imgUrl = URL.createObjectURL(blob)
       const next = new Map(areaOverlays.value)
-      next.set(area.id, { imgUrl, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, opacity: lt.opacity ?? 70 })
+      next.set(area.id, { imgUrl, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, boundaryPolygon: area.boundaryPolygon || [] })
       areaOverlays.value = next
     } catch { /* skip */ }
   }
@@ -200,7 +211,7 @@ function refreshAreaOverlay(area) {
   if (!areaOverlays.value.has(area.id)) return   // 图片未加载，走 loadAreaOverlays 流程
   const next = new Map(areaOverlays.value)
   const existing = next.get(area.id)
-  next.set(area.id, { ...existing, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, opacity: lt.opacity ?? 70 })
+  next.set(area.id, { ...existing, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, boundaryPolygon: area.boundaryPolygon || [] })
   areaOverlays.value = next
 }
 
