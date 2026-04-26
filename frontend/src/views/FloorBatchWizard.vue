@@ -1493,6 +1493,7 @@ const cropStageStyle = computed(() => ({
 
 // 每层独立的 crop polygon: { floorId: [{x,y},...] }
 const cropMap = reactive({})
+const originalCropHad = new Set()   // 进入 Step 3 时 DB 已有 crop 的楼层 ID
 const cropMode = ref('idle')   // 'idle' | 'rect' | 'draw' | 'edit'
 const drawPts = ref([])        // 多边形绘制中的点
 const hoverPt2 = ref(null)
@@ -1550,9 +1551,13 @@ watch(step, async (n) => {
       cropFloorId.value = floorsSorted.value[0].id
     }
     if (cropFloorId.value) await loadCropImage()
-    // 默认: 没有 crop 的层用全图矩形
+    // 记录哪些楼层 DB 已有 crop_polygon，用于 persistAllCrops 清空持久化
+    originalCropHad.clear()
     for (const f of floorsSorted.value) {
-      if (!cropMap[f.id]) {
+      if (Array.isArray(f.crop_polygon) && f.crop_polygon.length >= 3) {
+        originalCropHad.add(f.id)
+        if (!cropMap[f.id]) cropMap[f.id] = f.crop_polygon.map(p => ({ x: p.x ?? p[0], y: p.y ?? p[1] }))
+      } else if (!cropMap[f.id]) {
         cropMap[f.id] = null  // 留空, 用户主动设置
       }
     }
@@ -1954,11 +1959,17 @@ const currentFloorAlignName = computed(() => {
 
 // 阈值变化时, 重新校验已确认的楼层是否仍达标
 watch(alignThresholdM, () => {
+  const invalidated = []
   for (const fid of Array.from(confirmedAlignSet)) {
     const m = offsetMetersForFloor(fid)
     if (m == null || m > alignThresholdM.value) {
       confirmedAlignSet.delete(fid)
+      const f = floorsSorted.value.find(x => x.id === fid)
+      if (f) invalidated.push(f.name)
     }
+  }
+  if (invalidated.length) {
+    showToast(`阈值变化，以下楼层确认失效：${invalidated.join('、')}`, 'error')
   }
 })
 
@@ -2567,6 +2578,9 @@ async function persistAllCrops() {
     const poly = cropMap[f.id]
     if (poly && poly.length >= 3) {
       tasks.push(api.put(`/api/floors/${f.id}`, { crop_polygon: poly }))
+    } else if ((!poly || poly.length < 3) && originalCropHad.has(f.id)) {
+      // 原来有 crop，现在被清空 → 显式写 null
+      tasks.push(api.put(`/api/floors/${f.id}`, { crop_polygon: null }))
     }
   }
   if (tasks.length === 0) return

@@ -644,6 +644,12 @@ async function submit() {
   submitting.value = true
   submitError.value = ''
   try {
+    // 多边形有效时，用几何重心覆盖 form.center（比手动点击更准确）
+    if (form.polygon.length >= 3) {
+      const cx = form.polygon.reduce((s, p) => s + p[0], 0) / form.polygon.length
+      const cy = form.polygon.reduce((s, p) => s + p[1], 0) / form.polygon.length
+      form.center = [cx, cy]
+    }
     if (isEdit.value) {
       // 编辑现有区域: 一次 PUT 把 name/center/boundaryPolygon 全更新
       const id = props.editingArea.id
