@@ -2240,19 +2240,16 @@ function computeInitialBoundsFromBasis() {
 }
 
 function loadPositionFromArea() {
-  // 二次进入: 已有 area.bounds → 用之
-  const b = props.area?.bounds
-  if (b?.sw && b?.ne && Array.isArray(b.sw) && Array.isArray(b.ne)) {
-    posSw.value = [b.sw[0], b.sw[1]]
-    posNe.value = [b.ne[0], b.ne[1]]
+  // 叠加层 sw/ne 存在 layerTransform 中 (area.bounds 是区域地理范围，不能混用)
+  const lt = props.area?.layerTransform || {}
+  if (Array.isArray(lt.sw) && lt.sw.length === 2 && Array.isArray(lt.ne) && lt.ne.length === 2) {
+    posSw.value = lt.sw
+    posNe.value = lt.ne
   } else {
     computeInitialBoundsFromBasis()
   }
-  const lt = props.area?.layerTransform || {}
   if (typeof lt.opacity === 'number') posOpacity.value = lt.opacity
   if (typeof lt.rotate  === 'number') posRotate.value  = lt.rotate
-  // posScale 是 UI slider, 不从持久化 layerTransform.scale 恢复
-  // (因 scale 已 bake 进 sw/ne, 每次进入都从 1.0 起)
   posScale.value = 1
   _scaleApplied = 1
 }
@@ -2297,10 +2294,24 @@ async function initStep5Map() {
 }
 
 function fitMapToArea() {
-  if (!step5Map || !posSw.value || !posNe.value) return
-  const sw = new window.AMap.LngLat(posSw.value[0], posSw.value[1])
-  const ne = new window.AMap.LngLat(posNe.value[0], posNe.value[1])
-  step5Map.setBounds(new window.AMap.Bounds(sw, ne), false, [60, 60, 60, 60])
+  if (!step5Map) return
+  // 优先 boundaryPolygon，次选 area.bounds（区域地理范围），fallback 叠加层坐标
+  const bp = props.area?.boundaryPolygon
+  const ab = props.area?.bounds
+  if (Array.isArray(bp) && bp.length >= 3) {
+    const lngs = bp.map(p => p[0]), lats = bp.map(p => p[1])
+    const sw = new window.AMap.LngLat(Math.min(...lngs), Math.min(...lats))
+    const ne = new window.AMap.LngLat(Math.max(...lngs), Math.max(...lats))
+    step5Map.setBounds(new window.AMap.Bounds(sw, ne), false, [80, 60, 80, 60])
+  } else if (ab?.sw && ab?.ne) {
+    const sw = new window.AMap.LngLat(ab.sw[0], ab.sw[1])
+    const ne = new window.AMap.LngLat(ab.ne[0], ab.ne[1])
+    step5Map.setBounds(new window.AMap.Bounds(sw, ne), false, [80, 60, 80, 60])
+  } else if (posSw.value && posNe.value) {
+    const sw = new window.AMap.LngLat(posSw.value[0], posSw.value[1])
+    const ne = new window.AMap.LngLat(posNe.value[0], posNe.value[1])
+    step5Map.setBounds(new window.AMap.Bounds(sw, ne), false, [80, 60, 80, 60])
+  }
 }
 
 function drawAreaBoundary() {
@@ -2434,12 +2445,11 @@ async function persistAreaPosition() {
   }
   try {
     await api.put(`/api/areas/${props.area.id}`, {
-      bounds: { sw: posSw.value, ne: posNe.value },
       layerTransform: {
+        sw:      posSw.value,
+        ne:      posNe.value,
         opacity: posOpacity.value,
         rotate:  posRotate.value,
-        scale:   100,    // 已 bake 进 sw/ne
-        x: 0, y: 0,
       },
     })
   } catch (e) {
