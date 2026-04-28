@@ -669,6 +669,37 @@
                 </p>
               </div>
 
+              <!-- Item 5: 批量复制锚点 (仅非基准层 + 已设锚点时显示) -->
+              <div v-if="alignFloorId !== basisFloorId && alignAnchorMap[alignFloorId]" class="tool-group batch-align-card">
+                <h4><Layers :size="13" /> 批量复制锚点</h4>
+                <p class="muted sm" style="margin:0 0 6px;line-height:1.4">
+                  把本层 anchor + 微调偏移复制到目标层. 目标层进入 <strong>待确认</strong> 状态, 你可逐层检查并微调后锁定.
+                </p>
+                <div class="sync-mode-row">
+                  <label class="sync-mode-radio"><input type="radio" v-model="alignSyncMode" value="range" /> 范围</label>
+                  <label class="sync-mode-radio"><input type="radio" v-model="alignSyncMode" value="select" /> 多选</label>
+                  <label class="sync-mode-radio"><input type="radio" v-model="alignSyncMode" value="all" /> 全部</label>
+                </div>
+                <div v-if="alignSyncMode === 'range'" class="sync-range-row">
+                  <input type="number" v-model.number="alignRangeFrom" placeholder="从" class="ctrl ctrl-input ctrl-sm sync-num" />
+                  <span class="muted sm">至</span>
+                  <input type="number" v-model.number="alignRangeTo" placeholder="到" class="ctrl ctrl-input ctrl-sm sync-num" />
+                  <span class="muted sm">F</span>
+                </div>
+                <div v-if="alignSyncMode === 'select'" class="sync-select-list">
+                  <label v-for="f in eligibleAlignTargets" :key="f.id" class="sync-check">
+                    <input type="checkbox" :value="f.id" v-model="alignSyncTargets" />
+                    {{ f.name }}<span v-if="f.floor_num != null" class="muted sm"> ({{ f.floor_num }}F)</span>
+                  </label>
+                  <div v-if="!eligibleAlignTargets.length" class="muted sm">没有可作为目标的楼层</div>
+                </div>
+                <button class="ctrl ctrl-primary ctrl-sm full"
+                        :disabled="!computedAlignSyncTargets.length"
+                        @click="applyAlignToTargets">
+                  <Layers :size="12" /> 复制到 {{ computedAlignSyncTargets.length }} 层
+                </button>
+              </div>
+
               <!-- 数据 + 清空 -->
               <div class="tool-group">
                 <h4>数据</h4>
@@ -853,6 +884,11 @@
               <div class="batch-head">
                 <Layers :size="14" /> 批量同步
               </div>
+              <!-- Item 6: 对齐组约束 toggle -->
+              <label class="batch-constraint">
+                <input type="checkbox" v-model="cropSameAlignGroup" />
+                <span class="sm">仅同对齐组 (避免错层裁切)</span>
+              </label>
               <div class="batch-quick-row">
                 <button class="ctrl ctrl-ghost sm" @click="selectAllCropTargets">全选</button>
                 <button class="ctrl ctrl-ghost sm" @click="cropSyncTargets = []">清空</button>
@@ -1619,6 +1655,9 @@ const cropStageStyle = computed(() => ({
   transformOrigin: 'top left',
 }))
 
+// Item 6: 批量裁切是否限制同对齐组 (默认 ON, 避免错层裁切)
+const cropSameAlignGroup = ref(true)
+
 // 每层独立的 crop polygon: { floorId: [{x,y},...] }
 const cropMap = reactive({})
 const originalCropHad = new Set()   // 进入 Step 3 时 DB 已有 crop 的楼层 ID
@@ -1792,17 +1831,32 @@ function copyBasisCrop() {
   cropMode.value = 'edit'
 }
 
-// Q2: 选择性批量同步选框
+// Q2: 选择性批量同步选框 (Item 6: 受对齐组约束)
 function selectAllCropTargets() {
-  cropSyncTargets.value = floorsSorted.value.filter(f => f.id !== cropFloorId.value).map(f => f.id)
+  let candidates = floorsSorted.value.filter(f => f.id !== cropFloorId.value)
+  if (cropSameAlignGroup.value && cropFloorId.value) {
+    const srcBasis = getAlignmentBasis(cropFloorId.value)
+    const before = candidates.length
+    candidates = candidates.filter(f => getAlignmentBasis(f.id) === srcBasis)
+    const filtered = before - candidates.length
+    if (filtered > 0) showToast(`已排除 ${filtered} 个跨对齐组的楼层`, 'info')
+  }
+  cropSyncTargets.value = candidates.map(f => f.id)
 }
 function selectCropRange() {
   const from = cropRangeFrom.value, to = cropRangeTo.value
   if (from == null || to == null) return
   const [lo, hi] = [Math.min(from, to), Math.max(from, to)]
-  cropSyncTargets.value = floorsSorted.value
+  let candidates = floorsSorted.value
     .filter(f => f.id !== cropFloorId.value && f.floor_num != null && f.floor_num >= lo && f.floor_num <= hi)
-    .map(f => f.id)
+  if (cropSameAlignGroup.value && cropFloorId.value) {
+    const srcBasis = getAlignmentBasis(cropFloorId.value)
+    const before = candidates.length
+    candidates = candidates.filter(f => getAlignmentBasis(f.id) === srcBasis)
+    const filtered = before - candidates.length
+    if (filtered > 0) showToast(`已排除 ${filtered} 个跨对齐组的楼层`, 'info')
+  }
+  cropSyncTargets.value = candidates.map(f => f.id)
 }
 function applyCropToSelected() {
   const source = cropMap[cropFloorId.value]
@@ -2030,6 +2084,12 @@ const alignPivotAnchorMap = reactive({})
 // 每楼层的 offset (微调 x/y)
 const alignOffsetMap = reactive({})
 
+// Item 5: 批量复制锚点 — 用户可以把当前层 anchor+offset 复制到目标楼层 (待确认状态)
+const alignSyncMode = ref('range')   // 'range' | 'select' | 'all'
+const alignSyncTargets = ref([])     // 多选模式下的 floor id 数组
+const alignRangeFrom = ref(null)
+const alignRangeTo = ref(null)
+
 // Q3 cascade pivot: 找比当前楼层 floor_num 小的最大 pivot 楼层作为参考层
 // 没有 pivot 时回到 basis. floor_num 为 NULL 的楼层不参与 cascade, 总是以 basis 为参考.
 function resolveRefFloor(floorId) {
@@ -2045,6 +2105,20 @@ function resolveRefFloor(floorId) {
             && x.floor_num < f.floor_num)
     .sort((a, b) => b.floor_num - a.floor_num)
   return candidates[0] || basisFloor.value
+}
+
+// Item 6: 找楼层最终的对齐根 (basis or 最近的 pivot 层)
+// 用于批量裁切的'对齐组'约束
+function getAlignmentBasis(floorId, visited = new Set()) {
+  if (floorId === basisFloorId.value) return basisFloorId.value
+  if (visited.has(floorId)) return basisFloorId.value
+  visited.add(floorId)
+  const ref = resolveRefFloor(floorId)
+  if (!ref || ref.id === basisFloorId.value) return basisFloorId.value
+  // 如果 ref 是 pivot 层, 它就是当前楼层的 alignment 根
+  if (alignPivotAnchorMap[ref.id]) return ref.id
+  // 否则递归 (中间层)
+  return getAlignmentBasis(ref.id, visited)
 }
 
 // Q3 链式计算某楼层相对基准层的绝对偏移. 单位=米 [契约 v1].
@@ -2077,6 +2151,53 @@ function resolveAbsoluteOffset(floorId, visited = new Set()) {
     x: refAbs.x + (refAnchorPx.x / refScale - myAnchorPx.x / myScale + myOffsetPx.x / myScale),
     y: refAbs.y + (refAnchorPx.y / refScale - myAnchorPx.y / myScale + myOffsetPx.y / myScale),
   }
+}
+
+// Item 5: 批量复制锚点函数族
+// 候选目标层 = 排除自己 + 基准层 + pivot 层 (pivot 是特殊标记, 不能被覆盖)
+const eligibleAlignTargets = computed(() => {
+  return floorsSorted.value.filter(f =>
+    f.id !== alignFloorId.value &&
+    f.id !== basisFloorId.value &&
+    !alignPivotAnchorMap[f.id]
+  )
+})
+
+const computedAlignSyncTargets = computed(() => {
+  if (alignSyncMode.value === 'all') return eligibleAlignTargets.value.map(f => f.id)
+  if (alignSyncMode.value === 'range') {
+    const from = alignRangeFrom.value, to = alignRangeTo.value
+    if (from == null || to == null) return []
+    const [lo, hi] = [Math.min(from, to), Math.max(from, to)]
+    return eligibleAlignTargets.value
+      .filter(f => f.floor_num != null && f.floor_num >= lo && f.floor_num <= hi)
+      .map(f => f.id)
+  }
+  return alignSyncTargets.value.filter(id => eligibleAlignTargets.value.some(f => f.id === id))
+})
+
+function applyAlignToTargets() {
+  const srcAnchor = alignAnchorMap[alignFloorId.value]
+  if (!srcAnchor) {
+    showToast('当前楼层未标定锚点, 无法复制', 'error')
+    return
+  }
+  const srcOffset = alignOffsetMap[alignFloorId.value] || { x: 0, y: 0 }
+  const targets = computedAlignSyncTargets.value
+  if (!targets.length) {
+    showToast('请先选择目标楼层', 'warn')
+    return
+  }
+  let count = 0
+  for (const tid of targets) {
+    alignAnchorMap[tid] = { x: srcAnchor.x, y: srcAnchor.y }
+    alignOffsetMap[tid] = { x: srcOffset.x, y: srcOffset.y }
+    confirmedAlignSet.delete(tid)   // 进入待确认状态, 用户需逐层检查微调
+    count++
+  }
+  showToast(`已复制锚点到 ${count} 层 (待确认状态, 请切到各层检查微调后锁定)`, 'success')
+  // 重置批量选择状态
+  alignSyncTargets.value = []
 }
 
 // Pivot helpers
