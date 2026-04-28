@@ -7,6 +7,16 @@
       <!-- toolbar -->
       <div class="toolbar">
         <div class="filters">
+          <span class="ctrl-wrap">
+            <Search :size="14" class="ctrl-icon" />
+            <input
+              v-model="filters.search"
+              class="ctrl ctrl-with-icon"
+              placeholder="搜索产品名称 / 型号 / MN / 品牌"
+              style="width:240px"
+            />
+          </span>
+
           <select class="ctrl" v-model="filters.product_type" @change="reload">
             <option value="">全部类型</option>
             <option v-for="t in typeOptions" :key="t" :value="t">{{ t }}</option>
@@ -238,6 +248,7 @@ const brandOptions = ref([])
 const filters = reactive({
   product_type: '',
   brand: '',
+  search: '',
   source: '',
   ble: '',
   comm: '',
@@ -260,6 +271,15 @@ const popover = reactive({ visible: false, x: 0, y: 0, title: '', text: '' })
 // front-end filter for frequency_range / transmit_power (backend does not support)
 const displayItems = computed(() => {
   let items = allItems.value
+  const kw = filters.search.trim().toLowerCase()
+  if (kw) {
+    items = items.filter(p =>
+      (p.name || '').toLowerCase().includes(kw) ||
+      (p.model || '').toLowerCase().includes(kw) ||
+      (p.mn || '').toLowerCase().includes(kw) ||
+      (p.brand || '').toLowerCase().includes(kw)
+    )
+  }
   const fr = filters.frequency_range.trim().toLowerCase()
   const tp = filters.transmit_power.trim().toLowerCase()
   if (fr) items = items.filter(p => (p.frequency_range || '').toLowerCase().includes(fr))
