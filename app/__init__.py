@@ -805,3 +805,24 @@ def _auto_migrate():
                 level=entry['level'],
             ))
         db.session.commit()
+
+    # Phase 5: beacons 表 (蓝牙信标管理)
+    from app.models.beacon import Beacon
+    if not insp.has_table('beacons'):
+        db.session.execute(text(
+            '''CREATE TABLE IF NOT EXISTS beacons (
+                id          SERIAL PRIMARY KEY,
+                floor_id    INTEGER NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+                anchor_x    DOUBLE PRECISION NOT NULL,
+                anchor_y    DOUBLE PRECISION NOT NULL,
+                major       INTEGER NOT NULL,
+                minor       INTEGER NOT NULL,
+                tx_power    INTEGER DEFAULT -59,
+                name        VARCHAR(100),
+                mac_address VARCHAR(17),
+                created_at  TIMESTAMP,
+                updated_at  TIMESTAMP,
+                CONSTRAINT uq_beacons_floor_major_minor UNIQUE (floor_id, major, minor)
+            )'''
+        ))
+        db.session.commit()
