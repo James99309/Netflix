@@ -1,0 +1,20 @@
+# Netflex 开发模式 override
+# 用法: docker-compose -f docker-compose.bundle.yml -f docker-compose.dev.yml up -d
+# 或者: make dev
+#
+# 作用:
+#   - 把 host 源码挂进容器 (改完文件马上生效, 不用 rebuild image)
+#   - Flask debug=True + 自动 reload (改 .py 后 Flask 自动 reload)
+#   - 前端 dist 也热挂 (host 上 npm build 后变化自动反映)
+#
+# 注意: 不要在 prod 用本文件 (debug 模式有安全风险)
+#
+services:
+  app:
+    volumes:
+      - ./app:/app/app                          # 后端 Python 源码
+      - ./run.py:/app/run.py:ro                 # 入口
+      - ./frontend/dist:/app/frontend/dist:ro   # 前端 build 产物 (host 上 npm build 自动反映)
+    environment:
+      FLASK_DEBUG: "1"
+      FLASK_ENV: "development"
