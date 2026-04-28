@@ -577,7 +577,24 @@ function closePolygon() {
 
 // ── Step 切换 ──
 const canNextStep1 = computed(() => form.name.trim() && form.center)
-function goStep2() {
+async function goStep2() {
+  // Item 1: 名称查重预检 (避免到 submit 时才发现 409)
+  const name = form.name.trim()
+  if (!name) return
+  try {
+    const params = new URLSearchParams({ name })
+    if (props.projectId != null) params.set('project_id', String(props.projectId))
+    if (props.editingArea?.id != null) params.set('exclude_id', String(props.editingArea.id))
+    const r = await api.get(`/api/areas/check-name?${params.toString()}`)
+    if (r?.data?.exists) {
+      submitError.value = `区域名称 "${name}" 已存在, 请换一个名字`
+      return
+    }
+  } catch (e) {
+    // 网络失败时不阻塞, 让用户继续 (后端 submit 时还会再校验)
+    console.warn('[CreateAreaDrawer] check-name failed', e)
+  }
+  submitError.value = ''
   step.value = 2
   enterStep2()
 }

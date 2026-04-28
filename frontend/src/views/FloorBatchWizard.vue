@@ -676,9 +676,9 @@
                   把本层 anchor + 微调偏移复制到目标层. 目标层进入 <strong>待确认</strong> 状态, 你可逐层检查并微调后锁定.
                 </p>
                 <div class="sync-mode-row">
-                  <label class="sync-mode-radio"><input type="radio" v-model="alignSyncMode" value="range" /> 范围</label>
-                  <label class="sync-mode-radio"><input type="radio" v-model="alignSyncMode" value="select" /> 多选</label>
-                  <label class="sync-mode-radio"><input type="radio" v-model="alignSyncMode" value="all" /> 全部</label>
+                  <label class="ctrl-check"><input type="radio" v-model="alignSyncMode" value="range" /> 范围</label>
+                  <label class="ctrl-check"><input type="radio" v-model="alignSyncMode" value="select" /> 多选</label>
+                  <label class="ctrl-check"><input type="radio" v-model="alignSyncMode" value="all" /> 全部</label>
                 </div>
                 <div v-if="alignSyncMode === 'range'" class="sync-range-row">
                   <input type="number" v-model.number="alignRangeFrom" placeholder="从" class="ctrl ctrl-input ctrl-sm sync-num" />
@@ -1021,11 +1021,11 @@
                 <span>透明度</span>
                 <span class="mono">{{ posOpacity }}%</span>
               </div>
-              <input type="range" min="10" max="100" step="1"
-                     v-model.number="posOpacity" class="slider" />
-              <div class="rotate-quick">
-                <button class="ctrl ctrl-ghost ctrl-xs" @click="posOpacity = Math.max(10, posOpacity - 1)" title="减 1%">−1</button>
-                <button class="ctrl ctrl-ghost ctrl-xs" @click="posOpacity = Math.min(100, posOpacity + 1)" title="加 1%">+1</button>
+              <div class="slider-row">
+                <button class="slider-step" @click="posOpacity = Math.max(10, posOpacity - 1)" title="−1%">−</button>
+                <input type="range" min="10" max="100" step="1"
+                       v-model.number="posOpacity" class="slider" />
+                <button class="slider-step" @click="posOpacity = Math.min(100, posOpacity + 1)" title="+1%">+</button>
               </div>
             </div>
 
@@ -1035,11 +1035,13 @@
                 <span>旋转角度</span>
                 <span class="mono">{{ posRotate.toFixed(1) }}°</span>
               </div>
-              <input type="range" min="-180" max="180" step="0.5"
-                     v-model.number="posRotate" class="slider" />
+              <div class="slider-row">
+                <button class="slider-step" @click="posRotate = Math.max(-180, posRotate - 1)" title="−1°">−</button>
+                <input type="range" min="-180" max="180" step="0.5"
+                       v-model.number="posRotate" class="slider" />
+                <button class="slider-step" @click="posRotate = Math.min(180, posRotate + 1)" title="+1°">+</button>
+              </div>
               <div class="rotate-quick">
-                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = Math.max(-180, posRotate - 1)" title="减 1°">−1°</button>
-                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = Math.min(180, posRotate + 1)" title="加 1°">+1°</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = 0">0°</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate + 90 + 540) % 360 - 180">+90°</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate - 90 + 540) % 360 - 180">-90°</button>
@@ -1053,11 +1055,13 @@
                 <span>整体缩放</span>
                 <span class="mono">{{ Math.round(posScale * 100) }}%</span>
               </div>
-              <input type="range" min="0.2" max="3" step="0.01"
-                     v-model.number="posScale" class="slider" />
+              <div class="slider-row">
+                <button class="slider-step" @click="posScale = Math.max(0.2, posScale - 0.01)" title="−1%">−</button>
+                <input type="range" min="0.2" max="3" step="0.01"
+                       v-model.number="posScale" class="slider" />
+                <button class="slider-step" @click="posScale = Math.min(3, posScale + 0.01)" title="+1%">+</button>
+              </div>
               <div class="rotate-quick">
-                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.max(0.2, posScale - 0.01)" title="减 1%">−1%</button>
-                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.min(3, posScale + 0.01)" title="加 1%">+1%</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.max(0.2, posScale - 0.05)">−5%</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.min(3, posScale + 0.05)">+5%</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = 1">1×</button>
@@ -1102,10 +1106,6 @@
 
             <!-- 重置 -->
             <div class="ctrl-block">
-              <button class="ctrl ctrl-primary ctrl-sm full" @click="autoFitToBoundary"
-                      :disabled="!area?.boundaryPolygon?.length || !basisFloor">
-                <Target :size="12" /> 自动贴合边界
-              </button>
               <button class="ctrl ctrl-ghost ctrl-sm full" @click="resetPositionFromOriginal">
                 <RefreshCw :size="12" /> 重置为初始 (按 Step 2 比例尺)
               </button>
@@ -2868,42 +2868,6 @@ function drawAreaBoundary() {
 }
 function redrawAreaBoundary() { drawAreaBoundary() }
 
-function autoFitToBoundary() {
-  const bp = props.area?.boundaryPolygon
-  if (!Array.isArray(bp) || bp.length < 3) return
-  const basis = basisFloor.value
-  if (!basis) return
-
-  const lngs = bp.map(p => p[0]), lats = bp.map(p => p[1])
-  const bLng = (Math.min(...lngs) + Math.max(...lngs)) / 2
-  const bLat = (Math.min(...lats) + Math.max(...lats)) / 2
-  const bHalfWm = ((Math.max(...lngs) - Math.min(...lngs)) / 2) * 111319.5 * Math.cos(bLat * Math.PI / 180)
-  const bHalfHm = ((Math.max(...lats) - Math.min(...lats)) / 2) * 111319.5
-
-  const _ppm = pixelsPerMeter.value || basis.scale || null
-  const _poly = basis.crop_polygon
-  let halfWm = 50, halfHm = 50
-  if (_poly?.length && _ppm) {
-    const xs = _poly.map(p => (p.x ?? p[0]) || 0)
-    const ys = _poly.map(p => (p.y ?? p[1]) || 0)
-    const bboxW = Math.max(...xs) - Math.min(...xs)
-    const bboxH = Math.max(...ys) - Math.min(...ys)
-    if (bboxW > 0 && bboxH > 0) { halfWm = (bboxW / _ppm) / 2; halfHm = (bboxH / _ppm) / 2 }
-  } else if (basis.image_width && basis.image_height && _ppm) {
-    halfWm = (basis.image_width / _ppm) / 2
-    halfHm = (basis.image_height / _ppm) / 2
-  }
-
-  const scaleFactor = Math.min(bHalfWm / halfWm, bHalfHm / halfHm) * 0.95
-  const dLng = metersToLng(halfWm * scaleFactor, bLat)
-  const dLat = metersToLat(halfHm * scaleFactor)
-  posSw.value = [bLng - dLng, bLat - dLat]
-  posNe.value = [bLng + dLng, bLat + dLat]
-  _skipScaleWatch = true
-  posScale.value = 1
-  _scaleApplied = 1
-}
-
 function destroyStep5Map() {
   if (step5BoundaryPoly && step5Map) { step5Map.remove(step5BoundaryPoly); step5BoundaryPoly = null }
   if (step5Map) { step5Map.destroy(); step5Map = null }
@@ -4153,6 +4117,20 @@ async function onFinish() {
   color: var(--text-2);
   cursor: pointer;
 }
+/* T3: 滑杆两端步进按钮 */
+.slider-row { display: flex; align-items: center; gap: 6px; }
+.slider-row .slider { flex: 1; min-width: 0; }
+.slider-step {
+  width: 22px; height: 22px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bg-3, #f3f4f6); border: 1px solid var(--border-2, #e5e7eb);
+  border-radius: 4px; cursor: pointer;
+  font-size: 14px; font-weight: 600; line-height: 1;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+.slider-step:hover { background: var(--bg-2, #e5e7eb); color: var(--text-1); }
+.slider-step:active { transform: scale(0.95); }
 .step5-controls .panel-note {
   margin: 4px 0 0;
   font-size: 10.5px;

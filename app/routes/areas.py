@@ -34,6 +34,21 @@ def list_areas():
     return jsonify(result)
 
 
+@bp.route('/api/areas/check-name', methods=['GET'])
+@login_required
+def check_area_name():
+    """区域名是否已存在 (Item 1: 创建/编辑前预校验). 返回 {exists: bool}."""
+    name = (request.args.get('name') or '').strip()
+    if not name:
+        return jsonify({'exists': False})
+    project_id = request.args.get('project_id', type=int)
+    exclude_id = request.args.get('exclude_id', type=int)
+    q = Area.query.filter_by(name=name, project_id=project_id).filter(Area.deleted_at.is_(None))
+    if exclude_id is not None:
+        q = q.filter(Area.id != exclude_id)
+    return jsonify({'exists': q.first() is not None})
+
+
 @bp.route('/api/areas', methods=['POST'])
 @login_required
 def create_area():
