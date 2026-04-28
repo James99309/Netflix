@@ -26,6 +26,7 @@ const routes = [
       { path: '', redirect: '/my-project/overview' },
       { path: 'dashboard', name: 'Dashboard', component: () => import('../views/DashboardRouter.vue'), meta: { title: '工作台' } },
       { path: 'devices', name: 'Devices', component: () => import('../views/Devices.vue'), meta: { title: '设备管理' } },
+      { path: 'pending-devices', name: 'PendingDevices', component: () => import('../views/PendingDevices.vue'), meta: { title: '待确认设备' } },
       { path: 'device-bindings', name: 'DeviceBindings', component: () => import('../views/DeviceBindings.vue'), meta: { title: '设备绑定' } },
       { path: 'personnel', name: 'Personnel', component: () => import('../views/Personnel.vue'), meta: { title: '人员管理' } },
       { path: 'map', name: 'MapView', component: () => import('../views/MapView.vue'), meta: { title: '设备/人员地图' } },
