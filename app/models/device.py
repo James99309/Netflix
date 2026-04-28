@@ -62,8 +62,8 @@ class Device(db.Model):
     position_lat = db.Column(db.Float)
     area_id = db.Column(db.Integer, db.ForeignKey('areas.id', ondelete='SET NULL'))
     floor_id = db.Column(db.Integer, db.ForeignKey('floors.id', ondelete='SET NULL'))
-    indoor_pos_x = db.Column(db.Float)   # new: indoor coords
-    indoor_pos_y = db.Column(db.Float)
+    indoor_pos_x = db.Column(db.Float)   # 室内 X 坐标 [契约 v1] 单位=米, 原点=楼层图纸左上, X 向右增, Y 向下增. 蓝牙定位输出落库位置
+    indoor_pos_y = db.Column(db.Float)   # 室内 Y 坐标 [契约 v1] 单位=米 (见 indoor_pos_x)
     # LEGACY rename: DB column `device_type_id` matches old NetFlex30 (old table was
     # also called `device_types`; new table is `product_types` — column name alone
     # matches old schema). to_dict() still emits 'product_type_id' for API stability.

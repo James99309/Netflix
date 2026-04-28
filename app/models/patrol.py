@@ -14,8 +14,8 @@ class PatrolCheckpoint(db.Model):
     position_lat = db.Column(db.Float)
     area_id = db.Column(db.Integer, db.ForeignKey('areas.id', ondelete='SET NULL'))
     floor_id = db.Column(db.Integer, db.ForeignKey('floors.id', ondelete='SET NULL'))
-    indoor_pos_x = db.Column(db.Float)
-    indoor_pos_y = db.Column(db.Float)
+    indoor_pos_x = db.Column(db.Float)   # 巡检点室内 X 坐标 [契约 v1] 单位=米, 原点=楼层图纸左上
+    indoor_pos_y = db.Column(db.Float)   # 巡检点室内 Y 坐标 [契约 v1] 单位=米
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     deleted_at = db.Column(db.DateTime, nullable=True)
 

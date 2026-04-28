@@ -58,7 +58,7 @@ class Floor(db.Model):
     name = db.Column(db.String(50), nullable=False)
     sort_order = db.Column(db.Integer, default=0)
     floor_num = db.Column(db.Integer, nullable=True)         # 1, 2, -1 (B1), 0 (G), NULL=未识别
-    scale = db.Column(db.Float)
+    scale = db.Column(db.Float)                              # 比例尺: 像素/米 (px/m) [契约 v1]. 渲染换算唯一系数. Phase 6 起 indoor_pos 写入要求该字段非空
     ruler_data = db.Column(db.JSON)
     image_path = db.Column(db.String(500))                   # 展示用 (SVG / PNG)
     image_width = db.Column(db.Integer)
