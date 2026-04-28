@@ -155,6 +155,8 @@ LEGACY_DEVICE_FIELDS = (
     'is_online', 'active_time', 'remark', 'tag', 'sort_order',
     'project_id', 'system_id', 'zone_id', 'alarm_type_config',
     'cabinet_no', 'cabinet_sub_no', 'cradle_charger_type',
+    # Sprint B.2: BLE 信标 + 对讲机 MAC
+    'major', 'minor', 'tx_power', 'mac_address',
 )
 
 

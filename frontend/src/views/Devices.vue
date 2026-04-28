@@ -105,42 +105,16 @@
       <span class="pagination-info">共计 <span class="num">{{ filteredDevices.length }}</span> 条</span>
     </div>
 
-    <!-- Dialog: Create/Edit Device -->
-    <div class="dialog-mask" v-if="dialogVisible" @click.self="dialogVisible = false">
-      <div class="dialog">
-        <div class="dialog-header">
-          <h3>{{ editingDevice ? '编辑信息' : '新增设备' }}</h3>
-          <button class="btn-icon" @click="dialogVisible = false"><X :size="18" /></button>
-        </div>
-        <form @submit.prevent="handleSave" class="dialog-body">
-          <div class="form-row">
-            <label>设备名称</label>
-            <input v-model="form.name" class="form-input" placeholder="输入设备名称" />
-          </div>
-          <div class="form-row">
-            <label>设备类型</label>
-            <NfSelect v-model="form.type" :options="deviceTypeOptions" @update:modelValue="onDeviceTypeChange" />
-          </div>
-          <div class="form-row">
-            <label>产品型号 <span style="font-weight:400;color:var(--text-3)">（来自产品类型库）</span></label>
-            <NfSelect v-model="form.product_type_id" :options="filteredProductModelOptions" placeholder="— 请选择 —" />
-          </div>
-          <div class="form-row">
-            <label>状态</label>
-            <NfSelect v-model="form.status" :options="statusOptions" />
-          </div>
-          <div class="form-row">
-            <label>位置描述 <span style="font-weight:400;color:var(--text-3)">（可通过设备定位自动填充）</span></label>
-            <input v-model="form.location_desc" class="form-input" placeholder="如：公司大楼 · 1层" />
-          </div>
-          <div class="dialog-footer">
-            <button type="button" class="btn-secondary" @click="dialogVisible = false">取消</button>
-            <button type="submit" class="btn-primary" :disabled="saving">{{ saving ? '提交中...' : '提交' }}</button>
-          </div>
-          <div class="form-error" v-if="formError">{{ formError }}</div>
-        </form>
-      </div>
-    </div>
+    <!-- DeviceDrawer (Sprint B.2): capability-driven 动态字段表单 -->
+    <DeviceDrawer
+      v-model:visible="dialogVisible"
+      :editing="editingDevice"
+      :cap-dict="capDict"
+      :product-types="cachedProductTypes"
+      :floors="cachedFloors"
+      :type-options="deviceTypeOptionsRaw"
+      @saved="onDeviceSaved"
+    />
 
     <!-- Delete Confirm -->
     <NfConfirm
@@ -210,6 +184,7 @@ import { Plus, X, HardDrive, Crosshair, Check, Cpu, Pencil } from 'lucide-vue-ne
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import DeviceDetailDrawer from '../components/DeviceDetailDrawer.vue'
+import DeviceDrawer from '../components/DeviceDrawer.vue'
 import { useProjectStore } from '../stores/project'
 import { metersPointToImgPct } from '../utils/coords'
 
@@ -266,6 +241,9 @@ const systemOptions = computed(() => [
 
 const cachedAreas = ref([])
 const cachedProductTypes = ref([])
+const cachedFloors = ref([])
+// 给 DeviceDrawer 用 (它需要原始字符串数组, 不是 NfSelect option 对象)
+const deviceTypeOptionsRaw = ['信道机', '近端机', '远端机', '对讲机', '智能座充']
 
 const filteredDevices = computed(() => {
   let list = allDevices.value
@@ -363,7 +341,19 @@ function openDialog(device = null) {
   dialogVisible.value = true
 }
 
-async function handleSave() {
+async function onDeviceSaved() {
+  await loadDevices()
+}
+
+async function loadFloors() {
+  // 拉所有楼层 (drawer 选楼层用) — 用 /api/areas?include_floors=1 fallback
+  try {
+    const areas = await api.get('/api/areas')
+    cachedFloors.value = (areas || []).flatMap(a => (a.floors || []))
+  } catch { cachedFloors.value = [] }
+}
+
+async function _legacyHandleSave() {
   formError.value = ''
   const name = form.value.name.trim()
   if (!name) {
@@ -943,6 +933,7 @@ async function confirmLocationSave() {
 
 onMounted(async () => {
   try { capDict.value = await api.get('/api/capabilities') } catch { capDict.value = [] }
+  loadFloors()
   Promise.all([loadDevices(), loadAreas(), loadProductTypes()])
 })
 </script>
