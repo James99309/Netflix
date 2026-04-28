@@ -44,6 +44,7 @@
         <span>产品品牌</span>
         <span>产品MN</span>
         <span>设备类型</span>
+        <span>能力</span>
         <span style="text-align:right">操作</span>
       </div>
       <div v-if="allProducts.length === 0" class="empty-state">
@@ -58,10 +59,21 @@
         >
           <div class="table-cell num-col">{{ i + 1 }}</div>
           <div class="table-cell" style="font-weight:500">{{ p.name }}</div>
-          <div class="table-cell">{{ p.model || '\u2014' }}</div>
-          <div class="table-cell">{{ p.brand || '\u2014' }}</div>
-          <div class="table-cell" style="font-family:var(--font-num)">{{ p.mn || '\u2014' }}</div>
+          <div class="table-cell">{{ p.model || '—' }}</div>
+          <div class="table-cell">{{ p.brand || '—' }}</div>
+          <div class="table-cell" style="font-family:var(--font-num)">{{ p.mn || '—' }}</div>
           <div class="table-cell"><span class="type-badge">{{ p.product_type }}</span></div>
+          <div class="table-cell cap-cell">
+            <template v-if="p.capabilities && p.capabilities.length">
+              <span
+                v-for="code in p.capabilities"
+                :key="code"
+                class="capability-chip"
+                :class="'cap-group-' + getCapGroup(code)"
+              >{{ getCapName(code) }}</span>
+            </template>
+            <span v-else class="text-muted">—</span>
+          </div>
           <div class="table-cell table-actions">
             <button class="action-link" @click="openDialog(p)">编辑产品</button>
             <button class="action-link danger" @click="confirmDelete(p)">删除数据</button>
@@ -111,6 +123,30 @@
             <label>产品描述</label>
             <textarea v-model="form.description" class="form-textarea" rows="3" placeholder="输入产品描述"></textarea>
           </div>
+
+          <!-- Capabilities multi-select -->
+          <div class="form-row" v-if="capDict.length">
+            <label>能力 (capabilities)</label>
+            <div class="cap-groups">
+              <div
+                v-for="group in capGroups"
+                :key="group.key"
+                class="cap-group-section"
+              >
+                <div class="cap-group-label">{{ group.label }}</div>
+                <div class="cap-chips-row">
+                  <span
+                    v-for="cap in group.items"
+                    :key="cap.code"
+                    class="capability-chip cap-toggle"
+                    :class="['cap-group-' + group.key, { 'cap-selected': form.capabilities.includes(cap.code) }]"
+                    @click="toggleCap(cap.code)"
+                  >{{ cap.name }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="dialog-footer">
             <button type="button" class="btn-secondary" @click="dialogVisible = false">取消</button>
             <button type="submit" class="btn-primary" :disabled="saving">{{ saving ? '提交中...' : '提交' }}</button>
@@ -132,7 +168,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { api } from '../api'
 import { Plus, Search, X, Package } from 'lucide-vue-next'
 import NfSelect from '../components/NfSelect.vue'
@@ -148,6 +184,14 @@ const productTypeOptions = [
   { value: '智能座充', label: '智能座充' },
 ]
 
+const CAP_GROUP_LABELS = {
+  source: '数据来源',
+  position: '位置',
+  ble: '蓝牙',
+  comm: '通信',
+  binding: '绑定',
+}
+
 const allProducts = ref([])
 const activeTypeFilter = ref('全部')
 const searchQuery = ref('')
@@ -155,6 +199,8 @@ const dialogVisible = ref(false)
 const editingProduct = ref(null)
 const saving = ref(false)
 const formError = ref('')
+const capDict = ref([])
+
 const form = ref({
   product_type: '信道机',
   name: '',
@@ -163,7 +209,40 @@ const form = ref({
   mn: '',
   spec: '',
   description: '',
+  capabilities: [],
 })
+
+// Computed: group capDict by group key
+const capGroups = computed(() => {
+  const order = ['source', 'position', 'ble', 'comm', 'binding']
+  return order
+    .map(key => ({
+      key,
+      label: CAP_GROUP_LABELS[key] || key,
+      items: capDict.value.filter(c => c.group === key),
+    }))
+    .filter(g => g.items.length > 0)
+})
+
+// Helpers: look up cap name / group from capDict
+function getCapName(code) {
+  const cap = capDict.value.find(c => c.code === code)
+  return cap ? cap.name : code
+}
+
+function getCapGroup(code) {
+  const cap = capDict.value.find(c => c.code === code)
+  return cap ? cap.group : 'source'
+}
+
+function toggleCap(code) {
+  const idx = form.value.capabilities.indexOf(code)
+  if (idx === -1) {
+    form.value.capabilities = [...form.value.capabilities, code]
+  } else {
+    form.value.capabilities = form.value.capabilities.filter(c => c !== code)
+  }
+}
 
 // Search with debounce
 let _searchTimer = null
@@ -204,6 +283,7 @@ function openDialog(product = null) {
       mn: product.mn || '',
       spec: product.spec || '',
       description: product.description || '',
+      capabilities: Array.isArray(product.capabilities) ? [...product.capabilities] : [],
     }
   } else {
     form.value = {
@@ -214,6 +294,7 @@ function openDialog(product = null) {
       mn: '',
       spec: '',
       description: '',
+      capabilities: [],
     }
   }
   dialogVisible.value = true
@@ -237,6 +318,7 @@ async function handleSave() {
       mn: form.value.mn.trim() || null,
       spec: form.value.spec.trim() || null,
       description: form.value.description.trim() || null,
+      capabilities: form.value.capabilities,
     }
 
     if (editingProduct.value) {
@@ -272,7 +354,14 @@ async function doDelete() {
   deletingProduct.value = null
 }
 
-onMounted(loadProducts)
+onMounted(async () => {
+  await loadProducts()
+  try {
+    capDict.value = await api.get('/api/capabilities')
+  } catch (e) {
+    capDict.value = []
+  }
+})
 </script>
 
 <style scoped>
@@ -350,7 +439,7 @@ onMounted(loadProducts)
 /* Table */
 .table-header {
   display: grid;
-  grid-template-columns: 60px 1.5fr 1fr 1fr 1fr 100px 140px;
+  grid-template-columns: 60px 1.5fr 1fr 1fr 1fr 100px 1.2fr 140px;
   padding: 12px 16px;
   font-size: 12px; font-weight: 600;
   color: var(--text-3);
@@ -359,7 +448,7 @@ onMounted(loadProducts)
 }
 .table-row {
   display: grid;
-  grid-template-columns: 60px 1.5fr 1fr 1fr 1fr 100px 140px;
+  grid-template-columns: 60px 1.5fr 1fr 1fr 1fr 100px 1.2fr 140px;
   align-items: center;
   padding: 14px 16px;
   border-bottom: 1px solid var(--border-light);
@@ -371,7 +460,9 @@ onMounted(loadProducts)
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .table-cell.num-col { font-family: var(--font-num); color: var(--text-3); }
+.table-cell.cap-cell { white-space: normal; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .num { font-family: var(--font-num); }
+.text-muted { color: var(--text-3); }
 
 /* Type badge */
 .type-badge {
@@ -379,6 +470,43 @@ onMounted(loadProducts)
   font-size: 12px; font-weight: 500;
   background: var(--accent-bg); color: var(--accent);
 }
+
+/* Capability chips */
+.capability-chip {
+  display: inline-flex; align-items: center;
+  padding: 4px 10px; border-radius: 12px;
+  font-size: 12px; font-weight: 500;
+  line-height: 1.2; white-space: nowrap;
+}
+/* Group color palette */
+.cap-group-source   { background: #f0f0f0; color: #555; }
+.cap-group-position { background: #e8f0fe; color: #1a73e8; }
+.cap-group-ble      { background: #f3e8fd; color: #8b22d9; }
+.cap-group-comm     { background: #e6f4ea; color: #1e8e3e; }
+.cap-group-binding  { background: #fef3e2; color: #e07b00; }
+
+/* Toggle chip in form */
+.cap-toggle {
+  cursor: pointer;
+  border: 1.5px solid transparent;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+.cap-toggle:hover { filter: brightness(0.95); }
+.cap-toggle.cap-selected {
+  border-color: currentColor;
+  box-shadow: 0 0 0 2px rgba(0,0,0,0.08);
+  font-weight: 700;
+}
+
+/* Capability group sections in form */
+.cap-groups { display: flex; flex-direction: column; gap: 12px; }
+.cap-group-section { }
+.cap-group-label {
+  font-size: 12px; color: var(--text-3); font-weight: 600;
+  margin-bottom: 6px; letter-spacing: 0.3px;
+}
+.cap-chips-row { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Table actions */
 .table-actions {

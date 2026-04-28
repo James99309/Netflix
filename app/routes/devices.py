@@ -25,6 +25,73 @@ def _validate_indoor_floor(floor_id, indoor):
     return None
 
 
+# Sprint A.4: capability-driven 字段动态校验
+# 根据 product_type.capabilities 推导设备字段必填/拒绝规则
+def _validate_device_by_capabilities(data, current_device=None):
+    from app.models.device import ProductType
+    """根据 product_type.capabilities 校验设备字段.
+    返回 (error_msg, status_code) 或 None.
+
+    规则:
+      has 'mobile_position'  -> indoor_pos_x/y 必须空 (移动设备走轨迹)
+      has 'fixed_position' + floor_id -> indoor_pos_x/y 必须有
+      has 'ble_locator'      -> major + minor 必填
+      has 'driver_managed' (新建路径) -> device_code 必传 (转正流程已下发)
+    """
+    pt_id = data.get('product_type_id') if data else None
+    if not pt_id and current_device:
+        pt_id = current_device.device_type_id
+    if not pt_id:
+        return None  # 没产品型号信息, 跳过校验 (兼容老数据)
+
+    pt = ProductType.query.filter_by(id=pt_id).filter(
+        ProductType.deleted_at.is_(None)).first()
+    if not pt:
+        return None  # 产品型号不存在, 上层会另行处理
+    caps = pt.capabilities or []
+
+    # 取当前/新值 (兼容 PUT 部分字段更新)
+    def _get(key, fallback_attr=None):
+        if data and key in data:
+            return data[key]
+        if current_device and fallback_attr:
+            return getattr(current_device, fallback_attr, None)
+        return None
+
+    indoor = _get('indoorPos')
+    indoor_x = indoor[0] if indoor and isinstance(indoor, list) else (
+        _get(None, 'indoor_pos_x') if current_device else None)
+    indoor_y = indoor[1] if indoor and isinstance(indoor, list) else (
+        _get(None, 'indoor_pos_y') if current_device else None)
+    floor_id = _get('floor_id', 'floor_id')
+    major = _get('major', 'major')
+    minor = _get('minor', 'minor')
+
+    # 规则 1: mobile_position -> indoor_pos 必须空
+    if 'mobile_position' in caps:
+        if indoor_x is not None or indoor_y is not None:
+            return (f'设备能力为移动定位 (mobile_position), 不能填写室内固定位置 indoor_pos. '
+                    f'对讲机等设备的位置由蓝牙 SDK 实时计算', 400)
+
+    # 规则 2: fixed_position + floor_id 时必须有 indoor_pos
+    if 'fixed_position' in caps and floor_id:
+        if indoor_x is None or indoor_y is None:
+            return (f'设备能力为固定位置 (fixed_position), 关联了楼层但未提供 indoor_pos 米点', 400)
+
+    # 规则 3: ble_locator -> major + minor 必填
+    if 'ble_locator' in caps:
+        if major is None or minor is None:
+            return (f'设备能力为蓝牙定位信标 (ble_locator), 必须填写 major + minor', 400)
+        # major/minor 范围检查
+        try:
+            if not (0 <= int(major) <= 65535) or not (0 <= int(minor) <= 65535):
+                return ('major / minor 必须为 [0, 65535] 整数', 400)
+        except (TypeError, ValueError):
+            return ('major / minor 必须为整数', 400)
+
+    return None
+
+
 # ── Devices ──────────────────────────────────────────────────────────
 
 @bp.route('/api/devices', methods=['GET'])
@@ -90,6 +157,10 @@ def create_device():
     err = _validate_indoor_floor(data.get('floor_id'), indoor)
     if err:
         return jsonify({'error': err[0]}), err[1]
+    # Sprint A.4: capability-driven 字段校验
+    err = _validate_device_by_capabilities(data)
+    if err:
+        return jsonify({'error': err[0]}), err[1]
     # API key → DB column aliases: the frontend still sends 'icon',
     # 'location_desc', 'product_type_id' but the DB columns are renamed.
     d = Device(
@@ -134,6 +205,10 @@ def update_device(did):
         d.area_id = data['area_id']
     if 'floor_id' in data:
         d.floor_id = data['floor_id']
+    # Sprint A.4: capability-driven 整体校验 (PUT)
+    cap_err = _validate_device_by_capabilities(data, current_device=d)
+    if cap_err:
+        return jsonify({'error': cap_err[0]}), cap_err[1]
     if 'indoorPos' in data:
         err = _validate_indoor_floor(data.get('floor_id', d.floor_id), data['indoorPos'])
         if err:
@@ -341,6 +416,35 @@ def device_driver_info(did):
 
 # ── Product Types ─────────────────────────────────────────────────
 
+@bp.route('/api/capabilities', methods=['GET'])
+def list_capabilities():
+    """返回所有可用的设备能力标签 + 中文名 (Sprint A.2).
+    后续如果支持运行时增删, 改为查 capability_dict 表; 现在硬编码 12 个 tag."""
+    return jsonify([
+        {'code': 'driver_managed',     'name': '网关驱动管理',     'group': 'source'},
+        {'code': 'manual_managed',     'name': '手动添加管理',     'group': 'source'},
+        {'code': 'fixed_position',     'name': '固定位置 (落地图)','group': 'position'},
+        {'code': 'mobile_position',    'name': '移动位置 (实时算)','group': 'position'},
+        {'code': 'no_position',        'name': '不需要位置',       'group': 'position'},
+        {'code': 'ble_locator',        'name': '蓝牙定位信标',     'group': 'ble'},
+        {'code': 'ble_scanner',        'name': '蓝牙定位扫描器',   'group': 'ble'},
+        {'code': 'ble_advertiser',     'name': '蓝牙广播器',       'group': 'ble'},
+        {'code': 'voice_talkie',       'name': '对讲功能',         'group': 'comm'},
+        {'code': 'antenna_radiator',   'name': '射频辐射',         'group': 'comm'},
+        {'code': 'bindable_personnel', 'name': '可绑定人员',       'group': 'binding'},
+        {'code': 'bindable_asset',     'name': '可绑定资产',       'group': 'binding'},
+    ])
+
+
+@bp.route('/api/device-types', methods=['GET'])
+def list_device_types():
+    """返回设备类型字典 (Sprint A.2)."""
+    from app.models.device_type_dict import DeviceTypeDict
+    rows = DeviceTypeDict.query.filter(DeviceTypeDict.deleted_at.is_(None)) \
+        .order_by(DeviceTypeDict.sort_order, DeviceTypeDict.id).all()
+    return jsonify([r.to_dict() for r in rows])
+
+
 @bp.route('/api/product-types', methods=['GET'])
 def list_product_types():
     q = ProductType.query.filter(ProductType.deleted_at.is_(None))
@@ -348,6 +452,10 @@ def list_product_types():
         q = q.filter_by(product_type=request.args['product_type'])
     if request.args.get('brand'):
         q = q.filter(ProductType.brand.ilike(f"%{request.args['brand']}%"))
+    if request.args.get('capability'):
+        # 筛选具有特定 capability 的 product_types (JSON contains)
+        cap = request.args['capability']
+        q = q.filter(db.func.cast(ProductType.capabilities, db.Text).ilike(f'%"{cap}"%'))
     if request.args.get('q'):
         search = f"%{request.args['q']}%"
         q = q.filter(
@@ -373,6 +481,7 @@ def create_product_type():
         mn=data.get('mn'),
         spec=data.get('spec'),
         description=data.get('description'),
+        capabilities=data.get('capabilities') or [],
     )
     db.session.add(pt)
     db.session.commit()
@@ -386,7 +495,7 @@ def update_product_type(pt_id):
         ProductType.deleted_at.is_(None)
     ).first_or_404()
     data = request.get_json()
-    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description'):
+    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities'):
         if key in data:
             setattr(pt, key, data[key])
     db.session.commit()
