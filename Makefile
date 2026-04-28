@@ -10,7 +10,7 @@
 
 .DEFAULT_GOAL := help
 
-COMPOSE := docker-compose -f docker-compose.bundle.yml
+COMPOSE := docker compose -f docker-compose.bundle.yml
 COMPOSE_DEV := $(COMPOSE) -f docker-compose.dev.yml
 
 help:
