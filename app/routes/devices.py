@@ -10,6 +10,20 @@ from sqlalchemy import and_, or_
 
 bp = Blueprint('devices', __name__)
 
+# Phase 6: indoor_pos 写入校验 — 楼层必标定 scale (契约 v1)
+def _validate_indoor_floor(floor_id, indoor):
+    if not indoor:
+        return None  # 无 indoor_pos 不用校验
+    if not floor_id:
+        return ('indoor_pos requires floor_id', 400)
+    from app.models.area import Floor
+    floor = Floor.query.filter_by(id=floor_id).filter(Floor.deleted_at.is_(None)).first()
+    if not floor:
+        return (f'Floor {floor_id} not found', 404)
+    if floor.scale is None:
+        return ('Floor has no scale calibration. Calibrate scale before writing indoor_pos.', 400)
+    return None
+
 
 # ── Devices ──────────────────────────────────────────────────────────
 
@@ -73,6 +87,9 @@ def create_device():
             return jsonify({'error': f'{req} required'}), 400
     pos = data.get('pos', [None, None])
     indoor = data.get('indoorPos')
+    err = _validate_indoor_floor(data.get('floor_id'), indoor)
+    if err:
+        return jsonify({'error': err[0]}), err[1]
     # API key → DB column aliases: the frontend still sends 'icon',
     # 'location_desc', 'product_type_id' but the DB columns are renamed.
     d = Device(
@@ -118,6 +135,9 @@ def update_device(did):
     if 'floor_id' in data:
         d.floor_id = data['floor_id']
     if 'indoorPos' in data:
+        err = _validate_indoor_floor(data.get('floor_id', d.floor_id), data['indoorPos'])
+        if err:
+            return jsonify({'error': err[0]}), err[1]
         ip = data['indoorPos']
         d.indoor_pos_x = ip[0] if ip else None
         d.indoor_pos_y = ip[1] if ip else None

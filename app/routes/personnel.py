@@ -56,6 +56,20 @@ def _parse_birthday(value):
 
 bp = Blueprint('personnel', __name__)
 
+# Phase 6: indoor_pos 校验 (契约 v1)
+def _validate_indoor_floor(floor_id, indoor):
+    if not indoor:
+        return None
+    if not floor_id:
+        return ('indoor_pos requires floor_id', 400)
+    from app.models.area import Floor
+    floor = Floor.query.filter_by(id=floor_id).filter(Floor.deleted_at.is_(None)).first()
+    if not floor:
+        return (f'Floor {floor_id} not found', 404)
+    if floor.scale is None:
+        return ('Floor has no scale calibration. Calibrate scale before writing indoor_pos.', 400)
+    return None
+
 
 @bp.route('/api/personnel', methods=['GET'])
 def list_personnel():
@@ -87,6 +101,9 @@ def create_personnel():
     data = request.get_json()
     pos = data.get('pos', [None, None])
     indoor = data.get('indoorPos')
+    err = _validate_indoor_floor(data.get('floor_id'), indoor)
+    if err:
+        return jsonify({'error': err[0]}), err[1]
     # project_id: 本地单项目, 若调用方未传则自动归到唯一项目
     from app.models.org import Project
     pid = data.get('project_id')
@@ -153,6 +170,9 @@ def update_personnel(pid):
     if 'floor_id' in data:
         p.floor_id = data['floor_id']
     if 'indoorPos' in data:
+        err = _validate_indoor_floor(data.get('floor_id', p.floor_id), data['indoorPos'])
+        if err:
+            return jsonify({'error': err[0]}), err[1]
         ip = data['indoorPos']
         p.indoor_pos_x = ip[0] if ip else None
         p.indoor_pos_y = ip[1] if ip else None

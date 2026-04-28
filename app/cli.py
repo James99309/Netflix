@@ -100,11 +100,12 @@ def _seed_demo_data():
     db.session.flush()
 
     # ── Floors ──
-    f1 = Floor(area_id=a1.id, name='2层', sort_order=0)
-    f2 = Floor(area_id=a1.id, name='1层', sort_order=1)
-    f3 = Floor(area_id=a1.id, name='3层', sort_order=2)
-    f4 = Floor(area_id=a2.id, name='1层', sort_order=0)
-    f5 = Floor(area_id=a3.id, name='1层', sort_order=0)
+    # scale=100 px/m placeholder (用户可在 Wizard 里重新标定. 契约 v1: 写 indoor_pos 要求 scale 非空)
+    f1 = Floor(area_id=a1.id, name='2层', sort_order=0, scale=100)
+    f2 = Floor(area_id=a1.id, name='1层', sort_order=1, scale=100)
+    f3 = Floor(area_id=a1.id, name='3层', sort_order=2, scale=100)
+    f4 = Floor(area_id=a2.id, name='1层', sort_order=0, scale=100)
+    f5 = Floor(area_id=a3.id, name='1层', sort_order=0, scale=100)
     db.session.add_all([f1, f2, f3, f4, f5])
     db.session.flush()
 
@@ -116,13 +117,13 @@ def _seed_demo_data():
                   location_desc='公司大楼 · 2层',
                   position_lng=center[0], position_lat=center[1],
                   area_id=a1.id, floor_id=f1.id,
-                  indoor_pos_x=55, indoor_pos_y=35, is_online=True),
+                  indoor_pos_x=5.5, indoor_pos_y=3.5, is_online=True),  # 米 (契约 v1)
         Personnel(name='施颖皓', phone='13020270461', gender='男', age=58,
                   employee_id='EMP002', department='李健保安部',
                   location_desc='公司大楼 · 1层',
                   position_lng=center[0], position_lat=center[1],
                   area_id=a1.id, floor_id=f2.id,
-                  indoor_pos_x=65, indoor_pos_y=45, is_online=True),
+                  indoor_pos_x=6.5, indoor_pos_y=4.5, is_online=True),  # 米 (契约 v1)
         Personnel(name='王磊', phone='13800138003', gender='男', age=35,
                   employee_id='EMP003', department='保洁部',
                   location_desc='厂房附近',
@@ -151,13 +152,13 @@ def _seed_demo_data():
                location_desc=f'公司大楼 · 2层',
                position_lng=center[0], position_lat=center[1],
                area_id=a1.id, floor_id=f1.id,
-               indoor_pos_x=75, indoor_pos_y=65,
+               indoor_pos_x=7.5, indoor_pos_y=6.5,  # 米 (契约 v1)
                status='online', icon='radio'),
         Device(name='XDJ02', device_type='信道机',
                location_desc=f'公司大楼 · 1层',
                position_lng=center[0], position_lat=center[1],
                area_id=a1.id, floor_id=f2.id,
-               indoor_pos_x=55, indoor_pos_y=55,
+               indoor_pos_x=5.5, indoor_pos_y=5.5,  # 米 (契约 v1)
                status='online', icon='radio'),
         Device(name='JDJ03', device_type='近端机',
                location_desc='厂房',
@@ -188,7 +189,7 @@ def _seed_demo_data():
                            position_lng=121.3775, position_lat=31.2778)
     cp5 = PatrolCheckpoint(name='2层机房', type='indoor',
                            area_id=a1.id, floor_id=f1.id,
-                           indoor_pos_x=60, indoor_pos_y=40)
+                           indoor_pos_x=6.0, indoor_pos_y=4.0)  # 米 (契约 v1)
     db.session.add_all([cp1, cp2, cp3, cp4, cp5])
     db.session.flush()
 
