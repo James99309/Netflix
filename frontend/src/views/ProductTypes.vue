@@ -28,9 +28,24 @@
             <option v-for="b in brandOptions" :key="b" :value="b">{{ b }}</option>
           </select>
 
-          <select class="ctrl" v-model="filters.capability" @change="reload">
-            <option value="">全部能力</option>
-            <option v-for="cap in capDict" :key="cap.code" :value="cap.code">{{ cap.name }}</option>
+          <select class="ctrl" v-model="filters.source" @change="onLocalFilterChange">
+            <option value="">全部来源</option>
+            <option v-for="cap in capsOfGroup('source')" :key="cap.code" :value="cap.code">{{ cap.name }}</option>
+          </select>
+
+          <select class="ctrl" v-model="filters.ble" @change="onLocalFilterChange">
+            <option value="">全部蓝牙</option>
+            <option v-for="cap in capsOfGroup('ble')" :key="cap.code" :value="cap.code">{{ cap.name }}</option>
+          </select>
+
+          <select class="ctrl" v-model="filters.comm" @change="onLocalFilterChange">
+            <option value="">全部通信</option>
+            <option v-for="cap in capsOfGroup('comm')" :key="cap.code" :value="cap.code">{{ cap.name }}</option>
+          </select>
+
+          <select class="ctrl" v-model="filters.binding" @change="onLocalFilterChange">
+            <option value="">全部绑定</option>
+            <option v-for="cap in capsOfGroup('binding')" :key="cap.code" :value="cap.code">{{ cap.name }}</option>
           </select>
 
           <input
@@ -75,7 +90,10 @@
             <th class="col-brand">品牌</th>
             <th class="col-model">型号</th>
             <th class="col-mn">MN</th>
-            <th class="col-cap">能力</th>
+            <th class="col-cap-grp">位置</th>
+            <th class="col-cap-grp">蓝牙</th>
+            <th class="col-cap-grp">通信</th>
+            <th class="col-cap-grp">绑定</th>
             <th class="col-ops">操作</th>
           </tr>
         </thead>
@@ -99,16 +117,29 @@
               <td class="col-brand">{{ p.brand || '—' }}</td>
               <td class="col-model">{{ p.model || '—' }}</td>
               <td class="col-mn num">{{ p.mn || '—' }}</td>
-              <td class="col-cap cap-cell">
-                <template v-if="p.capabilities && p.capabilities.length">
-                  <span
-                    v-for="code in p.capabilities"
-                    :key="code"
-                    class="capability-chip"
-                    :class="'cap-group-' + getCapGroup(code)"
-                  >{{ getCapName(code) }}</span>
+              <td class="col-cap-grp cap-cell">
+                <template v-for="code in capsByGroup(p.capabilities, 'position')" :key="'pos-'+code">
+                  <span class="capability-chip cap-group-position">{{ getCapName(code) }}</span>
                 </template>
-                <span v-else class="muted">—</span>
+                <span v-if="!capsByGroup(p.capabilities, 'position').length" class="muted">—</span>
+              </td>
+              <td class="col-cap-grp cap-cell">
+                <template v-for="code in capsByGroup(p.capabilities, 'ble')" :key="'ble-'+code">
+                  <span class="capability-chip cap-group-ble">{{ getCapName(code) }}</span>
+                </template>
+                <span v-if="!capsByGroup(p.capabilities, 'ble').length" class="muted">—</span>
+              </td>
+              <td class="col-cap-grp cap-cell">
+                <template v-for="code in capsByGroup(p.capabilities, 'comm')" :key="'comm-'+code">
+                  <span class="capability-chip cap-group-comm">{{ getCapName(code) }}</span>
+                </template>
+                <span v-if="!capsByGroup(p.capabilities, 'comm').length" class="muted">—</span>
+              </td>
+              <td class="col-cap-grp cap-cell">
+                <template v-for="code in capsByGroup(p.capabilities, 'binding')" :key="'bind-'+code">
+                  <span class="capability-chip cap-group-binding">{{ getCapName(code) }}</span>
+                </template>
+                <span v-if="!capsByGroup(p.capabilities, 'binding').length" class="muted">—</span>
               </td>
               <td class="col-ops">
                 <div class="ops-row">
@@ -212,7 +243,10 @@ const filters = reactive({
   search: '',
   product_type: '',
   brand: '',
-  capability: '',
+  source: '',
+  ble: '',
+  comm: '',
+  binding: '',
   frequency_range: '',
   transmit_power: '',
 })
@@ -235,8 +269,27 @@ const displayItems = computed(() => {
   const tp = filters.transmit_power.trim().toLowerCase()
   if (fr) items = items.filter(p => (p.frequency_range || '').toLowerCase().includes(fr))
   if (tp) items = items.filter(p => (p.transmit_power || '').toLowerCase().includes(tp))
+  // 4 维 capability 筛选 (前端过滤)
+  for (const fkey of ['source', 'ble', 'comm', 'binding']) {
+    const v = filters[fkey]
+    if (v) items = items.filter(p => Array.isArray(p.capabilities) && p.capabilities.includes(v))
+  }
   return items
 })
+
+// 工具: 按 group 取 capability 列表 (从 capDict)
+function capsOfGroup(group) {
+  return capDict.value.filter(c => c.group === group)
+}
+// 工具: 把某产品的 capability 数组按 group 过滤 (用于 4 列单独显示)
+function capsByGroup(caps, group) {
+  if (!Array.isArray(caps)) return []
+  return caps.filter(c => getCapGroup(c) === group)
+}
+function onLocalFilterChange() {
+  // 4 个 capability group + freq + power 都是前端过滤, 不需要 reload
+  // displayItems computed 自动反应
+}
 
 // load
 async function reload() {
@@ -246,7 +299,6 @@ async function reload() {
     if (filters.search)       params.set('q', filters.search)
     if (filters.product_type) params.set('product_type', filters.product_type)
     if (filters.brand)        params.set('brand', filters.brand)
-    if (filters.capability)   params.set('capability', filters.capability)
     params.set('page', page.value)
     params.set('page_size', pageSize.value)
     const data = await api.get('/api/product-types?' + params.toString())
