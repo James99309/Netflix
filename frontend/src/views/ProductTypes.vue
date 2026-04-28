@@ -7,17 +7,6 @@
       <!-- toolbar -->
       <div class="toolbar">
         <div class="filters">
-          <span class="ctrl-wrap">
-            <Search :size="14" class="ctrl-icon" />
-            <input
-              v-model="filters.search"
-              class="ctrl ctrl-with-icon"
-              placeholder="搜索产品名称 / 型号 / MN / 品牌"
-              style="width:260px"
-              @input="debouncedReload"
-            />
-          </span>
-
           <select class="ctrl" v-model="filters.product_type" @change="reload">
             <option value="">全部类型</option>
             <option v-for="t in typeOptions" :key="t" :value="t">{{ t }}</option>
@@ -90,6 +79,7 @@
             <th class="col-brand">品牌</th>
             <th class="col-model">型号</th>
             <th class="col-mn">MN</th>
+            <th class="col-cap-grp">来源</th>
             <th class="col-cap-grp">位置</th>
             <th class="col-cap-grp">蓝牙</th>
             <th class="col-cap-grp">通信</th>
@@ -99,16 +89,16 @@
         </thead>
         <tbody>
           <template v-if="loading">
-            <tr><td colspan="10" class="state-cell">加载中…</td></tr>
+            <tr><td colspan="14" class="state-cell">加载中…</td></tr>
           </template>
-          <template v-else-if="!displayItems.length">
-            <tr><td colspan="10" class="state-cell">
+          <template v-else-if="!filteredTotal">
+            <tr><td colspan="14" class="state-cell">
               <Package :size="32" style="opacity:0.4" />
               <p style="margin-top:8px">暂无产品数据</p>
             </td></tr>
           </template>
           <template v-else>
-            <tr v-for="(p, i) in displayItems" :key="p.id" class="row-main">
+            <tr v-for="(p, i) in pagedItems" :key="p.id" class="row-main">
               <td class="col-seq num muted">{{ (page - 1) * pageSize + i + 1 }}</td>
               <td class="col-name"><strong>{{ p.name }}</strong></td>
               <td class="col-freq">{{ p.frequency_range || '—' }}</td>
@@ -117,6 +107,12 @@
               <td class="col-brand">{{ p.brand || '—' }}</td>
               <td class="col-model">{{ p.model || '—' }}</td>
               <td class="col-mn num">{{ p.mn || '—' }}</td>
+              <td class="col-cap-grp cap-cell">
+                <template v-for="code in capsByGroup(p.capabilities, 'source')" :key="'src-'+code">
+                  <span class="capability-chip cap-group-source">{{ getCapName(code) }}</span>
+                </template>
+                <span v-if="!capsByGroup(p.capabilities, 'source').length" class="muted">—</span>
+              </td>
               <td class="col-cap-grp cap-cell">
                 <template v-for="code in capsByGroup(p.capabilities, 'position')" :key="'pos-'+code">
                   <span class="capability-chip cap-group-position">{{ getCapName(code) }}</span>
@@ -174,11 +170,11 @@
     <!-- pagination -->
     <template #bottom>
       <NfPagination
-        :total="total"
+        :total="filteredTotal"
         :page="page"
         :page-size="pageSize"
-        @update:page="v => { page = v; reload() }"
-        @update:page-size="v => { pageSize = v; reload() }"
+        @update:page="v => { page = v }"
+        @update:page-size="v => { pageSize = v; page = 1 }"
       />
     </template>
 
@@ -240,7 +236,6 @@ const typeOptions = ref(['信道机', '近端机', '远端机', '对讲机', '�
 const brandOptions = ref([])
 
 const filters = reactive({
-  search: '',
   product_type: '',
   brand: '',
   source: '',
@@ -277,6 +272,15 @@ const displayItems = computed(() => {
   return items
 })
 
+// 真实分页 total (基于过滤后)
+const filteredTotal = computed(() => displayItems.value.length)
+
+// 当前页切片
+const pagedItems = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return displayItems.value.slice(start, start + pageSize.value)
+})
+
 // 工具: 按 group 取 capability 列表 (从 capDict)
 function capsOfGroup(group) {
   return capDict.value.filter(c => c.group === group)
@@ -296,7 +300,6 @@ async function reload() {
   loading.value = true
   try {
     const params = new URLSearchParams()
-    if (filters.search)       params.set('q', filters.search)
     if (filters.product_type) params.set('product_type', filters.product_type)
     if (filters.brand)        params.set('brand', filters.brand)
     params.set('page', page.value)
@@ -469,6 +472,8 @@ onBeforeUnmount(() => {
 .col-model { width: 100px; }
 .col-mn    { width: 100px; }
 .col-cap   { width: 220px; white-space: normal !important; }
+.col-cap-grp { width: 110px; white-space: normal !important; vertical-align: top; padding: 6px 8px !important; }
+.col-cap-grp .capability-chip { display: inline-block; margin: 2px 4px 2px 0; }
 .col-ops   { width: 120px; }
 
 .num   { font-family: var(--font-num); }
