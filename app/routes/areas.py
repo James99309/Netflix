@@ -293,5 +293,13 @@ def reorder_floors():
         ).first()
         if floor:
             floor.sort_order = item['sort_order']
+    if 'align_ref_floor_id' in data:
+        floor.align_ref_floor_id = data['align_ref_floor_id'] or None
+    if 'align_offset_abs' in data:
+        floor.align_offset_abs = data['align_offset_abs']
+    if 'use_type' in data:
+        floor.use_type = data['use_type'] or None
+    if 'pivot_anchor' in data:
+        floor.pivot_anchor = data['pivot_anchor']  # None 也直接赋值, 用于取消转换层
     db.session.commit()
     return jsonify({'ok': True})

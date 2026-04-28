@@ -37,8 +37,9 @@
 .pg-scroll {
   flex: 1;
   overflow-y: auto;
-  overflow-x: auto;
+  overflow-x: hidden;
   padding: 16px 24px;
+  min-width: 0;
 }
 .pg-bottom {
   flex-shrink: 0;

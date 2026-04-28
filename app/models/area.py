@@ -68,6 +68,10 @@ class Floor(db.Model):
     source_type = db.Column(db.String(10))                   # 'pdf' / 'png' / 'jpg'
     align_anchor = db.Column(db.JSON)                        # {x, y} 上下层对齐参考点 (图纸像素)
     align_offset = db.Column(db.JSON)                        # {x, y} 用户对齐微调; NULL = {0,0}
+    align_ref_floor_id = db.Column(db.Integer, db.ForeignKey('floors.id', ondelete='SET NULL'), nullable=True)  # 对齐参考楼层, NULL=基准层
+    align_offset_abs = db.Column(db.JSON)                     # {x, y} 相对基准层绝对偏移 (由前端保存时计算)
+    use_type = db.Column(db.String(50), nullable=True)        # 业态: 商业/办公/停车场/机房/公寓/大堂/餐饮 等
+    pivot_anchor = db.Column(db.JSON)                        # {x, y} 第二对齐点(对齐转换层标记); NULL=普通楼层
     crop_polygon = db.Column(db.JSON)                        # [{x,y},...] 选框 (NULL=全图)
     is_basis = db.Column(db.Boolean, default=False, nullable=False)  # 是否为该 area 的基准楼层 (一 area 至多一个 True)
     original_filename = db.Column(db.String(255))            # 用户上传时的原始文件名
@@ -95,6 +99,10 @@ class Floor(db.Model):
             'source_type': self.source_type,
             'align_anchor': self.align_anchor,
             'align_offset': self.align_offset or {'x': 0, 'y': 0},
+            'align_ref_floor_id': self.align_ref_floor_id,
+            'align_offset_abs': self.align_offset_abs or {'x': 0, 'y': 0},
+            'use_type': self.use_type,
+            'pivot_anchor': self.pivot_anchor,
             'crop_polygon': self.crop_polygon,
             'is_basis': bool(self.is_basis),
             'original_filename': self.original_filename,

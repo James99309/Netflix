@@ -91,7 +91,7 @@
              class="map-floor-overlay"
              :style="ov.style">
           <img :src="ov.imgUrl"
-               :style="{ transform: `rotate(${ov.rotate}deg)` }"
+               :style="{ transform: `rotate(${ov.rotate}deg)`, clipPath: ov.clipPath, WebkitClipPath: ov.clipPath }"
                class="map-floor-overlay-img"
                draggable="false" />
         </div>
@@ -160,23 +160,40 @@ const overlayPositions = computed(() => {
     const top  = Math.min(sw.y, ne.y)
     const w    = Math.abs(ne.x - sw.x)
     const h    = Math.abs(ne.y - sw.y)
-    // clip-path: boundary polygon 各顶点换算为叠加 div 内的百分比坐标
+    // clip-path 优先用 cropPolygon (图纸像素 → 百分比), 没有时 fallback 到 boundaryPolygon
     let clipPath = 'none'
-    const bp = od.boundaryPolygon
-    if (Array.isArray(bp) && bp.length >= 3 && w > 0 && h > 0) {
-      const pts = bp.map(p => {
-        const ll = map.lngLatToContainer(new window.AMap.LngLat(p[0], p[1]))
-        const cx = ((ll.x - left) / w * 100).toFixed(2)
-        const cy = ((ll.y - top) / h * 100).toFixed(2)
+    const cp = od.cropPolygon
+    if (Array.isArray(cp) && cp.length >= 3 && od.imgW && od.imgH) {
+      // crop polygon 在图纸自然像素空间, 图片以 100%×100% 填充 overlay,
+      // 所以 polygon 点 (px, py) → (px/imgW*100%, py/imgH*100%)
+      const pts = cp.map(p => {
+        const px = p.x ?? p[0]
+        const py = p.y ?? p[1]
+        const cx = (px / od.imgW * 100).toFixed(2)
+        const cy = (py / od.imgH * 100).toFixed(2)
         return `${cx}% ${cy}%`
       })
       clipPath = `polygon(${pts.join(', ')})`
+    } else {
+      // Fallback: boundary polygon 地理 → 百分比
+      const bp = od.boundaryPolygon
+      if (Array.isArray(bp) && bp.length >= 3 && w > 0 && h > 0) {
+        const pts = bp.map(p => {
+          const ll = map.lngLatToContainer(new window.AMap.LngLat(p[0], p[1]))
+          const cx = ((ll.x - left) / w * 100).toFixed(2)
+          const cy = ((ll.y - top) / h * 100).toFixed(2)
+          return `${cx}% ${cy}%`
+        })
+        clipPath = `polygon(${pts.join(', ')})`
+      }
     }
+    console.log('[MainMap overlay]', { areaId, rotate: od.rotate, sw: od.sw, ne: od.ne, hasCropPoly: !!od.cropPolygon, imgW: od.imgW, imgH: od.imgH, clipPath })
     result.push({
       areaId,
       imgUrl:  od.imgUrl,
       rotate:  od.rotate || 0,
-      style:   { position: 'absolute', left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', pointerEvents: 'none', zIndex: 50, clipPath },
+      clipPath,
+      style:   { position: 'absolute', left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', pointerEvents: 'none', zIndex: 50 },
     })
   }
   return result
@@ -191,7 +208,7 @@ async function loadAreaOverlays() {
     if (!floors.length) continue
     if (areaOverlays.value.has(area.id)) continue   // 已加载跳过
     const sorted = [...floors].sort((a, b) => (a.floor_num ?? 999) - (b.floor_num ?? 999))
-    const basis = sorted.find(f => f.floor_num === 1) || sorted[0]
+    const basis = sorted.find(f => f.is_basis) || sorted.find(f => f.floor_num === 1) || sorted[0]
     if (!basis) continue
     try {
       const resp = await fetch(`/api/floors/${basis.id}/image`, {
@@ -200,8 +217,20 @@ async function loadAreaOverlays() {
       if (!resp.ok) continue
       const blob = await resp.blob()
       const imgUrl = URL.createObjectURL(blob)
+      // 读取真实自然尺寸 (crop_polygon 同坐标空间)
+      const _img = new Image()
+      await new Promise((res) => { _img.onload = res; _img.onerror = res; _img.src = imgUrl })
+      const imgW = _img.naturalWidth || basis.image_width || 1000
+      const imgH = _img.naturalHeight || basis.image_height || 1000
       const next = new Map(areaOverlays.value)
-      next.set(area.id, { imgUrl, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, boundaryPolygon: area.boundaryPolygon || [] })
+      next.set(area.id, {
+        imgUrl,
+        sw: lt.sw, ne: lt.ne,
+        rotate: lt.rotate || 0,
+        boundaryPolygon: area.boundaryPolygon || [],
+        cropPolygon: basis.crop_polygon || null,    // 基准层选框 (图纸像素)
+        imgW, imgH,                                  // 自然图尺寸
+      })
       areaOverlays.value = next
     } catch { /* skip */ }
   }
@@ -214,7 +243,16 @@ function refreshAreaOverlay(area) {
   if (!areaOverlays.value.has(area.id)) return   // 图片未加载，走 loadAreaOverlays 流程
   const next = new Map(areaOverlays.value)
   const existing = next.get(area.id)
-  next.set(area.id, { ...existing, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0, boundaryPolygon: area.boundaryPolygon || [] })
+  // 更新 cropPolygon (用户可能在 wizard 中改了基准层选框)
+  const floors = area.floors || []
+  const basis = floors.find(f => f.is_basis) || floors.find(f => f.floor_num === 1) || floors[0]
+  next.set(area.id, {
+    ...existing,
+    sw: lt.sw, ne: lt.ne,
+    rotate: lt.rotate || 0,
+    boundaryPolygon: area.boundaryPolygon || [],
+    cropPolygon: basis?.crop_polygon || existing.cropPolygon || null,
+  })
   areaOverlays.value = next
 }
 
@@ -348,6 +386,7 @@ function onEditArea(a) {
     center: a.center,
     boundaryPolygon: a.boundaryPolygon || [],
     layerTransform: a.layerTransform || null,
+    floors: a.floors || [],
   }
   createAreaVisible.value = true
 }
@@ -435,10 +474,12 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex; flex-direction: column;
   flex: 1; min-height: 0;
+  width: 100%;
 }
 .layout {
   display: grid; grid-template-columns: 360px 1fr; gap: 16px;
   flex: 1; min-height: 0;
+  width: 100%;  /* Chrome 下 flex column + grid 子元素 cross-axis 不会自动撑满, 显式声明 */
 }
 @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
 

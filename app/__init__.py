@@ -316,6 +316,10 @@ def _auto_migrate():
             ('is_basis',     'BOOLEAN NOT NULL DEFAULT FALSE'),  # 该 area 内基准楼层标记
             ('original_filename', 'VARCHAR(255)'),           # 用户上传的原始文件名
             ('file_size',         'BIGINT'),                 # 原始文件字节数
+            ('align_ref_floor_id', 'INTEGER'),                    # 对齐参考楼层 FK (NULL=基准层)
+            ('align_offset_abs',   'JSON'),                       # 相对基准层绝对偏移
+            ('use_type',           'VARCHAR(50)'),                 # 业态
+            ('pivot_anchor',       'JSON'),                        # 第二对齐点(对齐转换层) {x,y}
         ]:
             if col_name not in floor_cols:
                 db.session.execute(text(f'ALTER TABLE floors ADD COLUMN {col_name} {col_sql}'))

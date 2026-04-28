@@ -88,6 +88,7 @@
               <col style="width:56px" />
               <col style="width:130px" />
               <col style="width:80px" />
+              <col style="width:110px" />
               <col style="width:96px" />
               <col />
               <col style="width:70px" />
@@ -96,7 +97,7 @@
             </colgroup>
             <thead>
               <tr>
-                <th>序号</th><th>楼层名</th><th>层号</th>
+                <th>序号</th><th>楼层名</th><th>层号</th><th>业态</th>
                 <th>状态</th><th>文件名</th><th>转换类型</th><th>大小</th><th>操作</th>
               </tr>
             </thead>
@@ -123,6 +124,17 @@
                          class="ctrl ctrl-input ctrl-cell mono"
                          placeholder="层号" @blur="renameUpload(u)" />
                   <span v-else class="muted sm mono">{{ u.parsedNum ?? '—' }}</span>
+                </td>
+                <!-- 业态 -->
+                <td>
+                  <select v-if="u.status === 'ok'"
+                          v-model="u.use_type"
+                          class="ctrl ctrl-input ctrl-cell use-type-select"
+                          @change="patchFloorField(u, 'use_type', u.use_type)">
+                    <option value="">业态...</option>
+                    <option v-for="t in USE_TYPES" :key="t" :value="t">{{ t }}</option>
+                  </select>
+                  <span v-else class="muted sm">—</span>
                 </td>
                 <!-- 状态 -->
                 <td>
@@ -340,7 +352,7 @@
         </div>
       </div>
 
-      <!-- ── Step 3: 选框 cropPolygon (三列布局) ── -->
+      <!-- ── Step 3: 上下层对齐 (原 Step 4) ── -->
       <div v-else-if="step === 3" class="step-content step3-three-col">
         <!-- 左: 楼层列表 -->
         <aside class="floor-side">
@@ -352,41 +364,376 @@
                 基准: <strong>{{ basisFloorName || '未选' }}</strong>
               </div>
               <div class="muted sm">
-                <CheckCircle2 :size="11" :style="{ color: doneCropCount > 0 ? '#16a34a' : 'var(--text-3)' }" />
-                已配置: <strong :class="{ 't-ok': doneCropCount > 0 }">{{ doneCropCount }} / {{ floorsSorted.length }}</strong>
+                <CheckCircle2 :size="11" :style="{ color: doneAlignCount > 0 ? '#16a34a' : 'var(--text-3)' }" />
+                已对齐: <strong :class="{ 't-ok': doneAlignCount > 0 }">{{ doneAlignCount }} / {{ Math.max(0, floorsSorted.length - 1) }}</strong>
+              </div>
+              <div class="threshold-row">
+                <span class="muted sm">误差阈値</span>
+                <input type="number" min="0.05" max="5" step="0.05"
+                       v-model.number="alignThresholdM"
+                       class="ctrl ctrl-input threshold-input" />
+                <span class="muted sm">m</span>
               </div>
             </div>
           </div>
           <div class="floor-side-list">
             <div v-for="f in floorsSorted" :key="f.id"
                  class="floor-card"
-                 :class="{ active: cropFloorId === f.id, basis: basisFloorId === f.id, done: !!cropMap[f.id]?.length }"
-                 @click="setCropFloor(f.id)">
+                 :class="{
+                   active: alignFloorId === f.id,
+                   basis: basisFloorId === f.id,
+                   done: isFloorAligned(f.id),
+                   'is-basis-card': basisFloorId === f.id,
+                 }"
+                 @click="setAlignFloor(f.id)">
               <div class="card-name-row">
                 <span class="card-name">{{ f.name }}</span>
                 <span v-if="f.floor_num != null" class="muted sm mono">({{ f.floor_num }})</span>
               </div>
               <div class="card-status">
-                <span v-if="basisFloorId === f.id" class="badge basis-badge" title="基准楼层">
-                  <Star :size="10" /> 基准
+                <span v-if="basisFloorId === f.id" class="badge basis-badge">
+                  <Star :size="10" /> 基准 (已锁定)
                 </span>
-                <span v-if="cropFloorId === f.id" class="badge edit-badge">
-                  <Pencil :size="10" /> 编辑中
-                </span>
-                <span v-if="cropMap[f.id]?.length" class="badge done-badge">
-                  <CheckCircle2 :size="10" /> 已配置
-                </span>
-                <span v-else-if="cropFloorId !== f.id" class="badge pending-badge">
-                  待配置
-                </span>
+                <template v-else>
+                  <span v-if="alignFloorId === f.id" class="badge edit-badge">
+                    <Pencil :size="10" /> 编辑中
+                  </span>
+                  <!-- 状态徽章: 独立 v-if/else-if chain -->
+                  <span v-if="isFloorAligned(f.id)" class="badge done-badge">
+                    <CheckCircle2 :size="10" /> 已对齐
+                  </span>
+                  <span v-else-if="alignAnchorMap[f.id]" class="badge warn-badge">
+                    待确认
+                  </span>
+                  <span v-else-if="alignFloorId !== f.id" class="badge pending-badge">
+                    待对齐
+                  </span>
+                  <!-- 转换层 badge: 与状态徽章独立, 可以并列显示 -->
+                  <span v-if="isPivotFloor(f.id)" class="badge pivot-badge" title="对齐转换层">
+                    <ArrowDownUp :size="10" /> 转换层
+                  </span>
+                </template>
               </div>
+              <!-- Q3: 对齐转换层 toggle 已迁移到右侧工具面板 (避免与 badge 重复) -->
             </div>
           </div>
         </aside>
 
         <!-- 中 + 右 -->
         <div class="scale-workspace step3-workspace">
-          <div ref="cropViewerEl" class="scale-viewer"
+          <!-- SVG 视口 -->
+          <div ref="alignViewerEl" class="scale-viewer"
+               :class="{
+                 'mode-scale': alignMode === 'set-anchor',
+                 'mode-drag': alignMode === 'drag-layer',
+               }"
+               @wheel.prevent="onAlignWheel"
+               @mousedown="onAlignStageDown"
+               @mousemove="onAlignStageMove"
+               @mouseup="onAlignStageUp"
+               @mouseleave="onAlignStageUp">
+            <div class="scale-stage" :style="alignStageStyle">
+              <svg v-if="alignImgUrl"
+                   :width="alignCanvasW" :height="alignCanvasH"
+                   class="scale-svg svg-overflow-visible"
+                   @click="onAlignSvgClick">
+                <!-- 基准图 (固定锁死, 不变形) -->
+                <image v-if="alignBasisImgUrl && alignFloorId !== basisFloorId"
+                       :href="alignBasisImgUrl"
+                       :width="alignBasisImgW" :height="alignBasisImgH"
+                       :opacity="basisOpacity" />
+
+                <!-- 当前层 (随 anchor + offset 平移) -->
+                <g v-if="alignFloorId !== basisFloorId" :transform="currentLayerTransform">
+                  <image :href="alignImgUrl"
+                         :width="alignImgW" :height="alignImgH"
+                         :opacity="currentOpacity" />
+                  <!-- 当前层 anchor 1 (绿色, 用于对齐 ref 层) -->
+                  <g v-if="currentAnchor">
+                    <circle :cx="currentAnchor.x" :cy="currentAnchor.y"
+                            :r="14 / alignStageScale"
+                            fill="rgba(34,197,94,0.30)"
+                            stroke="#16a34a"
+                            :stroke-width="2 / alignStageScale" />
+                    <circle :cx="currentAnchor.x" :cy="currentAnchor.y"
+                            :r="3 / alignStageScale"
+                            fill="#16a34a" />
+                    <line :x1="currentAnchor.x - 22 / alignStageScale" :y1="currentAnchor.y"
+                          :x2="currentAnchor.x + 22 / alignStageScale" :y2="currentAnchor.y"
+                          stroke="#16a34a" :stroke-width="1.5 / alignStageScale" />
+                    <line :x1="currentAnchor.x" :y1="currentAnchor.y - 22 / alignStageScale"
+                          :x2="currentAnchor.x" :y2="currentAnchor.y + 22 / alignStageScale"
+                          stroke="#16a34a" :stroke-width="1.5 / alignStageScale" />
+                  </g>
+                  <!-- 当前层 anchor 2 (蓝色, pivot 转换点, 上方层以此为基准) -->
+                  <g v-if="currentPivotAnchor">
+                    <circle :cx="currentPivotAnchor.x" :cy="currentPivotAnchor.y"
+                            :r="14 / alignStageScale"
+                            fill="rgba(59,130,246,0.30)"
+                            stroke="#2563eb"
+                            :stroke-width="2 / alignStageScale" />
+                    <circle :cx="currentPivotAnchor.x" :cy="currentPivotAnchor.y"
+                            :r="3 / alignStageScale"
+                            fill="#2563eb" />
+                    <line :x1="currentPivotAnchor.x - 22 / alignStageScale" :y1="currentPivotAnchor.y"
+                          :x2="currentPivotAnchor.x + 22 / alignStageScale" :y2="currentPivotAnchor.y"
+                          stroke="#2563eb" :stroke-width="1.5 / alignStageScale" />
+                    <line :x1="currentPivotAnchor.x" :y1="currentPivotAnchor.y - 22 / alignStageScale"
+                          :x2="currentPivotAnchor.x" :y2="currentPivotAnchor.y + 22 / alignStageScale"
+                          stroke="#2563eb" :stroke-width="1.5 / alignStageScale" />
+                  </g>
+                </g>
+
+                <!-- 基准本身被选中时, 不需 transform -->
+                <image v-if="alignFloorId === basisFloorId"
+                       :href="alignImgUrl"
+                       :width="alignImgW" :height="alignImgH" />
+
+                <!-- ref 楼层 anchor (橙色=basis, 蓝色=pivot) - 始终最上层不透明 -->
+                <g v-if="refAnchorAbs">
+                  <circle :cx="refAnchorAbs.x" :cy="refAnchorAbs.y"
+                          :r="14 / alignStageScale"
+                          :fill="isRefPivot ? 'rgba(59,130,246,0.40)' : 'rgba(245,158,11,0.40)'"
+                          :stroke="isRefPivot ? '#2563eb' : '#d97706'"
+                          :stroke-width="2.5 / alignStageScale" />
+                  <circle :cx="refAnchorAbs.x" :cy="refAnchorAbs.y"
+                          :r="3 / alignStageScale"
+                          :fill="isRefPivot ? '#2563eb' : '#d97706'" />
+                  <line :x1="refAnchorAbs.x - 22 / alignStageScale" :y1="refAnchorAbs.y"
+                        :x2="refAnchorAbs.x + 22 / alignStageScale" :y2="refAnchorAbs.y"
+                        :stroke="isRefPivot ? '#2563eb' : '#d97706'" :stroke-width="2 / alignStageScale" />
+                  <line :x1="refAnchorAbs.x" :y1="refAnchorAbs.y - 22 / alignStageScale"
+                        :x2="refAnchorAbs.x" :y2="refAnchorAbs.y + 22 / alignStageScale"
+                        :stroke="isRefPivot ? '#2563eb' : '#d97706'" :stroke-width="2 / alignStageScale" />
+                </g>
+              </svg>
+            </div>
+            <div v-if="loadingAlign" class="img-overlay muted">加载图纸中...</div>
+            <div class="viewer-actions">
+              <button class="btn-icon" @click="zoomAlign(1.25)" title="放大"><Plus :size="14" /></button>
+              <button class="btn-icon" @click="zoomAlign(1 / 1.25)" title="缩小"><Minus :size="14" /></button>
+              <button class="btn-icon" @click="alignFitToView" title="适应窗口"><Maximize2 :size="14" /></button>
+              <span class="zoom-pct mono sm">{{ Math.round(alignStageScale * 100) }}%</span>
+            </div>
+          </div>
+
+          <!-- 工具侧栏 -->
+          <aside class="scale-tools">
+            <!-- 当前楼层是基准时, 提示锁定 -->
+            <div v-if="alignFloorId === basisFloorId" class="tool-group">
+              <h4>当前楼层</h4>
+              <div class="muted sm" style="line-height:1.5">
+                <Star :size="13" style="color:#f59e0b; vertical-align:-2px" /> 这是基准楼层。锚点已在 Step 2 中设置, 此步骤无需操作。<br/>
+                请从左侧切换到其它楼层进行对齐。
+              </div>
+              <div class="data-row">
+                <span class="muted sm">基准锚点</span>
+                <strong v-if="anchorPoint" class="mono t-ok">
+                  ({{ Math.round(anchorPoint.x) }}, {{ Math.round(anchorPoint.y) }})
+                </strong>
+                <span v-else class="muted">未设置</span>
+              </div>
+            </div>
+
+            <!-- 非基准楼层: 标定 + 拖动 + 微调 + 确认 -->
+            <template v-else>
+              <div class="tool-group">
+                <h4>操作模式</h4>
+                <button class="tool-btn"
+                        :class="{ active: alignMode === 'set-anchor' }"
+                        :disabled="isLockedCurrent"
+                        @click="setAlignModeFn('set-anchor')">
+                  <MapPin :size="14" />
+                  <span>
+                    <strong>{{ currentAnchor ? '重新标定锚点' : '标定锚点' }}</strong>
+                    <span class="muted sm">点击图纸 = 设当前层锚点 (与基准同一物理位置)</span>
+                  </span>
+                </button>
+                <button class="tool-btn"
+                        :class="{ active: alignMode === 'drag-layer' }"
+                        :disabled="!currentAnchor || isLockedCurrent"
+                        @click="setAlignModeFn('drag-layer')">
+                  <ArrowDownUp :size="14" />
+                  <span>
+                    <strong>拖动当前层</strong>
+                    <span class="muted sm">鼠标拖 = 微调偏移 (锚点已设后可用)</span>
+                  </span>
+                </button>
+                <button class="tool-btn"
+                        :class="{ active: alignMode === 'set-pivot-anchor' }"
+                        :disabled="!currentAnchor || isLockedCurrent"
+                        @click="setAlignModeFn('set-pivot-anchor')">
+                  <Target :size="14" />
+                  <span>
+                    <strong>{{ currentPivotAnchor ? '重新标定转换点' : '标定对齐转换点' }}</strong>
+                    <span class="muted sm">第 2 锚点(蓝色), 上方楼层以本层为新基准</span>
+                  </span>
+                </button>
+              </div>
+
+              <!-- 基准对照 -->
+              <div class="tool-group">
+                <h4>不透明度</h4>
+                <div class="opacity-row">
+                  <span class="muted sm">基准</span>
+                  <input type="range" min="0.2" max="1" step="0.05" v-model.number="basisOpacity" />
+                  <span class="muted sm mono">{{ Math.round(basisOpacity * 100) }}%</span>
+                </div>
+                <div class="opacity-row">
+                  <span class="muted sm">当前</span>
+                  <input type="range" min="0.1" max="1" step="0.05" v-model.number="currentOpacity" />
+                  <span class="muted sm mono">{{ Math.round(currentOpacity * 100) }}%</span>
+                </div>
+              </div>
+
+              <!-- 本层锚点 (Q3: 列出所有 anchor + 参考层) -->
+              <div v-if="alignFloorId !== basisFloorId" class="tool-group">
+                <h4>本层锚点</h4>
+                <div class="data-row">
+                  <span class="muted sm">锚点 1 <span class="anchor-tag anchor1">基准对齐</span></span>
+                  <strong v-if="currentAnchor" class="mono t-ok">
+                    ({{ Math.round(currentAnchor.x) }}, {{ Math.round(currentAnchor.y) }})
+                  </strong>
+                  <span v-else class="muted">未设置</span>
+                </div>
+                <div class="data-row">
+                  <span class="muted sm">锚点 2 <span class="anchor-tag anchor2">转换点</span></span>
+                  <strong v-if="currentPivotAnchor" class="mono" style="color:#2563eb">
+                    ({{ Math.round(currentPivotAnchor.x) }}, {{ Math.round(currentPivotAnchor.y) }})
+                  </strong>
+                  <span v-else class="muted">未设置</span>
+                </div>
+                <div class="data-row">
+                  <span class="muted sm">参考层</span>
+                  <strong v-if="currentRefFloorName" class="t-ok">{{ currentRefFloorName }}</strong>
+                  <span v-else class="muted">—</span>
+                </div>
+              </div>
+
+              <!-- 偏移误差 + 阈値 -->
+              <div v-if="currentAnchor" class="tool-group">
+                <h4>对齐质量</h4>
+                <div v-if="pixelsPerMeter" class="offset-meter-panel" :class="errorClass">
+                  <div class="offset-row">
+                    <span class="muted sm">当前偏移</span>
+                    <strong class="mono offset-value">
+                      {{ (currentOffsetMeters || 0).toFixed(3) }} m
+                    </strong>
+                  </div>
+                  <div class="offset-row sm muted">
+                    {{ Math.round(Math.sqrt(currentOffsetX ** 2 + currentOffsetY ** 2)) }} px
+                    · 阈値 {{ alignThresholdM }}m
+                  </div>
+                </div>
+                <div v-else class="muted sm" style="padding:6px 0">
+                  ⚠ 基准比例尺未设置, 无法计算米数
+                </div>
+              </div>
+
+              <!-- 微调按鈕 -->
+              <div v-if="currentAnchor" class="tool-group">
+                <h4>微调按鈕 (像素)</h4>
+                <div class="nudge-grid">
+                  <button class="btn-icon nudge-btn" @click="nudgeOffset(0, -1)" title="↑"><ChevronUp :size="14" /></button>
+                  <button class="btn-icon nudge-btn" @click="nudgeOffset(-1, 0)" title="←"><ChevronLeft :size="14" /></button>
+                  <button class="btn-icon nudge-btn" @click="nudgeOffset(1, 0)" title="→"><ChevronRight :size="14" /></button>
+                  <button class="btn-icon nudge-btn" @click="nudgeOffset(0, 1)" title="↓"><ChevronDown :size="14" /></button>
+                </div>
+                <div class="nudge-step">
+                  <span class="muted sm">步长</span>
+                  <select v-model.number="nudgeStep" class="ctrl ctrl-input nudge-step-input">
+                    <option :value="1">1 px</option>
+                    <option :value="5">5 px</option>
+                    <option :value="10">10 px</option>
+                    <option :value="50">50 px</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- 锁定本层对齐 (主操作) -->
+              <div class="tool-group">
+                <button class="ctrl confirm-btn"
+                        :class="isLockedCurrent ? 'ctrl-success-locked' : 'ctrl-primary'"
+                        :disabled="!isLockedCurrent && !canConfirmAlign"
+                        @click="toggleLockAlignment">
+                  <CheckCircle2 v-if="isLockedCurrent" :size="14" />
+                  <Crop v-else :size="14" />
+                  {{ isLockedCurrent ? '🔒 已锁定 (点击解锁)' : '锁定本层对齐' }}
+                </button>
+                <p class="muted sm" style="margin:6px 0 0; line-height:1.4">
+                  必须先标定锚点 + 误差 ≤ {{ alignThresholdM }}m, 才能确认。<br/>
+                  仅切换楼层不算对齐。
+                </p>
+              </div>
+
+              <!-- 数据 + 清空 -->
+              <div class="tool-group">
+                <h4>数据</h4>
+                <div class="data-row">
+                  <span class="muted sm">本层锚点</span>
+                  <strong v-if="currentAnchor" class="mono t-ok">
+                    ({{ Math.round(currentAnchor.x) }}, {{ Math.round(currentAnchor.y) }})
+                  </strong>
+                  <span v-else class="muted">未设置</span>
+                </div>
+                <div class="data-row">
+                  <span class="muted sm">微调偏移</span>
+                  <strong class="mono">
+                    ({{ Math.round(currentOffsetX) }}, {{ Math.round(currentOffsetY) }})
+                  </strong>
+                </div>
+              </div>
+
+              <div class="tool-group">
+                <button v-if="currentAnchor" class="ctrl ctrl-ghost" @click="clearCurrentAnchor">
+                  <RotateCcw :size="13" /> 清空本层锚点
+                </button>
+                <button v-if="currentOffsetX !== 0 || currentOffsetY !== 0"
+                        class="ctrl ctrl-ghost" @click="resetCurrentOffset">
+                  <RotateCcw :size="13" /> 复位微调偏移
+                </button>
+              </div>
+            </template>
+          </aside>
+        </div>
+      </div>
+
+      <!-- ── Step 4: 选框 + 地图定位 ── -->
+      <div v-else-if="step === 4" class="step-content step4-three-col">
+        <!-- 左: 楼层列表 + 批量同步 (复用 floor-side 卡片样式) -->
+        <aside class="floor-side step4-floor-panel">
+            <div class="floor-side-head">
+              <h4>楼层列表 <span class="muted sm">({{ floorsSorted.length }})</span></h4>
+            </div>
+            <div class="floor-side-list floor-side-list-sm">
+              <div v-for="f in floorsSorted" :key="f.id"
+                   class="floor-card"
+                   :class="{ active: cropFloorId === f.id, basis: basisFloorId === f.id, done: !!cropMap[f.id]?.length }"
+                   @click="setCropFloor(f.id)">
+                <div class="card-name-row">
+                  <span class="card-name">{{ f.name }}</span>
+                  <span v-if="f.floor_num != null" class="muted sm mono">({{ f.floor_num }})</span>
+                </div>
+                <div class="card-status">
+                  <span v-if="basisFloorId === f.id" class="badge basis-badge" title="基准楼层">
+                    <Star :size="10" /> 基准
+                  </span>
+                  <span v-if="cropFloorId === f.id" class="badge edit-badge">
+                    <Pencil :size="10" /> 编辑中
+                  </span>
+                  <span v-if="cropMap[f.id]?.length" class="badge done-badge">
+                    <CheckCircle2 :size="10" /> 已配置
+                  </span>
+                  <span v-else-if="cropFloorId !== f.id" class="badge pending-badge">
+                    待配置
+                  </span>
+                </div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- 中: 图纸画布 (复用 scale-viewer 卡片样式) -->
+          <div ref="cropViewerEl" class="scale-viewer step4-canvas"
                :class="{ 'mode-scale': cropMode !== 'idle' }"
                @wheel.prevent="onCropWheel"
                @mousedown="onCropStageDown"
@@ -441,6 +788,7 @@
                           :cx="p.x" :cy="p.y" :r="6 / cropStageScale"
                           :fill="i === 0 ? '#22c55e' : '#ef4444'" />
                 </g>
+
               </svg>
             </div>
             <div v-if="loadingCrop" class="img-overlay muted">加载图纸中...</div>
@@ -452,7 +800,7 @@
             </div>
           </div>
 
-          <!-- 工具侧栏 -->
+          <!-- 右: 选框工具 + 当前楼层操作 + 当前数据 (复用 scale-tools 卡片样式) -->
           <aside class="scale-tools">
             <div class="tool-group">
               <h4>选框模式</h4>
@@ -497,20 +845,36 @@
               </button>
             </div>
 
-            <!-- 批量同步: 突出显示 -->
+            <!-- 批量同步 (从左面板移到这里) -->
             <div class="batch-apply-card">
               <div class="batch-head">
-                <Layers :size="16" /> 批量同步
+                <Layers :size="14" /> 批量同步
               </div>
-              <p class="batch-desc muted sm">把当前楼层的选框一键应用到其它所有楼层</p>
+              <div class="batch-quick-row">
+                <button class="ctrl ctrl-ghost sm" @click="selectAllCropTargets">全选</button>
+                <button class="ctrl ctrl-ghost sm" @click="cropSyncTargets = []">清空</button>
+              </div>
+              <div class="batch-range-row">
+                <input type="number" v-model.number="cropRangeFrom" placeholder="从"
+                       class="ctrl ctrl-input range-input" />
+                <span class="range-dash">—</span>
+                <input type="number" v-model.number="cropRangeTo" placeholder="至"
+                       class="ctrl ctrl-input range-input" />
+                <button class="ctrl ctrl-ghost sm range-apply" @click="selectCropRange">选范围</button>
+              </div>
+              <div class="batch-floor-checklist">
+                <label v-for="f in floorsSorted" :key="f.id"
+                       v-show="f.id !== cropFloorId"
+                       class="floor-check-row">
+                  <input type="checkbox" :value="f.id" v-model="cropSyncTargets" />
+                  <span>{{ f.name }}</span>
+                  <span v-if="cropMap[f.id]?.length" class="badge done-badge sm">已设</span>
+                </label>
+              </div>
               <button class="ctrl ctrl-primary batch-btn"
-                      :disabled="!currentCrop?.length || floorsSorted.length < 2"
-                      @click="applyCropToAllSameDim">
-                <Layers :size="14" />
-                应用到全部其它楼层
-                <span v-if="floorsSorted.length > 1" class="batch-count">
-                  ({{ floorsSorted.length - 1 }} 层)
-                </span>
+                      :disabled="!currentCrop?.length || cropSyncTargets.length === 0"
+                      @click="applyCropToSelected">
+                <Layers :size="14" /> 应用到已选 {{ cropSyncTargets.length }} 层
               </button>
             </div>
 
@@ -526,296 +890,9 @@
             </div>
           </aside>
         </div>
-      </div>
 
-      <!-- ── Step 4: 上下层水平对齐 ── -->
-      <div v-else-if="step === 4" class="step-content step3-three-col">
-        <!-- 左: 楼层列表 -->
-        <aside class="floor-side">
-          <div class="floor-side-head">
-            <h4>楼层列表 <span class="muted sm">({{ floorsSorted.length }})</span></h4>
-            <div class="side-summary">
-              <div class="muted sm">
-                <Star :size="11" style="color:#f59e0b" />
-                基准: <strong>{{ basisFloorName || '未选' }}</strong>
-              </div>
-              <div class="muted sm">
-                <CheckCircle2 :size="11" :style="{ color: doneAlignCount > 0 ? '#16a34a' : 'var(--text-3)' }" />
-                已对齐: <strong :class="{ 't-ok': doneAlignCount > 0 }">{{ doneAlignCount }} / {{ Math.max(0, floorsSorted.length - 1) }}</strong>
-              </div>
-              <div class="threshold-row">
-                <span class="muted sm">误差阈值</span>
-                <input type="number" min="0.05" max="5" step="0.05"
-                       v-model.number="alignThresholdM"
-                       class="ctrl ctrl-input threshold-input" />
-                <span class="muted sm">m</span>
-              </div>
-            </div>
-          </div>
-          <div class="floor-side-list">
-            <div v-for="f in floorsSorted" :key="f.id"
-                 class="floor-card"
-                 :class="{
-                   active: alignFloorId === f.id,
-                   basis: basisFloorId === f.id,
-                   done: isFloorAligned(f.id),
-                   'is-basis-card': basisFloorId === f.id,
-                 }"
-                 @click="setAlignFloor(f.id)">
-              <div class="card-name-row">
-                <span class="card-name">{{ f.name }}</span>
-                <span v-if="f.floor_num != null" class="muted sm mono">({{ f.floor_num }})</span>
-              </div>
-              <div class="card-status">
-                <span v-if="basisFloorId === f.id" class="badge basis-badge">
-                  <Star :size="10" /> 基准 (已锁定)
-                </span>
-                <template v-else>
-                  <span v-if="alignFloorId === f.id" class="badge edit-badge">
-                    <Pencil :size="10" /> 编辑中
-                  </span>
-                  <span v-if="isFloorAligned(f.id)" class="badge done-badge">
-                    <CheckCircle2 :size="10" /> 已对齐
-                  </span>
-                  <span v-else-if="alignAnchorMap[f.id]" class="badge warn-badge">
-                    待确认
-                  </span>
-                  <span v-else-if="alignFloorId !== f.id" class="badge pending-badge">
-                    待对齐
-                  </span>
-                </template>
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        <!-- 中 + 右 -->
-        <div class="scale-workspace step3-workspace">
-          <!-- SVG 视口 -->
-          <div ref="alignViewerEl" class="scale-viewer"
-               :class="{
-                 'mode-scale': alignMode === 'set-anchor',
-                 'mode-drag': alignMode === 'drag-layer',
-               }"
-               @wheel.prevent="onAlignWheel"
-               @mousedown="onAlignStageDown"
-               @mousemove="onAlignStageMove"
-               @mouseup="onAlignStageUp"
-               @mouseleave="onAlignStageUp">
-            <div class="scale-stage" :style="alignStageStyle">
-              <svg v-if="alignImgUrl"
-                   :width="alignCanvasW" :height="alignCanvasH"
-                   class="scale-svg svg-overflow-visible"
-                   @click="onAlignSvgClick">
-                <!-- 基准图 (固定锁死, 不变形) -->
-                <image v-if="alignBasisImgUrl && alignFloorId !== basisFloorId"
-                       :href="alignBasisImgUrl"
-                       :width="alignBasisImgW" :height="alignBasisImgH"
-                       :opacity="basisOpacity" />
-
-                <!-- 当前层 (随 anchor + offset 平移) -->
-                <g v-if="alignFloorId !== basisFloorId" :transform="currentLayerTransform">
-                  <image :href="alignImgUrl"
-                         :width="alignImgW" :height="alignImgH"
-                         :opacity="currentOpacity" />
-                  <!-- 当前层 anchor (在当前层坐标系内, 自动随平移) -->
-                  <g v-if="currentAnchor">
-                    <circle :cx="currentAnchor.x" :cy="currentAnchor.y"
-                            :r="14 / alignStageScale"
-                            fill="rgba(34,197,94,0.30)"
-                            stroke="#16a34a"
-                            :stroke-width="2 / alignStageScale" />
-                    <circle :cx="currentAnchor.x" :cy="currentAnchor.y"
-                            :r="3 / alignStageScale"
-                            fill="#16a34a" />
-                    <line :x1="currentAnchor.x - 22 / alignStageScale" :y1="currentAnchor.y"
-                          :x2="currentAnchor.x + 22 / alignStageScale" :y2="currentAnchor.y"
-                          stroke="#16a34a" :stroke-width="1.5 / alignStageScale" />
-                    <line :x1="currentAnchor.x" :y1="currentAnchor.y - 22 / alignStageScale"
-                          :x2="currentAnchor.x" :y2="currentAnchor.y + 22 / alignStageScale"
-                          stroke="#16a34a" :stroke-width="1.5 / alignStageScale" />
-                  </g>
-                </g>
-
-                <!-- 基准本身被选中时, 不需 transform -->
-                <image v-if="alignFloorId === basisFloorId"
-                       :href="alignImgUrl"
-                       :width="alignImgW" :height="alignImgH" />
-
-                <!-- 基准 anchor 标记 (始终 100% 不透明, 在最上层, 不受 basisOpacity 影响) -->
-                <g v-if="basisAnchorAbs">
-                  <circle :cx="basisAnchorAbs.x" :cy="basisAnchorAbs.y"
-                          :r="14 / alignStageScale"
-                          fill="rgba(245, 158, 11, 0.40)"
-                          stroke="#d97706"
-                          :stroke-width="2.5 / alignStageScale" />
-                  <circle :cx="basisAnchorAbs.x" :cy="basisAnchorAbs.y"
-                          :r="3 / alignStageScale"
-                          fill="#d97706" />
-                  <line :x1="basisAnchorAbs.x - 22 / alignStageScale" :y1="basisAnchorAbs.y"
-                        :x2="basisAnchorAbs.x + 22 / alignStageScale" :y2="basisAnchorAbs.y"
-                        stroke="#d97706" :stroke-width="2 / alignStageScale" />
-                  <line :x1="basisAnchorAbs.x" :y1="basisAnchorAbs.y - 22 / alignStageScale"
-                        :x2="basisAnchorAbs.x" :y2="basisAnchorAbs.y + 22 / alignStageScale"
-                        stroke="#d97706" :stroke-width="2 / alignStageScale" />
-                </g>
-              </svg>
-            </div>
-            <div v-if="loadingAlign" class="img-overlay muted">加载图纸中...</div>
-            <div class="viewer-actions">
-              <button class="btn-icon" @click="zoomAlign(1.25)" title="放大"><Plus :size="14" /></button>
-              <button class="btn-icon" @click="zoomAlign(1 / 1.25)" title="缩小"><Minus :size="14" /></button>
-              <button class="btn-icon" @click="alignFitToView" title="适应窗口"><Maximize2 :size="14" /></button>
-              <span class="zoom-pct mono sm">{{ Math.round(alignStageScale * 100) }}%</span>
-            </div>
-          </div>
-
-          <!-- 工具侧栏 -->
-          <aside class="scale-tools">
-            <!-- 当前楼层是基准时, 提示锁定 -->
-            <div v-if="alignFloorId === basisFloorId" class="tool-group">
-              <h4>当前楼层</h4>
-              <div class="muted sm" style="line-height:1.5">
-                <Star :size="13" style="color:#f59e0b; vertical-align:-2px" /> 这是基准楼层。锚点已在 Step 2 中设置, 此步骤无需操作。<br/>
-                请从左侧切换到其它楼层进行对齐。
-              </div>
-              <div class="data-row">
-                <span class="muted sm">基准锚点</span>
-                <strong v-if="anchorPoint" class="mono t-ok">
-                  ({{ Math.round(anchorPoint.x) }}, {{ Math.round(anchorPoint.y) }})
-                </strong>
-                <span v-else class="muted">未设置</span>
-              </div>
-            </div>
-
-            <!-- 非基准楼层: 标定 + 拖动 + 微调 + 确认 -->
-            <template v-else>
-              <div class="tool-group">
-                <h4>操作模式</h4>
-                <button class="tool-btn"
-                        :class="{ active: alignMode === 'set-anchor' }"
-                        @click="setAlignModeFn('set-anchor')">
-                  <MapPin :size="14" />
-                  <span>
-                    <strong>{{ currentAnchor ? '重新标定锚点' : '标定锚点' }}</strong>
-                    <span class="muted sm">点击图纸 = 设当前层锚点 (与基准同一物理位置)</span>
-                  </span>
-                </button>
-                <button class="tool-btn"
-                        :class="{ active: alignMode === 'drag-layer' }"
-                        :disabled="!currentAnchor"
-                        @click="setAlignModeFn('drag-layer')">
-                  <ArrowDownUp :size="14" />
-                  <span>
-                    <strong>拖动当前层</strong>
-                    <span class="muted sm">鼠标拖 = 微调偏移 (锚点已设后可用)</span>
-                  </span>
-                </button>
-              </div>
-
-              <!-- 基准对照 -->
-              <div class="tool-group">
-                <h4>不透明度</h4>
-                <div class="opacity-row">
-                  <span class="muted sm">基准</span>
-                  <input type="range" min="0.2" max="1" step="0.05" v-model.number="basisOpacity" />
-                  <span class="muted sm mono">{{ Math.round(basisOpacity * 100) }}%</span>
-                </div>
-                <div class="opacity-row">
-                  <span class="muted sm">当前</span>
-                  <input type="range" min="0.1" max="1" step="0.05" v-model.number="currentOpacity" />
-                  <span class="muted sm mono">{{ Math.round(currentOpacity * 100) }}%</span>
-                </div>
-              </div>
-
-              <!-- 偏移误差 + 阈值 -->
-              <div v-if="currentAnchor" class="tool-group">
-                <h4>对齐质量</h4>
-                <div v-if="pixelsPerMeter" class="offset-meter-panel" :class="errorClass">
-                  <div class="offset-row">
-                    <span class="muted sm">当前偏移</span>
-                    <strong class="mono offset-value">
-                      {{ (currentOffsetMeters || 0).toFixed(3) }} m
-                    </strong>
-                  </div>
-                  <div class="offset-row sm muted">
-                    {{ Math.round(Math.sqrt(currentOffsetX ** 2 + currentOffsetY ** 2)) }} px
-                    · 阈值 {{ alignThresholdM }}m
-                  </div>
-                </div>
-                <div v-else class="muted sm" style="padding:6px 0">
-                  ⚠ 基准比例尺未设置, 无法计算米数
-                </div>
-              </div>
-
-              <!-- 微调按钮 -->
-              <div v-if="currentAnchor" class="tool-group">
-                <h4>微调按钮 (像素)</h4>
-                <div class="nudge-grid">
-                  <button class="btn-icon nudge-btn" @click="nudgeOffset(0, -1)" title="↑"><ChevronUp :size="14" /></button>
-                  <button class="btn-icon nudge-btn" @click="nudgeOffset(-1, 0)" title="←"><ChevronLeft :size="14" /></button>
-                  <button class="btn-icon nudge-btn" @click="nudgeOffset(1, 0)" title="→"><ChevronRight :size="14" /></button>
-                  <button class="btn-icon nudge-btn" @click="nudgeOffset(0, 1)" title="↓"><ChevronDown :size="14" /></button>
-                </div>
-                <div class="nudge-step">
-                  <span class="muted sm">步长</span>
-                  <select v-model.number="nudgeStep" class="ctrl ctrl-input nudge-step-input">
-                    <option :value="1">1 px</option>
-                    <option :value="5">5 px</option>
-                    <option :value="10">10 px</option>
-                    <option :value="50">50 px</option>
-                  </select>
-                </div>
-              </div>
-
-              <!-- 确认对齐 (主操作) -->
-              <div class="tool-group">
-                <button class="ctrl ctrl-primary confirm-btn"
-                        :disabled="!canConfirmAlign"
-                        @click="confirmAlignment">
-                  <CheckCircle2 :size="14" />
-                  {{ confirmedAlignSet.has(alignFloorId) ? '已确认对齐 ✓' : '确认本层对齐' }}
-                </button>
-                <p class="muted sm" style="margin:6px 0 0; line-height:1.4">
-                  必须先标定锚点 + 误差 ≤ {{ alignThresholdM }}m, 才能确认。<br/>
-                  仅切换楼层不算对齐。
-                </p>
-              </div>
-
-              <!-- 数据 + 清空 -->
-              <div class="tool-group">
-                <h4>数据</h4>
-                <div class="data-row">
-                  <span class="muted sm">本层锚点</span>
-                  <strong v-if="currentAnchor" class="mono t-ok">
-                    ({{ Math.round(currentAnchor.x) }}, {{ Math.round(currentAnchor.y) }})
-                  </strong>
-                  <span v-else class="muted">未设置</span>
-                </div>
-                <div class="data-row">
-                  <span class="muted sm">微调偏移</span>
-                  <strong class="mono">
-                    ({{ Math.round(currentOffsetX) }}, {{ Math.round(currentOffsetY) }})
-                  </strong>
-                </div>
-              </div>
-
-              <div class="tool-group">
-                <button v-if="currentAnchor" class="ctrl ctrl-ghost" @click="clearCurrentAnchor">
-                  <RotateCcw :size="13" /> 清空本层锚点
-                </button>
-                <button v-if="currentOffsetX !== 0 || currentOffsetY !== 0"
-                        class="ctrl ctrl-ghost" @click="resetCurrentOffset">
-                  <RotateCcw :size="13" /> 复位微调偏移
-                </button>
-              </div>
-            </template>
-          </aside>
-        </div>
-      </div>
-
-      <!-- ── Step 5: 地图位置校准 ── -->
-      <div v-else-if="step === 5" class="step-content step5-position">
+      <!-- Step 5: 地图定位 -->
+      <div v-else-if="step === 5" class="step-content step5-standalone">
         <!-- 顶部状态条 -->
         <div class="step5-status">
           <div class="status-item">
@@ -839,12 +916,15 @@
             <span>旋转</span>
             <strong class="mono">{{ posRotate.toFixed(1) }}°</strong>
           </div>
+          <div class="status-item">
+            <span>选框已配置</span>
+            <strong class="mono t-ok">{{ doneCropCount }} / {{ floorsSorted.length }}</strong>
+          </div>
         </div>
 
-        <!-- 主体: 左地图 + 右控制 -->
-        <div class="step5-body">
-          <!-- 左: 地图容器 + 叠加层 -->
-          <div class="step5-map-wrap">
+        <!-- 地图 + 位置控制面板 (复用 scale-workspace 一致样式) -->
+        <div class="scale-workspace step5-workspace">
+          <div class="scale-viewer step5-map-card">
             <div ref="step5MapEl" class="step5-map"></div>
             <!-- 图纸叠加 div (绝对定位在 map 容器之上) -->
             <div v-if="basisFloor && step5MapReady"
@@ -857,6 +937,21 @@
                    :style="{ transform: `rotate(${posRotate}deg)` }"
                    class="step5-overlay-img"
                    draggable="false" />
+              <!-- 选框轮廓 (黄虚线, 标示最终地图实际显示范围) -->
+              <svg v-if="posShowCropOutline && basisCropPolygon"
+                   class="step5-crop-outline"
+                   :viewBox="`0 0 ${posOverlayImgW} ${posOverlayImgH}`"
+                   preserveAspectRatio="none"
+                   :style="{ transform: `rotate(${posRotate}deg)` }">
+                <polygon
+                  :points="basisCropPolygon.map(p => `${p.x ?? p[0]},${p.y ?? p[1]}`).join(' ')"
+                  fill="rgba(251,191,36,0.08)"
+                  stroke="#f59e0b"
+                  stroke-width="3"
+                  stroke-dasharray="10,6"
+                  vector-effect="non-scaling-stroke"
+                />
+              </svg>
               <!-- 中心十字标 -->
               <div v-if="posShowCenter" class="step5-overlay-cross"></div>
             </div>
@@ -874,14 +969,13 @@
             </svg>
             <!-- 浮层提示 -->
             <div v-if="step5MapReady" class="step5-tip muted sm">
-              拖图纸平移 · 滚轮缩放地图 · 右侧控制旋转/透明度
+              拖图纸平移 · 滚轮缩放地图 · 右侧控制旋转/透明度<br/>
+              <span style="color:#f59e0b">黄虚线 = 选框轮廓 (实际地图显示范围)</span> · 调整影响所有楼层 (基于对齐链)
             </div>
           </div>
 
-          <!-- 右: 控制面板 -->
-          <aside class="step5-panel">
-            <h4 class="panel-title">图纸叠加控制</h4>
-
+          <!-- 控制面板 (复用 scale-tools 卡片样式) -->
+          <aside class="scale-tools step5-controls">
             <!-- 透明度 -->
             <div class="ctrl-block">
               <div class="ctrl-head">
@@ -908,7 +1002,7 @@
               </div>
             </div>
 
-            <!-- 缩放 (整 stack) -->
+            <!-- 缩放 -->
             <div class="ctrl-block">
               <div class="ctrl-head">
                 <span>整体缩放</span>
@@ -922,11 +1016,11 @@
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.min(3, posScale + 0.05)">+5%</button>
               </div>
               <p class="muted sm panel-note">
-                按 Step 2 比例尺 (1 px = {{ pixelsPerMeter ? (1/pixelsPerMeter).toFixed(3) : '—' }} m) 计算图纸物理大小, 再按整体缩放微调
+                按 Step 2 比例尺 (1 px = {{ pixelsPerMeter ? (1/pixelsPerMeter).toFixed(3) : '—' }} m) 计算图纸物理大小
               </p>
             </div>
 
-            <!-- 微调 (键盘步长 = 0.5m, Shift+方向 = 5m) -->
+            <!-- 微调 -->
             <div class="ctrl-block">
               <div class="ctrl-head"><span>位置微调</span></div>
               <div class="nudge-grid">
@@ -951,7 +1045,11 @@
               </label>
               <label class="ctrl-check">
                 <input type="checkbox" v-model="posShowBoundary" @change="redrawAreaBoundary" />
-                显示区域边界（AMap 底层）
+                显示区域边界（红虚线）
+              </label>
+              <label class="ctrl-check">
+                <input type="checkbox" v-model="posShowCropOutline" />
+                显示选框轮廓（黄虚线）
               </label>
             </div>
 
@@ -1033,6 +1131,7 @@
 
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { defineComponent as _defineComp, h as _h } from 'vue'
 import {
   ArrowLeft, Layers, Check, ChevronRight, ChevronLeft, ChevronUp, ChevronDown,
   Upload, Ruler, Crop, ArrowDownUp, MapPin,
@@ -1054,9 +1153,9 @@ const emit = defineEmits(['done', 'cancel'])
 const STEPS = [
   { key: 'upload',   label: '上传图纸' },
   { key: 'scale',    label: '基准比例 + 参考点' },
-  { key: 'crop',     label: '选框' },
   { key: 'align',    label: '上下层对齐' },
-  { key: 'position', label: '地图位置' },
+  { key: 'crop',     label: '选框配置' },
+  { key: 'mappos',   label: '地图定位' },
 ]
 
 const step = ref(1)
@@ -1103,9 +1202,10 @@ function showToast(msg, type = 'success') {
 const canNext = computed(() => {
   if (step.value === 1) return successCount.value > 0
   if (step.value === 2) return pixelsPerMeter.value != null && anchorPoint.value != null
-  // Step 3: 选框可选 (不设 = 用全图), 但绘制中不允许跳走
-  if (step.value === 3) return cropMode.value !== 'draw' || drawPts.value.length === 0
-  if (step.value === 4) return true   // 占位, P4.5
+  // Step 3: 对齐可选，不强制
+  if (step.value === 3) return true
+  // Step 4: 选框可选 (不设 = 用全图), 但绘制中不允许跳走
+  if (step.value === 4) return cropMode.value !== 'draw' || drawPts.value.length === 0
   return false
 })
 
@@ -1252,6 +1352,19 @@ async function renameUpload(u) {
     if (idx >= 0) floors.value[idx] = updated
   } catch (e) {
     showToast('改名失败: ' + (e.message || ''), 'error')
+  }
+}
+
+const USE_TYPES = ['商业', '办公', '停车场', '机房', '公寓/住宅', '大堂/公共区域', '餐饮', '其他']
+
+async function patchFloorField(u, field, val) {
+  if (u.status !== 'ok' || !u.id) return
+  try {
+    const updated = await api.put(`/api/floors/${u.id}`, { [field]: val })
+    const idx = floors.value.findIndex(f => f.id === u.id)
+    if (idx >= 0) floors.value[idx] = { ...floors.value[idx], ...updated }
+  } catch (e) {
+    showToast('保存失败: ' + (e.message || ''), 'error')
   }
 }
 
@@ -1478,6 +1591,10 @@ function onStageUp() { _panStart3 = null }
 
 // ── Step 3: 选框 cropPolygon ──
 const cropFloorId = ref(null)
+// Q2: 批量同步目标
+const cropSyncTargets = ref([])
+const cropRangeFrom = ref(null)
+const cropRangeTo = ref(null)
 const cropImgUrl = ref('')
 const cropImgW = ref(1000)
 const cropImgH = ref(1000)
@@ -1546,7 +1663,8 @@ const midpoints = computed(() => {
 })
 
 watch(step, async (n) => {
-  if (n === 3) {
+  // Step 4: 选框配置
+  if (n === 4) {
     if (!cropFloorId.value && floorsSorted.value.length) {
       cropFloorId.value = floorsSorted.value[0].id
     }
@@ -1561,6 +1679,18 @@ watch(step, async (n) => {
         cropMap[f.id] = null  // 留空, 用户主动设置
       }
     }
+  }
+})
+
+watch(step, async (n, o) => {
+  // Step 5: 地图定位
+  if (n === 5) {
+    loadPositionFromArea()
+    await nextTick()
+    await initStep5Map()
+    await loadOverlayImage()
+  } else if (o === 5) {
+    destroyStep5Map()
   }
 })
 
@@ -1602,6 +1732,8 @@ function cropFitToView() {
   cropStageTx.value = (rect.width - cropImgW.value * s) / 2
   cropStageTy.value = (rect.height - cropImgH.value * s) / 2
 }
+
+watch(cropFloorId, () => { cropSyncTargets.value = [] })
 
 function setCropFloor(id) {
   if (cropFloorId.value === id) return
@@ -1649,16 +1781,33 @@ function copyBasisCrop() {
   cropMode.value = 'edit'
 }
 
-function applyCropToAllSameDim() {
-  const src = cropMap[cropFloorId.value]
-  if (!src) return
+// Q2: 选择性批量同步选框
+function selectAllCropTargets() {
+  cropSyncTargets.value = floorsSorted.value.filter(f => f.id !== cropFloorId.value).map(f => f.id)
+}
+function selectCropRange() {
+  const from = cropRangeFrom.value, to = cropRangeTo.value
+  if (from == null || to == null) return
+  const [lo, hi] = [Math.min(from, to), Math.max(from, to)]
+  cropSyncTargets.value = floorsSorted.value
+    .filter(f => f.id !== cropFloorId.value && f.floor_num != null && f.floor_num >= lo && f.floor_num <= hi)
+    .map(f => f.id)
+}
+function applyCropToSelected() {
+  const source = cropMap[cropFloorId.value]
+  if (!source) return
   let count = 0
-  for (const f of floorsSorted.value) {
-    if (f.id === cropFloorId.value) continue
-    cropMap[f.id] = src.map(p => ({ x: p.x, y: p.y }))
-    count++
-  }
-  showToast(`已应用到 ${count} 个其它楼层`, 'success')
+  for (const id of cropSyncTargets.value) { cropMap[id] = source.map(p => ({ x: p.x, y: p.y })); count++ }
+  showToast(`已应用到 ${count} 个楼层`, 'success')
+}
+
+// Q3: 对齐参考层 UI 辅助
+function eligibleRefFloors(fid) {
+  return floorsSorted.value.filter(f => f.id !== fid && f.id !== basisFloorId.value && isFloorAligned(f.id))
+}
+function onRefFloorChange(fid) {
+  confirmedAlignSet.delete(fid)
+  loadAlignImages()
 }
 
 // SVG 点击 → 取像素坐标
@@ -1843,9 +1992,14 @@ const alignFloorId = ref(null)
 const alignImgUrl = ref('')
 const alignImgW = ref(1000)
 const alignImgH = ref(1000)
-const alignBasisImgUrl = ref('')
-const alignBasisImgW = ref(0)
-const alignBasisImgH = ref(0)
+const alignRefImgUrl = ref('')      // ref 楼层(可能是 basis 也可能是 pivot)的图
+const alignRefImgW = ref(0)
+const alignRefImgH = ref(0)
+const alignRefFloorIdLoaded = ref(null)  // 当前已加载的 ref 楼层 id, 切换时失效
+// 兼容: 旧名指向新 (避免漏改导致编译报错)
+const alignBasisImgUrl = alignRefImgUrl
+const alignBasisImgW = alignRefImgW
+const alignBasisImgH = alignRefImgH
 const loadingAlign = ref(false)
 const alignViewerEl = ref(null)
 const alignStageScale = ref(1)
@@ -1858,8 +2012,84 @@ const alignStageStyle = computed(() => ({
 
 // 每楼层的 anchor (含基准, 通过 alignAnchorMap[basisId] = anchorPoint 同步)
 const alignAnchorMap = reactive({})
+// Q3: 多段对齐基准 - floorId → refFloorId (null = 基准层)
+const alignRefFloorMap = reactive({})  // 已废弃, 保留向后兼容
+// Q3 新版: 每楼层的 pivot anchor (第 2 对齐点)
+const alignPivotAnchorMap = reactive({})
 // 每楼层的 offset (微调 x/y)
 const alignOffsetMap = reactive({})
+
+// Q3 cascade pivot: 找比当前楼层 floor_num 小的最大 pivot 楼层作为参考层
+// 没有 pivot 时回到 basis. floor_num 为 NULL 的楼层不参与 cascade, 总是以 basis 为参考.
+function resolveRefFloor(floorId) {
+  if (floorId === basisFloorId.value) return null
+  const f = floorsSorted.value.find(x => x.id === floorId)
+  if (!f) return basisFloor.value
+  if (f.floor_num == null) return basisFloor.value
+  const candidates = floorsSorted.value
+    .filter(x => x.id !== floorId
+            && x.id !== basisFloorId.value
+            && alignPivotAnchorMap[x.id]
+            && x.floor_num != null
+            && x.floor_num < f.floor_num)
+    .sort((a, b) => b.floor_num - a.floor_num)
+  return candidates[0] || basisFloor.value
+}
+
+// Q3 链式计算某楼层相对基准层的绝对像素偏移. 若 ref 是 pivot 层, 用其 pivot_anchor; 否则用 align_anchor/basis anchor.
+function resolveAbsoluteOffset(floorId, visited = new Set()) {
+  if (floorId === basisFloorId.value) return { x: 0, y: 0 }
+  if (visited.has(floorId)) return { x: 0, y: 0 }
+  visited.add(floorId)
+  const refFloor = resolveRefFloor(floorId)
+  const refId = refFloor?.id || basisFloorId.value
+  const refAbs = resolveAbsoluteOffset(refId, visited)
+  let refAnchor
+  if (refId === basisFloorId.value) {
+    refAnchor = basisAnchorAbs.value
+  } else {
+    // ref 是 pivot 楼层 → 优先用 pivot_anchor (这是 ref 层为上方层提供的"出口")
+    refAnchor = alignPivotAnchorMap[refId] || alignAnchorMap[refId]
+  }
+  const myAnchor = alignAnchorMap[floorId]
+  const myOffset = alignOffsetMap[floorId] || { x: 0, y: 0 }
+  if (!refAnchor || !myAnchor) return refAbs
+  return {
+    x: refAbs.x + (refAnchor.x - myAnchor.x + myOffset.x),
+    y: refAbs.y + (refAnchor.y - myAnchor.y + myOffset.y),
+  }
+}
+
+// Pivot helpers
+function isPivotFloor(fid) {
+  return !!alignPivotAnchorMap[fid]
+}
+const currentPivotAnchor = computed(() => alignPivotAnchorMap[alignFloorId.value] || null)
+const currentRefFloorName = computed(() => {
+  const fid = alignFloorId.value
+  if (!fid || fid === basisFloorId.value) return ''
+  const ref = resolveRefFloor(fid)
+  if (!ref) return ''
+  return ref.id === basisFloorId.value ? `${ref.name} (基准)` : `${ref.name} (转换层)`
+})
+const isLockedCurrent = computed(() => confirmedAlignSet.has(alignFloorId.value))
+function togglePivotFloor(fid) {
+  if (confirmedAlignSet.has(fid)) {
+    showToast('本层已锁定, 请先解锁再标定转换层', 'warn'); return
+  }
+  if (alignPivotAnchorMap[fid]) {
+    delete alignPivotAnchorMap[fid]
+    showToast('已取消对齐转换层标记', 'success')
+  } else {
+    if (!alignAnchorMap[fid]) {
+      showToast('请先标定本层锚点', 'warn')
+      return
+    }
+    alignFloorId.value = fid
+    alignMode.value = 'set-pivot-anchor'
+    showToast('请在画布上点击设置第 2 对齐点 (蓝色)', 'success')
+  }
+}
 
 const alignMode = ref('idle')   // 'idle' | 'set-anchor' | 'drag-layer'
 const basisOpacity = ref(1.0)        // 基准默认完全不透明
@@ -1876,19 +2106,37 @@ const currentAnchor = computed(() => alignAnchorMap[alignFloorId.value] || null)
 const currentOffsetX = computed(() => alignOffsetMap[alignFloorId.value]?.x || 0)
 const currentOffsetY = computed(() => alignOffsetMap[alignFloorId.value]?.y || 0)
 
-// 基准 anchor (基准图自身像素空间, 始终 100% 显示)
+// 基准 anchor (基准图自身像素空间)
 const basisAnchorAbs = computed(() => {
   return anchorPoint.value || alignAnchorMap[basisFloorId.value] || null
 })
 
-// 当前层 transform: 平移使 current_anchor + offset 落到 basis_anchor 位置
+// Q3 cascade: 当前层的 ref 楼层 (可能是 basis, 也可能是更近的 pivot 层)
+const currentRefFloor = computed(() => {
+  if (!alignFloorId.value || alignFloorId.value === basisFloorId.value) return null
+  return resolveRefFloor(alignFloorId.value)
+})
+
+// Q3 cascade: ref 楼层用于对齐的 anchor (basis 用 align_anchor, pivot 用 pivot_anchor)
+const refAnchorAbs = computed(() => {
+  const refF = currentRefFloor.value
+  if (!refF) return basisAnchorAbs.value
+  if (refF.id === basisFloorId.value) return basisAnchorAbs.value
+  // pivot 楼层: 使用 pivot_anchor (锚点 2). 若未设置 fallback 到锚点 1 (异常情况)
+  return alignPivotAnchorMap[refF.id] || alignAnchorMap[refF.id] || null
+})
+
+// Q3: ref 楼层是否为 pivot (影响 anchor 颜色显示)
+const isRefPivot = computed(() => {
+  const refF = currentRefFloor.value
+  return refF && refF.id !== basisFloorId.value
+})
+
+// 当前层 transform: 平移使 current_anchor + offset 对齐到 ref_anchor
 const currentLayerTransform = computed(() => {
-  if (!currentAnchor.value || !basisAnchorAbs.value) return 'translate(0, 0)'
-  // 让 (current_anchor + offset) 在世界坐标里 == basis_anchor
-  // ⇒ tx = basis_anchor.x - current_anchor.x - offsetX (offset 表示残余偏移, 不参与对齐)
-  // 让 offset 表现为视觉偏移: tx = basis_anchor.x - current_anchor.x + offsetX
-  const tx = basisAnchorAbs.value.x - currentAnchor.value.x + currentOffsetX.value
-  const ty = basisAnchorAbs.value.y - currentAnchor.value.y + currentOffsetY.value
+  if (!currentAnchor.value || !refAnchorAbs.value) return 'translate(0, 0)'
+  const tx = refAnchorAbs.value.x - currentAnchor.value.x + currentOffsetX.value
+  const ty = refAnchorAbs.value.y - currentAnchor.value.y + currentOffsetY.value
   return `translate(${tx}, ${ty})`
 })
 
@@ -1935,20 +2183,34 @@ const canConfirmAlign = computed(() => {
 })
 
 function confirmAlignment() {
+  // 兼容保留 (当前未直接调用), 走 toggleLockAlignment
+  toggleLockAlignment()
+}
+
+// 锁定/解锁本层对齐. 锁定后无法修改 anchor / pivot / drag / nudge.
+function toggleLockAlignment() {
   const fid = alignFloorId.value
   if (!fid || fid === basisFloorId.value) return
+  if (confirmedAlignSet.has(fid)) {
+    confirmedAlignSet.delete(fid)
+    alignMode.value = 'idle'
+    showToast(`楼层「${currentFloorAlignName.value}」已解锁, 可继续修改`, 'success')
+    return
+  }
+  // 加锁前校验
   if (!currentAnchor.value) {
-    showToast('请先标定锚点', 'error'); return
+    showToast('请先标定锚点 1', 'error'); return
   }
   if (!pixelsPerMeter.value) {
-    showToast('未设置基准比例尺, 无法验证', 'error'); return
+    showToast('未设置基准比例尺, 无法锁定', 'error'); return
   }
   const m = currentOffsetMeters.value
   if (m > alignThresholdM.value) {
     showToast(`偏移误差 ${m.toFixed(3)}m 超过阈值 ${alignThresholdM.value}m`, 'error'); return
   }
   confirmedAlignSet.add(fid)
-  showToast(`楼层「${currentFloorAlignName.value}」已确认对齐`, 'success')
+  alignMode.value = 'idle'
+  showToast(`楼层「${currentFloorAlignName.value}」已锁定`, 'success')
 }
 
 // 当前编辑楼层名 (用于 toast)
@@ -1978,10 +2240,17 @@ const doneAlignCount = computed(() => {
 })
 
 watch(step, async (n) => {
-  if (n === 4) {
+  // Step 3: 上下层对齐 (原 Step 4)
+  if (n === 3) {
     // 同步基准锚点到 alignAnchorMap (Step 2 设的)
     if (basisFloorId.value && anchorPoint.value && !alignAnchorMap[basisFloorId.value]) {
       alignAnchorMap[basisFloorId.value] = { x: anchorPoint.value.x, y: anchorPoint.value.y }
+    }
+    // Q3 cascade pivot: 恢复 alignPivotAnchorMap
+    for (const f of floorsSorted.value) {
+      if (!f.is_basis && f.pivot_anchor && f.pivot_anchor.x != null) {
+        alignPivotAnchorMap[f.id] = { x: f.pivot_anchor.x, y: f.pivot_anchor.y }
+      }
     }
     if (!alignFloorId.value) {
       const first = floorsSorted.value.find(f => f.id !== basisFloorId.value)
@@ -1992,16 +2261,17 @@ watch(step, async (n) => {
 })
 
 watch(alignFloorId, async (n) => {
-  if (step.value === 4 && n) await loadAlignImages()
+  if (step.value === 3 && n) await loadAlignImages()
 })
 
+// Q3 cascade: 加载当前楼层图 + 当前 ref 楼层图 (ref 可能是 basis 或 pivot)
 async function loadAlignImages() {
   if (!alignFloorId.value) return
   loadingAlign.value = true
   try {
     const token = localStorage.getItem('netflex_token')
     const headers = token ? { Authorization: `Bearer ${token}` } : {}
-    // 当前楼层
+    // 1. 当前楼层
     const r1 = await fetch(`/api/floors/${alignFloorId.value}/image`, { headers })
     if (!r1.ok) throw new Error('加载当前楼层图纸失败')
     const blob1 = await r1.blob()
@@ -2012,16 +2282,29 @@ async function loadAlignImages() {
     alignImgW.value = img1.naturalWidth || 1000
     alignImgH.value = img1.naturalHeight || 1000
 
-    // 基准楼层 (复用已加载的, 否则拉一次)
-    if (basisFloorId.value && basisFloorId.value !== alignFloorId.value && !alignBasisImgUrl.value) {
-      const r2 = await fetch(`/api/floors/${basisFloorId.value}/image`, { headers })
-      if (r2.ok) {
-        const blob2 = await r2.blob()
-        alignBasisImgUrl.value = URL.createObjectURL(blob2)
-        const img2 = new Image()
-        await new Promise((res, rej) => { img2.onload = res; img2.onerror = rej; img2.src = alignBasisImgUrl.value })
-        alignBasisImgW.value = img2.naturalWidth || alignImgW.value
-        alignBasisImgH.value = img2.naturalHeight || alignImgH.value
+    // 2. ref 楼层 (基准 OR 最近 pivot 层)
+    const refF = resolveRefFloor(alignFloorId.value)
+    if (refF && refF.id !== alignFloorId.value) {
+      // 缓存命中: 与上次加载的 ref 楼层一致 → 跳过
+      if (alignRefFloorIdLoaded.value !== refF.id) {
+        const r2 = await fetch(`/api/floors/${refF.id}/image`, { headers })
+        if (r2.ok) {
+          const blob2 = await r2.blob()
+          if (alignRefImgUrl.value) URL.revokeObjectURL(alignRefImgUrl.value)
+          alignRefImgUrl.value = URL.createObjectURL(blob2)
+          const img2 = new Image()
+          await new Promise((res, rej) => { img2.onload = res; img2.onerror = rej; img2.src = alignRefImgUrl.value })
+          alignRefImgW.value = img2.naturalWidth || alignImgW.value
+          alignRefImgH.value = img2.naturalHeight || alignImgH.value
+          alignRefFloorIdLoaded.value = refF.id
+        }
+      }
+    } else {
+      // 当前是 basis 层, 不需要 ref 图
+      if (alignRefImgUrl.value) {
+        URL.revokeObjectURL(alignRefImgUrl.value)
+        alignRefImgUrl.value = ''
+        alignRefFloorIdLoaded.value = null
       }
     }
     await nextTick()
@@ -2032,6 +2315,14 @@ async function loadAlignImages() {
     loadingAlign.value = false
   }
 }
+
+// Q3: 当 pivot 配置变化, 失效 ref 图缓存并重载 (上方楼层 ref 可能改变)
+watch(alignPivotAnchorMap, () => {
+  if (step.value === 3 && alignFloorId.value) {
+    alignRefFloorIdLoaded.value = null
+    loadAlignImages()
+  }
+}, { deep: true })
 
 function alignFitToView() {
   if (!alignViewerEl.value) return
@@ -2051,10 +2342,15 @@ function setAlignFloor(id) {
   if (alignFloorId.value === id) return
   alignFloorId.value = id
   alignMode.value = 'idle'
+  // Q3: 切换楼层时, 失效 ref 缓存以便 loadAlignImages 重新加载对应 ref 楼层图
+  alignRefFloorIdLoaded.value = null
 }
 
 function setAlignModeFn(m) {
   if (alignFloorId.value === basisFloorId.value) return
+  if (confirmedAlignSet.has(alignFloorId.value)) {
+    showToast('本层已锁定, 请先解锁再切换模式', 'warn'); return
+  }
   alignMode.value = alignMode.value === m ? 'idle' : m
 }
 
@@ -2065,34 +2361,64 @@ function svgPointFromEventAlign(e) {
   return pt.matrixTransform(svg.getScreenCTM().inverse())
 }
 
+// 把 canvas SVG 坐标转换到当前层自身像素空间 (扣除 currentLayerTransform 的平移)
+function canvasToCurrentFloorLocal(p) {
+  if (!refAnchorAbs.value || !currentAnchor.value) return { x: p.x, y: p.y }
+  const tx = refAnchorAbs.value.x - currentAnchor.value.x + currentOffsetX.value
+  const ty = refAnchorAbs.value.y - currentAnchor.value.y + currentOffsetY.value
+  return { x: p.x - tx, y: p.y - ty }
+}
+
 function onAlignSvgClick(e) {
+  if (alignMode.value === 'set-pivot-anchor') {
+    if (alignFloorId.value === basisFloorId.value) return
+    if (_alignPanMoved || _layerDragMoved) { _alignPanMoved = false; _layerDragMoved = false; return }
+    const p = svgPointFromEventAlign(e)
+    if (!p) return
+    // 关键: pivot anchor 必须存在当前层图纸像素空间 (canvas - layer transform)
+    // 否则 SVG 渲染时会被 <g transform> 二次平移到错误位置
+    const local = canvasToCurrentFloorLocal(p)
+    alignPivotAnchorMap[alignFloorId.value] = { x: local.x, y: local.y }
+    alignMode.value = 'idle'
+    showToast('已设置对齐转换点, 上方楼层将以此层为基准', 'success')
+    return
+  }
   if (alignMode.value !== 'set-anchor') return
   if (alignFloorId.value === basisFloorId.value) return
   if (_alignPanMoved || _layerDragMoved) { _alignPanMoved = false; _layerDragMoved = false; return }
   const p = svgPointFromEventAlign(e)
-  alignAnchorMap[alignFloorId.value] = { x: p.x, y: p.y }
+  // 同样: anchor 1 重置点也要扣除当前层 transform (虽然首次点击 transform=0 等价)
+  const local = canvasToCurrentFloorLocal(p)
+  alignAnchorMap[alignFloorId.value] = { x: local.x, y: local.y }
   alignMode.value = 'idle'
-  // 设锚后清零微调 + 失效已确认状态
   if (alignOffsetMap[alignFloorId.value]) delete alignOffsetMap[alignFloorId.value]
   confirmedAlignSet.delete(alignFloorId.value)
 }
 
 function clearCurrentAnchor() {
   if (!alignFloorId.value || alignFloorId.value === basisFloorId.value) return
+  if (confirmedAlignSet.has(alignFloorId.value)) {
+    showToast('本层已锁定, 请先解锁再清空', 'warn'); return
+  }
+  // Q3: 清空全部对齐数据 (anchor1 + pivot anchor2 + offset + 锁定状态)
   delete alignAnchorMap[alignFloorId.value]
+  delete alignPivotAnchorMap[alignFloorId.value]
   delete alignOffsetMap[alignFloorId.value]
   confirmedAlignSet.delete(alignFloorId.value)
   alignMode.value = 'idle'
+  showToast('已清空本层全部对齐数据', 'success')
 }
 
 function nudgeOffset(dx, dy) {
   if (!alignFloorId.value || alignFloorId.value === basisFloorId.value) return
+  if (confirmedAlignSet.has(alignFloorId.value)) {
+    showToast('本层已锁定, 请先解锁再微调', 'warn'); return
+  }
   const cur = alignOffsetMap[alignFloorId.value] || { x: 0, y: 0 }
   alignOffsetMap[alignFloorId.value] = {
     x: cur.x + dx * nudgeStep.value,
     y: cur.y + dy * nudgeStep.value,
   }
-  confirmedAlignSet.delete(alignFloorId.value)
 }
 
 function resetCurrentOffset() {
@@ -2174,12 +2500,25 @@ const step5MapReady = ref(false)
 let step5Map = null
 let step5BoundaryPoly = null
 const posOverlayImgUrl = ref('')
+const posOverlayImgW = ref(1000)  // 基准图自然宽度 (用于 SVG viewBox 与 crop polygon 对齐)
+const posOverlayImgH = ref(1000)  // 基准图自然高度
 const posSw = ref(null)         // [lng, lat] 西南
 const posNe = ref(null)         // [lng, lat] 东北
 const posRotate = ref(0)        // -180 ~ 180
 const posOpacity = ref(75)      // 10 ~ 100
 const posScale = ref(1)         // 0.2 ~ 3 (slider, watch 应用到 sw/ne)
 const posShowCenter = ref(true)
+const posShowCropOutline = ref(true)  // 新: 选框轮廓显示开关
+// 基准层选框 (优先用 cropMap 中的内存数据, fallback 到 basisFloor.crop_polygon)
+const basisCropPolygon = computed(() => {
+  const id = basisFloorId.value
+  if (!id) return null
+  const memCrop = cropMap[id]
+  if (Array.isArray(memCrop) && memCrop.length >= 3) return memCrop
+  const dbCrop = basisFloor.value?.crop_polygon
+  if (Array.isArray(dbCrop) && dbCrop.length >= 3) return dbCrop
+  return null
+})
 const posShowBoundary = ref(true)
 const posDragging = ref(false)
 
@@ -2214,6 +2553,18 @@ const posDiagMeters = computed(() => {
 })
 
 // 叠加 div CSS (依赖 _step5Tick 在 map move 时重算)
+// 将区域边界多边形（地理坐标）投影到图纸像素坐标，作为选框参考线
+const currentCropFloorName = computed(() => {
+  const f = floorsSorted.value.find(x => x.id === cropFloorId.value)
+  return f ? f.name : ''
+})
+const cropModeLabel = computed(() => {
+  const m = { idle: '空闲', rect: '矩形', draw: '多边形', edit: '编辑' }
+  return m[cropMode.value] || cropMode.value
+})
+
+// projectedBoundary 已删除 (Step 4 不再展示边界投影, 边界对位仅在 Step 5)
+
 const overlayStyle = computed(() => {
   void _step5Tick.value
   if (!step5Map || !posSw.value || !posNe.value || !window.AMap) {
@@ -2305,6 +2656,14 @@ async function loadOverlayImage() {
     const blob = await r.blob()
     if (posOverlayImgUrl.value) URL.revokeObjectURL(posOverlayImgUrl.value)
     posOverlayImgUrl.value = URL.createObjectURL(blob)
+    // 读取真实自然尺寸用于 SVG viewBox (与 crop polygon 同坐标空间)
+    const img = new Image()
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = posOverlayImgUrl.value })
+    posOverlayImgW.value = img.naturalWidth || basis.image_width || 1000
+    posOverlayImgH.value = img.naturalHeight || basis.image_height || 1000
+    console.log('[Step5] overlay img natural:', posOverlayImgW.value, 'x', posOverlayImgH.value,
+                ' DB image_width/height:', basis.image_width, 'x', basis.image_height,
+                ' crop polygon sample:', basisCropPolygon.value?.[0])
   } catch (e) {
     showToast(e.message || '加载图纸失败', 'error')
   }
@@ -2533,19 +2892,7 @@ async function persistAreaPosition() {
   }
 }
 
-// 进入 Step 5 时初始化 + 离开时销毁
-watch(step, async (n, o) => {
-  if (n === 5) {
-    loadPositionFromArea()
-    await nextTick()
-    await initStep5Map()
-    await loadOverlayImage()
-  } else if (o === 5) {
-    destroyStep5Map()
-  }
-})
-
-// posShowBoundary 切换时重画
+// posShowBoundary 切换时重画 (step 4 现在包含地图)
 watch(posShowBoundary, () => {
   if (step.value === 5 && step5Map) drawAreaBoundary()
 })
@@ -2560,6 +2907,11 @@ async function persistAllAlignments() {
     const body = {}
     if (anchor) body.align_anchor = { x: anchor.x, y: anchor.y }
     if (offset) body.align_offset = { x: offset.x, y: offset.y }
+    // Q3 cascade pivot: 持久化第 2 对齐点 + 绝对偏移
+    body.pivot_anchor = alignPivotAnchorMap[f.id] || null
+    body.align_offset_abs = resolveAbsoluteOffset(f.id)
+    // 兼容: 清掉旧版 align_ref_floor_id
+    body.align_ref_floor_id = null
     if (Object.keys(body).length) tasks.push(api.put(`/api/floors/${f.id}`, body))
   }
   if (tasks.length === 0) return
@@ -2668,10 +3020,10 @@ async function nextStep() {
     try { await persistBasisData() } catch { return }
   }
   if (step.value === 3) {
-    try { await persistAllCrops() } catch { return }
+    try { await persistAllAlignments() } catch { return }
   }
   if (step.value === 4) {
-    try { await persistAllAlignments() } catch { return }
+    try { await persistAllCrops() } catch { return }
   }
   if (step.value < STEPS.length) step.value += 1
 }
@@ -2829,10 +3181,8 @@ function onCancel() {
   emit('cancel')
 }
 async function onFinish() {
-  // Step 5 完成时持久化 area 位置 (bounds + layerTransform)
-  if (step.value === 5) {
-    try { await persistAreaPosition() } catch { return }
-  }
+  // Step 5 完成时持久化地图位置
+  try { await persistAreaPosition() } catch { return }
   emit('done', floors.value)
 }
 </script>
@@ -3511,7 +3861,7 @@ async function onFinish() {
 }
 .step5-status {
   display: flex; gap: 18px; align-items: center;
-  padding: 8px 16px;
+  padding: 10px 20px;
   background: var(--surface);
   border-bottom: 1px solid var(--border-light);
   flex-shrink: 0;
@@ -3527,12 +3877,7 @@ async function onFinish() {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
 }
-.step5-body {
-  display: grid; grid-template-columns: 1fr 320px;
-  gap: 0;
-  flex: 1; min-height: 0;
-  overflow: hidden;
-}
+/* step5-body 实际定义见下方 (flex) */
 .step5-map-wrap {
   position: relative;
   background: #e5e7eb;
@@ -3555,6 +3900,14 @@ async function onFinish() {
   transition: opacity 0.1s;
 }
 .step5-overlay.dragging { cursor: grabbing; }
+.step5-crop-outline {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
 .step5-overlay-img {
   width: 100%; height: 100%;
   display: block;
@@ -3599,44 +3952,36 @@ async function onFinish() {
   z-index: 100;
 }
 
-.step5-panel {
-  border-left: 1px solid var(--border-light);
-  background: var(--white);
-  display: flex; flex-direction: column;
-  padding: 12px 14px;
-  gap: 14px;
-  overflow-y: auto;
-  min-height: 0;
-}
-.step5-panel .panel-title {
+/* .step5-controls 直接复用 .scale-tools 卡片样式, 不再覆盖 */
+.step5-controls .panel-title {
   margin: 0 0 4px;
   font-size: 13px; font-weight: 600;
   color: var(--text);
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border-light);
 }
-.step5-panel .ctrl-block {
+.step5-controls .ctrl-block {
   display: flex; flex-direction: column;
   gap: 6px;
 }
-.step5-panel .ctrl-head {
+.step5-controls .ctrl-head {
   display: flex; justify-content: space-between; align-items: center;
   font-size: 11.5px;
   color: var(--text-2);
 }
-.step5-panel .ctrl-head .mono {
+.step5-controls .ctrl-head .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 600;
   color: var(--text);
 }
-.step5-panel .slider {
+.step5-controls .slider {
   -webkit-appearance: none;
   width: 100%; height: 4px;
   border-radius: 2px;
   background: var(--border);
   outline: none;
 }
-.step5-panel .slider::-webkit-slider-thumb {
+.step5-controls .slider::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none;
   width: 14px; height: 14px;
   border-radius: 50%;
@@ -3645,30 +3990,30 @@ async function onFinish() {
   border: 2px solid var(--white);
   box-shadow: 0 1px 3px rgba(0,0,0,0.2);
 }
-.step5-panel .slider::-moz-range-thumb {
+.step5-controls .slider::-moz-range-thumb {
   width: 14px; height: 14px;
   border-radius: 50%;
   background: var(--accent);
   cursor: pointer;
   border: 2px solid var(--white);
 }
-.step5-panel .rotate-quick {
+.step5-controls .rotate-quick {
   display: flex; gap: 4px;
   flex-wrap: wrap;
 }
-.step5-panel .ctrl-xs {
+.step5-controls .ctrl-xs {
   padding: 2px 8px;
   font-size: 11px;
   height: 22px;
 }
-.step5-panel .ctrl-sm.full { width: 100%; justify-content: center; }
-.step5-panel .ctrl-check {
+.step5-controls .ctrl-sm.full { width: 100%; justify-content: center; }
+.step5-controls .ctrl-check {
   display: flex; align-items: center; gap: 6px;
   font-size: 11.5px;
   color: var(--text-2);
   cursor: pointer;
 }
-.step5-panel .panel-note {
+.step5-controls .panel-note {
   margin: 4px 0 0;
   font-size: 10.5px;
   line-height: 1.4;
@@ -3676,17 +4021,274 @@ async function onFinish() {
   background: var(--surface);
   border-radius: 4px;
 }
-.step5-panel .nudge-grid {
+.step5-controls .nudge-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
 }
-.step5-panel .nudge-grid button {
+.step5-controls .nudge-grid button {
   height: 26px;
   font-weight: 600;
 }
 
-@media (max-width: 1100px) {
-  .step5-body { grid-template-columns: 1fr 270px; }
+@media (max-width: 1280px) {
+  .step4-three-col { grid-template-columns: 200px 1fr 240px; gap: 8px; padding: 10px 14px; }
 }
+/* ── Step 4: 选框 + 地图定位 (合并布局) ── */
+.step4-three-col {
+  display: grid;
+  grid-template-columns: 220px 1fr 280px;
+  gap: 12px;
+  flex: 1; min-height: 0;
+  padding: 12px 20px;
+}
+.floor-side-list-sm {
+  flex: 0 0 auto !important;
+  max-height: 240px;
+  min-height: 60px;
+}
+.floor-side-list-sm .floor-card {
+  padding: 6px 10px;
+}
+.step4-canvas {
+  /* 复用 .scale-viewer 全部样式, 无需额外 */
+}
+.step5-standalone {
+  display: flex; flex-direction: column;
+  flex: 1; min-height: 0; overflow: hidden;
+}
+.step5-workspace {
+  /* 复用 .scale-workspace, 加 padding 与其他 step 一致 */
+  padding: 12px 20px;
+}
+.step5-map-card {
+  /* 复用 .scale-viewer 卡片样式, 但保留地图浅灰底 */
+  background: #e5e7eb !important;
+  background-image: none !important;
+}
+.step5-controls {
+  /* 复用 .scale-tools 卡片样式 */
+}
+.step5-map-card {
+  /* 复用 .scale-viewer 卡片样式 */
+}
+/* step4 左栏 floor-side 内部布局 */
+.step4-three-col .floor-side {
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.step4-three-col .floor-side-list-sm {
+  padding: 6px 10px;
+}
+.step4-three-col .batch-apply-card {
+  margin: 8px;
+}
+
+/* floor-side 改成 scrubber + 列表 横向布局 */
+.floor-side-with-scrubber {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.floor-side-with-scrubber .floor-side-list {
+  flex: 1;
+  min-width: 0;
+}
+/* 楼层 scrubber (可拖动滑块, 路径标识 pivot) */
+.floor-scrubber {
+  position: relative;
+  width: 56px; min-width: 56px;
+  height: 100%;
+  margin: 0;
+  background: linear-gradient(to bottom, rgba(0,0,0,0.015), rgba(0,0,0,0.04));
+  border-right: 1px solid var(--border-light);
+  cursor: ns-resize;
+  user-select: none;
+  flex-shrink: 0;
+  overflow: visible;
+}
+.scrub-track {
+  position: absolute;
+  top: 18px; bottom: 18px;
+  left: 50%;
+  width: 2px;
+  background: var(--border);
+  transform: translateX(-1px);
+}
+.scrub-tick {
+  position: absolute;
+  left: -22px;
+  width: 44px;
+  height: 22px;
+  margin-top: -11px;
+  display: flex; align-items: center; justify-content: center;
+  cursor: pointer;
+  font-family: var(--font-num);
+  font-size: 11px;
+  color: var(--text-3);
+  transition: transform 0.1s, color 0.1s;
+}
+.scrub-tick::before {
+  content: '';
+  position: absolute;
+  left: 18px; top: 9px;
+  width: 8px; height: 4px;
+  background: var(--border);
+  border-radius: 2px;
+}
+.scrub-tick.basis::before {
+  background: #f59e0b;
+  width: 12px;
+  box-shadow: 0 0 0 2px rgba(245,158,11,0.2);
+}
+.scrub-tick.pivot::before {
+  background: #2563eb;
+  width: 12px;
+  box-shadow: 0 0 0 2px rgba(59,130,246,0.25);
+}
+.scrub-tick.done::before {
+  background: #16a34a;
+}
+.scrub-tick.basis.done::before { background: #f59e0b; }
+.scrub-tick.pivot.done::before { background: #2563eb; }
+.scrub-tick.active {
+  color: var(--accent);
+  font-weight: 700;
+  transform: scale(1.15);
+}
+.scrub-tick.active::before {
+  background: var(--accent);
+  width: 16px; height: 6px;
+  box-shadow: 0 0 0 2px rgba(217,119,87,0.25);
+}
+.tick-label {
+  position: absolute;
+  left: 0;
+  width: 16px;
+  text-align: center;
+}
+.scrub-tick.pivot .tick-label { color: #2563eb; }
+.scrub-tick.basis .tick-label { color: #b88630; }
+.scrub-tick.active .tick-label { color: var(--accent); }
+.scrub-tooltip {
+  position: absolute;
+  left: 60px;
+  transform: translateY(-50%);
+  background: var(--text);
+  color: white;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  white-space: nowrap;
+  z-index: 100;
+  pointer-events: none;
+  box-shadow: var(--shadow-sm);
+}
+.scrub-tooltip::before {
+  content: '';
+  position: absolute;
+  left: -5px; top: 50%;
+  transform: translateY(-50%);
+  border: 5px solid transparent;
+  border-right-color: var(--text);
+}
+.scrub-tooltip .muted { color: rgba(255,255,255,0.65); }
+.tooltip-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+}
+.tooltip-tag.pivot {
+  background: #2563eb;
+  color: white;
+}
+.floor-scrubber.empty {
+  display: none;
+}
+/* anchor tag styles (本层锚点 section) */
+.anchor-tag {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-size: 10px;
+  margin-left: 4px;
+}
+.anchor-tag.anchor1 { background: rgba(34,197,94,0.15); color: #16a34a; }
+.anchor-tag.anchor2 { background: rgba(59,130,246,0.15); color: #2563eb; }
+/* lock 状态按钮 */
+.ctrl-success-locked {
+  background: #16a34a !important;
+  color: white !important;
+  border-color: #16a34a !important;
+}
+.ctrl-success-locked:hover {
+  background: #15803d !important;
+}
+
+/* Q3 cascade pivot styles */
+.card-pivot-row {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 4px; padding-top: 4px;
+  border-top: 1px dashed var(--border-light);
+  flex-wrap: wrap;
+}
+.card-pivot-row .ctrl-xs {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px;
+}
+.ctrl-ghost.pivot-active {
+  background: rgba(59,130,246,0.12);
+  color: #2563eb;
+  border-color: #2563eb;
+}
+.pivot-badge {
+  background: rgba(59,130,246,0.15);
+  color: #2563eb;
+  border: 1px solid rgba(59,130,246,0.3);
+}
+.pivot-hint { font-size: 10px; color: #2563eb; }
+.floor-card.is-pivot {
+  border-left: 3px solid #2563eb;
+}
+/* Q3: 参考层选择 */
+.card-ref-row {
+  display: flex; align-items: center; gap: 4px;
+  margin-top: 4px; padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.ref-select {
+  flex: 1; font-size: 11px; padding: 2px 4px; height: 22px;
+}
+/* Q2: 批量同步增强 */
+.batch-quick-row {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+}
+.batch-range-row {
+  display: flex; align-items: center; gap: 6px;
+}
+.range-input {
+  flex: 1; min-width: 0; padding: 4px 6px; text-align: center;
+}
+.range-dash {
+  color: var(--text-3); font-size: 12px; flex-shrink: 0;
+}
+.range-apply { flex-shrink: 0; }
+.batch-floor-checklist {
+  max-height: 140px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 4px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.floor-check-row {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; cursor: pointer; padding: 2px 4px;
+  border-radius: var(--radius-sm);
+}
+.floor-check-row:hover { background: var(--bg-hover); }
+.floor-check-row input[type=checkbox] { cursor: pointer; }
+.badge.sm { font-size: 10px; padding: 1px 4px; }
+
 </style>

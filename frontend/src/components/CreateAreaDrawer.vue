@@ -656,7 +656,26 @@ async function submit() {
         const lt = props.editingArea.layerTransform
         if (lt.sw && lt.ne) {
           const sw = lt.sw, ne = lt.ne
-          const corners = [sw, ne, [sw[0], ne[1]], [ne[0], sw[1]]]
+          // Q5: 优先用各楼层 crop_polygon 投影顶点，无则 fallback 到 4角
+          const rot = (lt.rotate || 0) * Math.PI / 180
+          const centerLng = (sw[0] + ne[0]) / 2, centerLat = (sw[1] + ne[1]) / 2
+          const spanLng = ne[0] - sw[0], spanLat = ne[1] - sw[1]
+          const ptsToCheck = []
+          const floorsWithCrop = (props.editingArea.floors || []).filter(fl =>
+            Array.isArray(fl.crop_polygon) && fl.crop_polygon.length >= 3 && fl.image_width && fl.image_height)
+          if (floorsWithCrop.length > 0) {
+            const pixelToGeo = (px, py, W, H) => {
+              const xn = px / W - 0.5, yn = py / H - 0.5
+              const xr = xn * Math.cos(rot) - yn * Math.sin(rot)
+              const yr = xn * Math.sin(rot) + yn * Math.cos(rot)
+              return [centerLng + xr * spanLng, centerLat - yr * spanLat]
+            }
+            for (const fl of floorsWithCrop)
+              for (const p of fl.crop_polygon)
+                ptsToCheck.push(pixelToGeo(p.x ?? p[0], p.y ?? p[1], fl.image_width, fl.image_height))
+          } else {
+            ptsToCheck.push(sw, ne, [sw[0], ne[1]], [ne[0], sw[1]])
+          }
           const pip = (pt, poly) => {
             let inside = false
             for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -666,19 +685,26 @@ async function submit() {
             }
             return inside
           }
-          const insideCount = corners.filter(c => pip(c, form.polygon)).length
-          // 部分重叠：叠加层跨越边界边缘，产生异常裁剪
-          const partialOverlap = insideCount > 0 && insideCount < 4
-          // 完全分离：4角全在外且边界重心不在叠加层范围内（两者无交集）
+          const insideCount = ptsToCheck.filter(c => pip(c, form.polygon)).length
+          const partialOverlap = insideCount > 0 && insideCount < ptsToCheck.length
           const bcx = form.polygon.reduce((s, p) => s + p[0], 0) / form.polygon.length
           const bcy = form.polygon.reduce((s, p) => s + p[1], 0) / form.polygon.length
           const centroidInOverlay = bcx >= sw[0] && bcx <= ne[0] && bcy >= sw[1] && bcy <= ne[1]
           const disjoint = insideCount === 0 && !centroidInOverlay
           if (partialOverlap || disjoint) {
             submitting.value = false
+            const judgeNote = floorsWithCrop.length > 0
+              ? `(判断依据: ${floorsWithCrop.length} 个楼层选框顶点投影到地图坐标做点-多边形测试)`
+              : '(判断依据: 室内地图叠加层 4 角点 — 楼层尚未配置选框)'
             const msg = disjoint
-              ? '新边界与室内地图叠加层完全不重叠，保存后地图上将看不到室内地图。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。确认继续保存？'
-              : '新边界边缘穿过了室内地图叠加层，保存后地图显示将被异常裁剪。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。确认继续保存？'
+              ? `新边界与室内地图选框区域完全不重叠，保存后地图上将看不到室内地图。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。
+${judgeNote}
+
+确认继续保存？`
+              : `新边界边缘穿过了室内地图选框区域，保存后地图显示将被异常裁剪。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。
+${judgeNote}
+
+确认继续保存？`
             if (!confirm(msg)) return
             submitting.value = true
           }

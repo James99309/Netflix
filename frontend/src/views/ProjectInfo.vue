@@ -83,6 +83,7 @@ const activeComponent = computed(() =>
 
 .tab-body {
   flex: 1; display: flex; flex-direction: column; min-height: 0;
+  width: 100%;
 }
 /* 嵌入的子页通常自己带 padding/header,这里去掉 wrapper 的额外 padding */
 .tab-body > :deep(*) {
