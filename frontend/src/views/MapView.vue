@@ -214,6 +214,7 @@ import {
 } from 'lucide-vue-next'
 import NfSelect from '../components/NfSelect.vue'
 import { useProjectStore } from '../stores/project'
+import { metersPointToImgPct } from '../utils/coords'
 
 const projectStore = useProjectStore()
 
@@ -537,30 +538,13 @@ function getItemsInBuilding(items, building, floorFilter) {
     .map(([id, item]) => ({ id, ...item }))
 }
 
-function getPolyBBox(buildingId, floorName) {
+// 按 buildingId + floorName 查 floor 对象, 用于 metersPointToImgPct (coords.js 入口)
+function getFloorByName(buildingId, floorName) {
   try {
     const areaId = buildingId.replace('cfg_', '')
     const area = _cachedAreas.value.find(a => String(a.id) === areaId)
-    const floor = area?.floors?.find(f => f.name === floorName)
-    const poly = floor?.rulerData?.cropPolygon
-    const iw = floor?.rulerData?._imgW
-    const ih = floor?.rulerData?._imgH
-    if (!poly || poly.length < 3 || !iw || !ih) return null
-    return {
-      minX: Math.min(...poly.map(p => p.x)),
-      maxX: Math.max(...poly.map(p => p.x)),
-      minY: Math.min(...poly.map(p => p.y)),
-      maxY: Math.max(...poly.map(p => p.y)),
-      imgW: iw, imgH: ih
-    }
+    return area?.floors?.find(f => f.name === floorName) || null
   } catch(e) { return null }
-}
-
-function indoorPosToImgPct(indoorPos, bbox) {
-  if (!bbox) return { left: indoorPos[0], top: indoorPos[1] }
-  const left = (bbox.minX + (bbox.maxX - bbox.minX) * (indoorPos[0] / 100)) / bbox.imgW * 100
-  const top  = (bbox.minY + (bbox.maxY - bbox.minY) * (indoorPos[1] / 100)) / bbox.imgH * 100
-  return { left, top }
 }
 
 // ===== Filter matching functions =====
@@ -600,7 +584,7 @@ function renderIndoorMarkers(building, floorFilter) {
   const bboxCache = {}
   function getBBox(floorName) {
     if (!(floorName in bboxCache)) {
-      bboxCache[floorName] = building.fromConfig ? getPolyBBox(building.id, floorName) : null
+      bboxCache[floorName] = building.fromConfig ? getFloorByName(building.id, floorName) : null
     }
     return bboxCache[floorName]
   }
@@ -609,7 +593,7 @@ function renderIndoorMarkers(building, floorFilter) {
   getItemsInBuilding(persons.value, building, floorFilter).forEach(p => {
     if (!p.indoorPos) return
     if (activeFilter.value && !matchPersonFilter(p.id, p)) return
-    const pos = indoorPosToImgPct(p.indoorPos, getBBox(p.floor))
+    const pos = metersPointToImgPct(p.indoorPos, getBBox(p.floor)) || { left: 0, top: 0 }
     const cls = p.online ? '' : ' offline'
     const dot = p.online ? '<span class="marker-online"></span>' : '<span class="marker-offline"></span>'
     const radius = p.online ? '<div class="indoor-radius"></div>' : ''
@@ -625,7 +609,7 @@ function renderIndoorMarkers(building, floorFilter) {
   getItemsInBuilding(devices.value, building, floorFilter).forEach(d => {
     if (!d.indoorPos) return
     if (activeFilter.value && !matchDeviceFilter(d.id, d)) return
-    const pos = indoorPosToImgPct(d.indoorPos, getBBox(d.floor))
+    const pos = metersPointToImgPct(d.indoorPos, getBBox(d.floor)) || { left: 0, top: 0 }
     const statusCls = d.status === 'alert' ? ' alert' : d.status === 'online' ? ' online' : ''
     const svgIcon = deviceSvgPaths[d.icon] || ''
     const el = document.createElement('div')

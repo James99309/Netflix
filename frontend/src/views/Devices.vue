@@ -183,6 +183,7 @@ import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import DeviceDetailDrawer from '../components/DeviceDetailDrawer.vue'
 import { useProjectStore } from '../stores/project'
+import { metersPointToImgPct } from '../utils/coords'
 
 const projectStore = useProjectStore()
 
@@ -752,27 +753,20 @@ function handleIndoorMapClick(e) {
   if (placementMarker) { placementMarker.setMap(null); placementMarker = null }
   placementPos.value = null
 
-  // Convert div % -> polygon bbox % for API storage
-  const poly = locActiveFloor.value.rulerData?.cropPolygon
-  const iw = locActiveFloor.value.rulerData?._imgW
-  const ih = locActiveFloor.value.rulerData?._imgH
-  let storeX = clickX, storeY = clickY
-  if (poly && poly.length >= 3 && iw && ih) {
-    const bbox = {
-      minX: Math.min(...poly.map(p => p.x)),
-      maxX: Math.max(...poly.map(p => p.x)),
-      minY: Math.min(...poly.map(p => p.y)),
-      maxY: Math.max(...poly.map(p => p.y)),
-    }
-    storeX = (clickX / 100 * iw - bbox.minX) / (bbox.maxX - bbox.minX) * 100
-    storeY = (clickY / 100 * ih - bbox.minY) / (bbox.maxY - bbox.minY) * 100
+  // 契约 v1: 存米点 (米 = floor div % × image_dim / scale)
+  const fl = locActiveFloor.value
+  if (!fl?.scale || !fl.image_width || !fl.image_height) {
+    alert('该楼层未标定比例尺 (scale), 无法定位设备. 请先在地图区域→楼层向导中标定.')
+    return false
   }
+  const storeX = (clickX / 100) * fl.image_width / fl.scale
+  const storeY = (clickY / 100) * fl.image_height / fl.scale
 
   placementIndoor.value = {
     areaId: locActiveArea.value.id,
     floorId: locActiveFloor.value.id,
-    x: Math.round(storeX * 100) / 100,
-    y: Math.round(storeY * 100) / 100,
+    x: Math.round(storeX * 1000) / 1000,  // 米, 毫米精度
+    y: Math.round(storeY * 1000) / 1000,
     _divX: clickX,
     _divY: clickY,
   }
@@ -792,22 +786,13 @@ function showIndoorPlacementMarker() {
     leftPct = placementIndoor.value._divX
     topPct = placementIndoor.value._divY
   } else {
-    const poly = locActiveFloor.value.rulerData?.cropPolygon
-    const iw = locActiveFloor.value.rulerData?._imgW
-    const ih = locActiveFloor.value.rulerData?._imgH
-    if (poly && poly.length >= 3 && iw && ih) {
-      const bbox = {
-        minX: Math.min(...poly.map(p => p.x)),
-        maxX: Math.max(...poly.map(p => p.x)),
-        minY: Math.min(...poly.map(p => p.y)),
-        maxY: Math.max(...poly.map(p => p.y)),
-      }
-      leftPct = (bbox.minX + (bbox.maxX - bbox.minX) * (placementIndoor.value.x / 100)) / iw * 100
-      topPct = (bbox.minY + (bbox.maxY - bbox.minY) * (placementIndoor.value.y / 100)) / ih * 100
-    } else {
-      leftPct = placementIndoor.value.x
-      topPct = placementIndoor.value.y
-    }
+    // 米点 → floor div % (= 图纸 %, 因为 div=floor 投影范围)
+    const pct = metersPointToImgPct(
+      [placementIndoor.value.x, placementIndoor.value.y],
+      locActiveFloor.value
+    )
+    if (pct) { leftPct = pct.left; topPct = pct.top }
+    else { leftPct = 0; topPct = 0 }
   }
 
   const el = document.createElement('div')

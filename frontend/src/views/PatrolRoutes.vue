@@ -208,6 +208,7 @@ import { api } from '../api'
 import { Plus, Search, Check, X, GripVertical, MapPinOff, Building2, Route as RouteIcon } from 'lucide-vue-next'
 import NfConfirm from '../components/NfConfirm.vue'
 import { useProjectStore } from '../stores/project'
+import { metersPointToImgPct } from '../utils/coords'
 
 const projectStore = useProjectStore()
 
@@ -515,24 +516,15 @@ function pe_getBuildingAtCenter() {
   return null
 }
 
-function pe_getPolyBBox(buildingId, floorName) {
+// 按 buildingId + floorName 查 floor 对象 (coords.js 入口)
+function pe_getFloorByName(buildingId, floorName) {
   try {
     const areaId = buildingId.replace('cfg_', '')
     const area = pe_cachedAreas.find(a => String(a.id) === areaId)
-    const floor = area?.floors?.find(f => f.name === floorName)
-    const poly = floor?.rulerData?.cropPolygon
-    const iw = floor?.rulerData?._imgW; const ih = floor?.rulerData?._imgH
-    if (!poly || poly.length < 3 || !iw || !ih) return null
-    return { minX: Math.min(...poly.map(p => p.x)), maxX: Math.max(...poly.map(p => p.x)), minY: Math.min(...poly.map(p => p.y)), maxY: Math.max(...poly.map(p => p.y)), imgW: iw, imgH: ih }
+    return area?.floors?.find(f => f.name === floorName) || null
   } catch { return null }
 }
 
-function pe_indoorPosToImgPct(indoorPos, bbox) {
-  if (!bbox) return { left: indoorPos[0], top: indoorPos[1] }
-  const left = (bbox.minX + (bbox.maxX - bbox.minX) * (indoorPos[0] / 100)) / bbox.imgW * 100
-  const top = (bbox.minY + (bbox.maxY - bbox.minY) * (indoorPos[1] / 100)) / bbox.imgH * 100
-  return { left, top }
-}
 
 // ===================================================
 // BOUNDARY POLYGONS
@@ -610,10 +602,10 @@ function pe_renderIndoorMarkers(building, floorFilter) {
   if (!peMkDiv.value) return
   peMkDiv.value.querySelectorAll('.patrol-indoor-marker').forEach(el => el.remove())
   const bboxCache = {}
-  function getBBox(fn) { if (!(fn in bboxCache)) bboxCache[fn] = building.fromConfig ? pe_getPolyBBox(building.id, fn) : null; return bboxCache[fn] }
+  function getBBox(fn) { if (!(fn in bboxCache)) bboxCache[fn] = building.fromConfig ? pe_getFloorByName(building.id, fn) : null; return bboxCache[fn] }
   Object.entries(pe_devices).filter(([, item]) => item.building === building.id && (!floorFilter || item.floor === floorFilter)).forEach(([, d]) => {
     if (!d.indoorPos) return
-    const pos = pe_indoorPosToImgPct(d.indoorPos, getBBox(d.floor))
+    const pos = metersPointToImgPct(d.indoorPos, getBBox(d.floor)) || { left: 0, top: 0 }
     const statusCls = d.status === 'alert' ? ' alert' : d.status === 'online' ? ' online' : ''
     const svgIcon = pe_deviceSvgPaths[d.icon] || ''
     const el = document.createElement('div'); el.className = 'patrol-indoor-marker'
@@ -829,10 +821,16 @@ function onMapClickCreate(e) {
     const fpLeft = Math.min(swPx.x, nePx.x); const fpTop = Math.min(swPx.y, nePx.y)
     const fpW = Math.abs(nePx.x - swPx.x); const fpH = Math.abs(nePx.y - swPx.y)
     const pctX = ((e.pixel.x - fpLeft) / fpW) * 100; const pctY = ((e.pixel.y - fpTop) / fpH) * 100
-    const bbox = pe_getPolyBBox(bldg.id, bldg.currentFloor)
+    // 米点 (契约 v1): pctX/Y 是 floor div % → 图纸像素 → 米
+    const cfgFloor_w = pe_getFloorByName(bldg.id, bldg.currentFloor)
     let indoorX, indoorY
-    if (bbox) { indoorX = ((pctX / 100 * bbox.imgW) - bbox.minX) / (bbox.maxX - bbox.minX) * 100; indoorY = ((pctY / 100 * bbox.imgH) - bbox.minY) / (bbox.maxY - bbox.minY) * 100 }
-    else { indoorX = pctX; indoorY = pctY }
+    if (cfgFloor_w?.scale && cfgFloor_w.image_width && cfgFloor_w.image_height) {
+      indoorX = (pctX / 100) * cfgFloor_w.image_width / cfgFloor_w.scale
+      indoorY = (pctY / 100) * cfgFloor_w.image_height / cfgFloor_w.scale
+    } else {
+      // 楼层未标定 scale, 不允许写入米点 (Phase 6 起 scale NOT NULL)
+      indoorX = null; indoorY = null
+    }
     const geoLng = bldg.sw[0] + (bldg.ne[0] - bldg.sw[0]) * (pctX / 100)
     const geoLat = bldg.ne[1] - (bldg.ne[1] - bldg.sw[1]) * (pctY / 100)
     const areaId = bldg.id.replace('cfg_', '')
