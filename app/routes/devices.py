@@ -482,6 +482,8 @@ def create_product_type():
         spec=data.get('spec'),
         description=data.get('description'),
         capabilities=data.get('capabilities') or [],
+        frequency_range=data.get('frequency_range'),
+        transmit_power=data.get('transmit_power'),
     )
     db.session.add(pt)
     db.session.commit()
@@ -495,7 +497,7 @@ def update_product_type(pt_id):
         ProductType.deleted_at.is_(None)
     ).first_or_404()
     data = request.get_json()
-    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities'):
+    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power'):
         if key in data:
             setattr(pt, key, data[key])
     db.session.commit()

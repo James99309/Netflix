@@ -941,6 +941,63 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] product_types.capabilities added + backfilled')
 
+    # Sprint A.6: product_types 加 frequency_range / transmit_power 结构化字段
+    pt_cols2 = {c['name'] for c in insp.get_columns('product_types')}
+    if 'frequency_range' not in pt_cols2:
+        db.session.execute(text("ALTER TABLE product_types ADD COLUMN frequency_range VARCHAR(100)"))
+    if 'transmit_power' not in pt_cols2:
+        db.session.execute(text("ALTER TABLE product_types ADD COLUMN transmit_power VARCHAR(50)"))
+    db.session.commit()
+    # 从 spec 文本里 regex 抽取 (一次性回填 frequency_range IS NULL 的)
+    try:
+        from app.models.device import ProductType
+        import re as _re
+        targets = ProductType.query.filter(
+            ProductType.deleted_at.is_(None),
+            ProductType.spec.isnot(None),
+            ProductType.frequency_range.is_(None),
+        ).all()
+        updated = 0
+        for pt in targets:
+            spec = pt.spec or ''
+            # 频率范围: 例 "频率范围：:157.3-160.6/163.0-166.3MHz" or "150-160MHz"
+            mfreq = _re.search(r'(?:频率范围[:：\s]*)([0-9./\-]+)\s*[Mm][Hh][Zz]', spec)
+            if not mfreq:
+                # fallback: 名称里抓 (eg "150MHz")
+                mfreq = _re.search(r'([0-9./\-]+)\s*[Mm][Hh][Zz]', (pt.name or '') + ' ' + spec)
+            if mfreq:
+                pt.frequency_range = mfreq.group(1).strip().rstrip('.') + ' MHz'
+            # 功率: "单端口承载功率：50W" or "10W"
+            mpwr = _re.search(r'(?:功率|承载功率|发射功率)[:：\s]*([0-9.]+)\s*[Ww]', spec)
+            if not mpwr:
+                mpwr = _re.search(r'(\d+)\s*[Ww](?:[^A-Za-z]|$)', (pt.name or '') + ' ' + spec)
+            if mpwr:
+                pt.transmit_power = mpwr.group(1).strip() + 'W'
+            if mfreq or mpwr:
+                updated += 1
+        if updated:
+            db.session.commit()
+            print(f'[migrate] product_types freq/power backfilled for {updated} rows')
+    except Exception as _e:
+        db.session.rollback()
+        print(f'[migrate] freq/power backfill skipped: {_e}')
+
+    # 4) devices 加 BLE 字段 (Sprint A.1 补充: beacons 收口需要)
+    dev_cols_for_ble = {c['name'] for c in insp.get_columns('devices')}
+    ble_added = []
+    for col_name, col_sql in [
+        ('major', 'INTEGER'),
+        ('minor', 'INTEGER'),
+        ('tx_power', 'INTEGER'),
+        ('mac_address', 'VARCHAR(17)'),
+    ]:
+        if col_name not in dev_cols_for_ble:
+            db.session.execute(text(f'ALTER TABLE devices ADD COLUMN {col_name} {col_sql}'))
+            ble_added.append(col_name)
+    if ble_added:
+        db.session.commit()
+        print(f'[migrate] devices BLE cols added: {ble_added}')
+
     # 3) devices 加 source + gateway_id
     dev_cols = {c['name'] for c in insp.get_columns('devices')}
     added_dev = []

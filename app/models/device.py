@@ -15,6 +15,8 @@ class ProductType(db.Model):
     spec = db.Column(db.Text)                                     # specification
     description = db.Column(db.Text)                              # description
     capabilities = db.Column(db.JSON, default=list)               # [契约] 能力标签数组
+    frequency_range = db.Column(db.String(100))                  # 频率范围, 如 '150-160 MHz'
+    transmit_power = db.Column(db.String(50))                    # 发射功率, 如 '10W'
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -31,6 +33,8 @@ class ProductType(db.Model):
             'spec': self.spec,
             'description': self.description,
             'capabilities': self.capabilities or [],
+            'frequency_range': self.frequency_range,
+            'transmit_power': self.transmit_power,
         }
 
 
@@ -86,6 +90,10 @@ class Device(db.Model):
     source = db.Column(db.String(20), default='manual')           # [契约] manual/edge_confirmed/edge_pending
     gateway_id = db.Column(db.Integer)                            # 来源边缘 SA id
     last_seen_at = db.Column(db.DateTime)                         # alive 检测
+    major = db.Column(db.Integer)                                # BLE 信标 major (Sprint A.1)
+    minor = db.Column(db.Integer)                                # BLE 信标 minor
+    tx_power = db.Column(db.Integer)                             # BLE 标定 RSSI dBm @ 1m
+    mac_address = db.Column(db.String(17))                       # MAC (BLE/对讲机用)
     remark = db.Column(db.String(255))                     # LEGACY
     tag = db.Column(db.String(255))                        # LEGACY
     sort_order = db.Column(db.Integer, default=50)         # LEGACY rename: old `order` is PG reserved word
@@ -133,6 +141,10 @@ class Device(db.Model):
             'source': self.source or 'manual',
             'gateway_id': self.gateway_id,
             'last_seen_at': self.last_seen_at.isoformat() if self.last_seen_at else None,
+            'major': self.major,
+            'minor': self.minor,
+            'tx_power': self.tx_power,
+            'mac_address': self.mac_address,
             'remark': self.remark,
             'tag': self.tag,
             'sort_order': self.sort_order,
