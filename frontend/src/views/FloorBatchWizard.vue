@@ -2036,27 +2036,35 @@ function resolveRefFloor(floorId) {
   return candidates[0] || basisFloor.value
 }
 
-// Q3 链式计算某楼层相对基准层的绝对像素偏移. 若 ref 是 pivot 层, 用其 pivot_anchor; 否则用 align_anchor/basis anchor.
+// Q3 链式计算某楼层相对基准层的绝对偏移. 单位=米 [契约 v1].
+// 各 floor 的 anchor 像素先除以本层 scale 换米, 然后累加 — 这样跨楼层不同分辨率图纸也能对齐.
+// 若 ref 是 pivot 层, 用其 pivot_anchor; 否则用 align_anchor/basis anchor.
 function resolveAbsoluteOffset(floorId, visited = new Set()) {
   if (floorId === basisFloorId.value) return { x: 0, y: 0 }
   if (visited.has(floorId)) return { x: 0, y: 0 }
   visited.add(floorId)
   const refFloor = resolveRefFloor(floorId)
   const refId = refFloor?.id || basisFloorId.value
-  const refAbs = resolveAbsoluteOffset(refId, visited)
-  let refAnchor
+  const refAbs = resolveAbsoluteOffset(refId, visited)  // 米
+  let refAnchorPx
   if (refId === basisFloorId.value) {
-    refAnchor = basisAnchorAbs.value
+    refAnchorPx = basisAnchorAbs.value
   } else {
     // ref 是 pivot 楼层 → 优先用 pivot_anchor (这是 ref 层为上方层提供的"出口")
-    refAnchor = alignPivotAnchorMap[refId] || alignAnchorMap[refId]
+    refAnchorPx = alignPivotAnchorMap[refId] || alignAnchorMap[refId]
   }
-  const myAnchor = alignAnchorMap[floorId]
-  const myOffset = alignOffsetMap[floorId] || { x: 0, y: 0 }
-  if (!refAnchor || !myAnchor) return refAbs
+  const myAnchorPx = alignAnchorMap[floorId]
+  const myOffsetPx = alignOffsetMap[floorId] || { x: 0, y: 0 }
+  if (!refAnchorPx || !myAnchorPx) return refAbs
+  // 各 anchor 用各自 floor 的 scale (px/m) 换米, 然后米空间累加
+  const refFloorObj = floors.value.find(f => f.id === refId)
+  const myFloorObj = floors.value.find(f => f.id === floorId)
+  const refScale = refFloorObj?.scale
+  const myScale = myFloorObj?.scale
+  if (!refScale || !myScale) return refAbs  // 缺 scale 无法换米, 退化为上层结果
   return {
-    x: refAbs.x + (refAnchor.x - myAnchor.x + myOffset.x),
-    y: refAbs.y + (refAnchor.y - myAnchor.y + myOffset.y),
+    x: refAbs.x + (refAnchorPx.x / refScale - myAnchorPx.x / myScale + myOffsetPx.x / myScale),
+    y: refAbs.y + (refAnchorPx.y / refScale - myAnchorPx.y / myScale + myOffsetPx.y / myScale),
   }
 }
 
