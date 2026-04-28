@@ -43,8 +43,17 @@ def create_area():
     sw = bounds.get('sw', [center[0] - 0.0005, center[1] - 0.0005])
     ne = bounds.get('ne', [center[0] + 0.0005, center[1] + 0.0005])
 
+    # 重名检查 (同 project 下排除软删除)
+    name = (data.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': '区域名称不能为空'}), 400
+    pid = data.get('project_id')
+    dup = Area.query.filter_by(name=name, project_id=pid).filter(Area.deleted_at.is_(None)).first()
+    if dup:
+        return jsonify({'error': f'区域名称 "{name}" 已存在'}), 409
+
     area = Area(
-        name=data['name'],
+        name=name,
         project_id=data.get('project_id'),
         center_lng=center[0], center_lat=center[1],
         bounds_sw_lng=sw[0], bounds_sw_lat=sw[1],
@@ -78,7 +87,15 @@ def update_area(area_id):
     data = request.get_json()
 
     if 'name' in data:
-        area.name = data['name']
+        new_name = (data.get('name') or '').strip()
+        if not new_name:
+            return jsonify({'error': '区域名称不能为空'}), 400
+        if new_name != area.name:
+            dup = Area.query.filter_by(name=new_name, project_id=area.project_id).filter(
+                Area.deleted_at.is_(None), Area.id != area.id).first()
+            if dup:
+                return jsonify({'error': f'区域名称 "{new_name}" 已存在'}), 409
+        area.name = new_name
     if 'center' in data:
         area.center_lng, area.center_lat = data['center']
     if 'bounds' in data:

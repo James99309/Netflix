@@ -131,7 +131,7 @@
                           v-model="u.use_type"
                           class="ctrl ctrl-input ctrl-cell use-type-select"
                           @change="patchFloorField(u, 'use_type', u.use_type)">
-                    <option value="">业态...</option>
+                    <option value="" disabled>请选择</option>
                     <option v-for="t in USE_TYPES" :key="t" :value="t">{{ t }}</option>
                   </select>
                   <span v-else class="muted sm">—</span>
@@ -205,18 +205,21 @@
 
       <!-- ── Step 2: 基准比例尺 + 参考点 ── -->
       <div v-else-if="step === 2" class="step-content step-scale">
-        <!-- 楼层选择 -->
+        <!-- 楼层选择 (改下拉, 适配多楼层) -->
         <div class="basis-row">
           <span class="muted sm">基准楼层 (在此设置比例尺与参考点, 其它楼层将以此对齐):</span>
-          <div class="floor-chips">
-            <button v-for="f in floorsSorted" :key="f.id"
-                    class="floor-chip"
-                    :class="{ active: basisFloorId === f.id }"
-                    @click="setBasis(f.id)">
-              <Star v-if="basisFloorId === f.id" :size="11" />
-              {{ f.name }}
-              <span v-if="f.floor_num != null" class="muted sm mono">({{ f.floor_num }})</span>
-            </button>
+          <div class="basis-select-wrap">
+            <Star v-if="basisFloorId" :size="14" style="color:#f59e0b" />
+            <select class="ctrl ctrl-input basis-select"
+                    :value="basisFloorId"
+                    @change="setBasis(Number($event.target.value))"
+                    :disabled="!floorsSorted.length">
+              <option v-if="!floorsSorted.length" value="" disabled>请先在 Step 1 上传图纸</option>
+              <option v-else-if="!basisFloorId" value="" disabled>请选择基准楼层</option>
+              <option v-for="f in floorsSorted" :key="f.id" :value="f.id">
+                {{ f.name }}{{ f.floor_num != null ? ` (${f.floor_num}F)` : '' }}
+              </option>
+            </select>
           </div>
         </div>
 
