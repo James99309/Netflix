@@ -875,3 +875,95 @@ def _auto_migrate():
         # 不让 backfill 失败阻塞启动
         db.session.rollback()
         print(f'[migrate] image dim backfill skipped: {_e}')
+
+    # Sprint A.1: 设备管理 schema 升级
+    # 1) device_type_dict 字典表
+    if not insp.has_table('device_type_dict'):
+        db.session.execute(text(
+            """CREATE TABLE IF NOT EXISTS device_type_dict (
+                id          SERIAL PRIMARY KEY,
+                code        VARCHAR(32) NOT NULL UNIQUE,
+                name        VARCHAR(64) NOT NULL,
+                icon        VARCHAR(50),
+                sort_order  INTEGER DEFAULT 50,
+                deleted_at  TIMESTAMP
+            )"""
+        ))
+        db.session.commit()
+        # seed 8 条 (5 驱动类 + 对讲机 + 天线 + BLE 信标)
+        for i, (code, name, icon, sort) in enumerate([
+            ('channel_machine',      '信道机',         'radio',     10),
+            ('digital_optical_near', '数字光纤近端机',  'router',    20),
+            ('digital_optical_far',  '数字光纤远端机',  'router',    21),
+            ('analog_optical_near',  '模拟光纤近端机',  'router',    30),
+            ('analog_optical_far',   '模拟光纤远端机',  'router',    31),
+            ('walkie_talkie',        '对讲机',         'radio',     40),
+            ('antenna',              '天线',           'antenna',   50),
+            ('ble_beacon',           'BLE 信标',       'bluetooth', 60),
+            # 兼容现有 product_types: 近端机/远端机/合路器/分路器
+            ('near_end_machine',     '近端机',         'router',    25),
+            ('far_end_machine',      '远端机',         'router',    26),
+            ('combiner',             '合路器',         'antenna',   70),
+            ('splitter',             '分路器',         'antenna',   71),
+        ]):
+            db.session.execute(text(
+                "INSERT INTO device_type_dict (code, name, icon, sort_order) VALUES (:c, :n, :i, :s) ON CONFLICT (code) DO NOTHING"
+            ), {'c': code, 'n': name, 'i': icon, 's': sort})
+        db.session.commit()
+        print('[migrate] device_type_dict created + seeded 12 rows')
+
+    # 2) product_types 加 capabilities (JSON)
+    pt_cols = {c['name'] for c in insp.get_columns('product_types')}
+    if 'capabilities' not in pt_cols:
+        db.session.execute(text(
+            "ALTER TABLE product_types ADD COLUMN capabilities JSON DEFAULT '[]'::json"
+        ))
+        db.session.commit()
+        # 历史数据回填: 按 product_type 推导默认 capabilities
+        cap_map = {
+            '信道机':   ['driver_managed', 'fixed_position'],
+            '近端机':   ['driver_managed', 'fixed_position'],
+            '远端机':   ['driver_managed', 'fixed_position'],
+            '对讲机':   ['manual_managed', 'mobile_position', 'voice_talkie', 'bindable_personnel'],
+            '合路器':   ['manual_managed', 'fixed_position', 'antenna_radiator'],
+            '分路器':   ['manual_managed', 'fixed_position', 'antenna_radiator'],
+            '智能座充': ['manual_managed', 'fixed_position'],
+            '双工器':   ['manual_managed', 'fixed_position', 'antenna_radiator'],
+            '未知':     ['manual_managed'],
+            '天线':     ['manual_managed', 'fixed_position', 'antenna_radiator'],
+            'BLE 信标': ['manual_managed', 'fixed_position', 'ble_locator'],
+        }
+        import json as _json
+        for ptype, caps in cap_map.items():
+            db.session.execute(text(
+                "UPDATE product_types SET capabilities = CAST(:c AS JSON) WHERE product_type = :p AND (capabilities IS NULL OR capabilities::text = '[]')"
+            ), {'c': _json.dumps(caps), 'p': ptype})
+        db.session.commit()
+        print('[migrate] product_types.capabilities added + backfilled')
+
+    # 3) devices 加 source + gateway_id
+    dev_cols = {c['name'] for c in insp.get_columns('devices')}
+    added_dev = []
+    if 'source' not in dev_cols:
+        db.session.execute(text(
+            "ALTER TABLE devices ADD COLUMN source VARCHAR(20) DEFAULT 'manual'"
+        ))
+        added_dev.append('source')
+    if 'gateway_id' not in dev_cols:
+        db.session.execute(text(
+            "ALTER TABLE devices ADD COLUMN gateway_id INTEGER"
+        ))
+        added_dev.append('gateway_id')
+    if 'last_seen_at' not in dev_cols:
+        db.session.execute(text(
+            "ALTER TABLE devices ADD COLUMN last_seen_at TIMESTAMP"
+        ))
+        added_dev.append('last_seen_at')
+    if added_dev:
+        db.session.commit()
+        # 历史回填: device_code 非空 -> source=edge_confirmed
+        db.session.execute(text(
+            "UPDATE devices SET source = 'edge_confirmed' WHERE device_code IS NOT NULL AND deleted_at IS NULL AND source = 'manual'"
+        ))
+        db.session.commit()
+        print(f'[migrate] devices added cols: {added_dev}')

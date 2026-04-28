@@ -14,6 +14,7 @@ class ProductType(db.Model):
     mn = db.Column(db.String(100))                                # product MN
     spec = db.Column(db.Text)                                     # specification
     description = db.Column(db.Text)                              # description
+    capabilities = db.Column(db.JSON, default=list)               # [契约] 能力标签数组
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -29,6 +30,7 @@ class ProductType(db.Model):
             'mn': self.mn,
             'spec': self.spec,
             'description': self.description,
+            'capabilities': self.capabilities or [],
         }
 
 
@@ -81,6 +83,9 @@ class Device(db.Model):
     location_image = db.Column(db.String(255))             # LEGACY
     is_online = db.Column(db.Boolean, default=False)       # LEGACY: old tinyint 0/1 → boolean
     active_time = db.Column(db.BigInteger)                 # LEGACY: activation time (unix seconds)
+    source = db.Column(db.String(20), default='manual')           # [契约] manual/edge_confirmed/edge_pending
+    gateway_id = db.Column(db.Integer)                            # 来源边缘 SA id
+    last_seen_at = db.Column(db.DateTime)                         # alive 检测
     remark = db.Column(db.String(255))                     # LEGACY
     tag = db.Column(db.String(255))                        # LEGACY
     sort_order = db.Column(db.Integer, default=50)         # LEGACY rename: old `order` is PG reserved word
@@ -125,6 +130,9 @@ class Device(db.Model):
             'location_image': self.location_image,
             'is_online': self.is_online,
             'active_time': self.active_time,
+            'source': self.source or 'manual',
+            'gateway_id': self.gateway_id,
+            'last_seen_at': self.last_seen_at.isoformat() if self.last_seen_at else None,
             'remark': self.remark,
             'tag': self.tag,
             'sort_order': self.sort_order,
