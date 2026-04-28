@@ -694,15 +694,17 @@ async function submit() {
           if (partialOverlap || disjoint) {
             submitting.value = false
             const judgeNote = floorsWithCrop.length > 0
-              ? `(判断依据: ${floorsWithCrop.length} 个楼层选框顶点投影到地图坐标做点-多边形测试)`
-              : '(判断依据: 室内地图叠加层 4 角点 — 楼层尚未配置选框)'
+              ? `📐 判断依据: ${floorsWithCrop.length} 个楼层选框 (黄虚线) 顶点投影到地图坐标做点-多边形测试`
+              : '⚠️ 判断依据: 室内地图叠加层 4 角点 — 楼层尚未配置选框, 或图纸尺寸缺失. 建议在 Wizard Step 4 配置选框后再编辑边界'
             const msg = disjoint
-              ? `新边界与室内地图选框区域完全不重叠，保存后地图上将看不到室内地图。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。
-${judgeNote}
+              ? `${judgeNote}
+
+新边界与室内地图选框区域完全不重叠，保存后地图上将看不到室内地图。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。
 
 确认继续保存？`
-              : `新边界边缘穿过了室内地图选框区域，保存后地图显示将被异常裁剪。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。
-${judgeNote}
+              : `${judgeNote}
+
+新边界边缘穿过了室内地图选框区域，保存后地图显示将被异常裁剪。建议保存后重新进入楼层编辑 → Step 5 重新校准位置。
 
 确认继续保存？`
             if (!confirm(msg)) return

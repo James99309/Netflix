@@ -985,8 +985,12 @@
                 <span>透明度</span>
                 <span class="mono">{{ posOpacity }}%</span>
               </div>
-              <input type="range" min="10" max="100" step="5"
+              <input type="range" min="10" max="100" step="1"
                      v-model.number="posOpacity" class="slider" />
+              <div class="rotate-quick">
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posOpacity = Math.max(10, posOpacity - 1)" title="减 1%">−1</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posOpacity = Math.min(100, posOpacity + 1)" title="加 1%">+1</button>
+              </div>
             </div>
 
             <!-- 旋转 -->
@@ -998,6 +1002,8 @@
               <input type="range" min="-180" max="180" step="0.5"
                      v-model.number="posRotate" class="slider" />
               <div class="rotate-quick">
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = Math.max(-180, posRotate - 1)" title="减 1°">−1°</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = Math.min(180, posRotate + 1)" title="加 1°">+1°</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = 0">0°</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate + 90 + 540) % 360 - 180">+90°</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posRotate = (posRotate - 90 + 540) % 360 - 180">-90°</button>
@@ -1014,9 +1020,11 @@
               <input type="range" min="0.2" max="3" step="0.01"
                      v-model.number="posScale" class="slider" />
               <div class="rotate-quick">
-                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = 1">1×</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.max(0.2, posScale - 0.01)" title="减 1%">−1%</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.min(3, posScale + 0.01)" title="加 1%">+1%</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.max(0.2, posScale - 0.05)">−5%</button>
                 <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = Math.min(3, posScale + 0.05)">+5%</button>
+                <button class="ctrl ctrl-ghost ctrl-xs" @click="posScale = 1">1×</button>
               </div>
               <p class="muted sm panel-note">
                 按 Step 2 比例尺 (1 px = {{ pixelsPerMeter ? (1/pixelsPerMeter).toFixed(3) : '—' }} m) 计算图纸物理大小

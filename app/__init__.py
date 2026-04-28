@@ -826,3 +826,52 @@ def _auto_migrate():
             )'''
         ))
         db.session.commit()
+
+    # Wave 2: image_width/height 回填 (幂等)
+    # 历史 floor 因为容器内没装 Pillow, save_floor_image 写入 NULL.
+    # 现在 Pillow 装上了, 回扫这些 floor 把图纸尺寸补上.
+    try:
+        from app.models.area import Floor
+        import os
+        from flask import current_app
+        targets = Floor.query.filter(
+            Floor.image_path.isnot(None),
+            Floor.image_width.is_(None),
+            Floor.deleted_at.is_(None),
+        ).all()
+        if targets:
+            updated = 0
+            upload_dir = current_app.config.get('UPLOAD_FOLDER', '/app/uploads')
+            for fl in targets:
+                full = os.path.join(upload_dir, fl.image_path)
+                if not os.path.isfile(full):
+                    continue
+                w = h = None
+                # 先用 Pillow (PNG/JPG)
+                try:
+                    from PIL import Image
+                    with Image.open(full) as img:
+                        w, h = img.size
+                except Exception:
+                    pass
+                # SVG / 其他 fallback: 用 PyMuPDF (fitz) 渲染拿尺寸
+                if not w:
+                    try:
+                        import fitz
+                        doc = fitz.open(full)
+                        page = doc[0]
+                        w, h = int(page.rect.width), int(page.rect.height)
+                        doc.close()
+                    except Exception:
+                        pass
+                if w and h:
+                    fl.image_width = w
+                    fl.image_height = h
+                    updated += 1
+            if updated:
+                db.session.commit()
+                print(f'[migrate] image dim backfilled for {updated} floors')
+    except Exception as _e:
+        # 不让 backfill 失败阻塞启动
+        db.session.rollback()
+        print(f'[migrate] image dim backfill skipped: {_e}')
