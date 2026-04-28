@@ -302,17 +302,15 @@ async function reload() {
     const params = new URLSearchParams()
     if (filters.product_type) params.set('product_type', filters.product_type)
     if (filters.brand)        params.set('brand', filters.brand)
-    params.set('page', page.value)
-    params.set('page_size', pageSize.value)
+    // Sprint A.9: 拉全量, 前端独立分页 + 筛选 (不跟后端 page 走)
+    params.set('page_size', '9999')
     const data = await api.get('/api/product-types?' + params.toString())
-    // compat: array (old backend) or { items, total } (paginated)
     if (Array.isArray(data)) {
       allItems.value = data
-      total.value = data.length
     } else {
       allItems.value = data.items || []
-      total.value = data.total || 0
     }
+    total.value = allItems.value.length
     const brands = [...new Set(allItems.value.map(p => p.brand).filter(Boolean))].sort()
     brandOptions.value = brands
   } catch (e) {
@@ -473,7 +471,7 @@ onBeforeUnmount(() => {
 .col-mn    { width: 100px; }
 .col-cap   { width: 220px; white-space: normal !important; }
 .col-cap-grp { width: 110px; white-space: normal !important; vertical-align: top; padding: 6px 8px !important; }
-.col-cap-grp .capability-chip { display: inline-block; margin: 2px 4px 2px 0; }
+.col-cap-grp .capability-chip { display: inline-block; margin: 2px 4px 2px 0; max-width: 100%; }
 .col-ops   { width: 120px; }
 
 .num   { font-family: var(--font-num); }
@@ -487,7 +485,7 @@ onBeforeUnmount(() => {
 }
 
 /* capability chips */
-.cap-cell { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.cap-cell { vertical-align: top; }
 .capability-chip {
   display: inline-flex; align-items: center;
   padding: 3px 8px; border-radius: 12px;
