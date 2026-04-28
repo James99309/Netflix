@@ -21,12 +21,19 @@
       </button>
     </div>
 
-    <!-- System Filter -->
-    <div class="filter-bar" v-if="systemOptions.length > 1">
+    <!-- System Filter + Source Filter -->
+    <div class="filter-bar">
       <NfSelect
+        v-if="systemOptions.length > 1"
         v-model="filterSystem"
         :options="systemOptions"
         placeholder="全部系统"
+        compact
+      />
+      <NfSelect
+        v-model="filterSource"
+        :options="SOURCE_OPTIONS"
+        placeholder="全部来源"
         compact
       />
     </div>
@@ -39,6 +46,8 @@
         <span>设备类型</span>
         <span>产品型号</span>
         <span>品牌</span>
+        <span>来源</span>
+        <span>能力</span>
         <span>状态</span>
         <span>位置描述</span>
         <span style="text-align:right">操作</span>
@@ -58,6 +67,25 @@
           <div class="table-cell type-col">{{ d.type }}</div>
           <div class="table-cell" style="color:var(--text-2)">{{ d.product_model || '\u2014' }}</div>
           <div class="table-cell" style="color:var(--text-2)">{{ d.product_brand || '\u2014' }}</div>
+          <div class="table-cell src-col">
+            <span v-if="d.source === 'driver_managed'" class="src-badge src-driver" title="网关驱动管理">
+              <Cpu :size="12" /> 网关
+            </span>
+            <span v-else class="src-badge src-manual" title="手动添加">
+              <Pencil :size="12" /> 手动
+            </span>
+          </div>
+          <div class="table-cell cap-col">
+            <template v-if="getDeviceCaps(d).length">
+              <span
+                v-for="code in getDeviceCaps(d)"
+                :key="code"
+                class="cap-chip"
+                :class="'cap-grp-' + getCapGroup(code)"
+              >{{ getCapName(code) }}</span>
+            </template>
+            <span v-else class="muted">—</span>
+          </div>
           <div class="table-cell">
             <span class="status-badge" :class="d.status">{{ STATUS_LABELS[d.status] || d.status }}</span>
           </div>
@@ -178,7 +206,7 @@
 <script setup>
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { api } from '../api'
-import { Plus, X, HardDrive, Crosshair, Check } from 'lucide-vue-next'
+import { Plus, X, HardDrive, Crosshair, Check, Cpu, Pencil } from 'lucide-vue-next'
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import DeviceDetailDrawer from '../components/DeviceDetailDrawer.vue'
@@ -208,6 +236,28 @@ const statusOptions = [
 const allDevices = ref([])
 const activeTypeFilter = ref('全部')
 const filterSystem = ref('')
+const filterSource = ref('')
+const capDict = ref([])
+
+const SOURCE_OPTIONS = [
+  { value: '', label: '全部来源' },
+  { value: 'driver_managed', label: '网关驱动管理' },
+  { value: 'manual_managed', label: '手动添加' },
+]
+
+function getCapName(code) {
+  const cap = capDict.value.find(c => c.code === code)
+  return cap ? cap.name : code
+}
+function getCapGroup(code) {
+  const cap = capDict.value.find(c => c.code === code)
+  return cap ? cap.group : 'source'
+}
+function getDeviceCaps(d) {
+  if (!d.product_type_id) return []
+  const pt = (cachedProductTypes.value || []).find(p => p.id === d.product_type_id)
+  return (pt && Array.isArray(pt.capabilities)) ? pt.capabilities : []
+}
 
 const systemOptions = computed(() => [
   { value: '', label: '全部系统' },
@@ -218,8 +268,14 @@ const cachedAreas = ref([])
 const cachedProductTypes = ref([])
 
 const filteredDevices = computed(() => {
-  if (activeTypeFilter.value === '全部') return allDevices.value
-  return allDevices.value.filter(d => d.type === activeTypeFilter.value)
+  let list = allDevices.value
+  if (activeTypeFilter.value !== '全部') {
+    list = list.filter(d => d.type === activeTypeFilter.value)
+  }
+  if (filterSource.value) {
+    list = list.filter(d => d.source === filterSource.value)
+  }
+  return list
 })
 
 function getTypeCount(type) {
@@ -885,7 +941,8 @@ async function confirmLocationSave() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
+  try { capDict.value = await api.get('/api/capabilities') } catch { capDict.value = [] }
   Promise.all([loadDevices(), loadAreas(), loadProductTypes()])
 })
 </script>
@@ -960,7 +1017,7 @@ onMounted(() => {
 /* Table */
 .table-header {
   display: grid;
-  grid-template-columns: 50px 1fr 80px 120px 80px 70px 1fr 300px;
+  grid-template-columns: 50px 1fr 80px 120px 80px 80px 220px 70px 1fr 260px;
   padding: 12px 16px;
   font-size: 12px; font-weight: 600;
   color: var(--text-3);
@@ -969,13 +1026,40 @@ onMounted(() => {
 }
 .table-row {
   display: grid;
-  grid-template-columns: 50px 1fr 80px 120px 80px 70px 1fr 300px;
+  grid-template-columns: 50px 1fr 80px 120px 80px 80px 220px 70px 1fr 260px;
   align-items: center;
   padding: 14px 16px;
   border-bottom: 1px solid var(--border-light);
   transition: background var(--duration) var(--ease);
 }
 .table-row:hover { background: var(--surface-hover); }
+
+/* Sprint B.1: 来源 + 能力列样式 */
+.src-col { display: flex; align-items: center; }
+.src-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 12px;
+  font-size: 12px; font-weight: 500;
+}
+.src-driver { background: #e0f2fe; color: #0369a1; }
+.src-manual { background: #f3f4f6; color: #6b7280; }
+
+.cap-col {
+  display: flex; flex-wrap: wrap; gap: 3px;
+  align-items: center;
+  align-content: flex-start;
+  padding: 4px 0;
+}
+.cap-chip {
+  display: inline-block; padding: 1px 6px; border-radius: 8px;
+  font-size: 11px; font-weight: 500; line-height: 1.5;
+}
+.cap-grp-source   { background: #fef3c7; color: #92400e; }
+.cap-grp-position { background: #dcfce7; color: #15803d; }
+.cap-grp-ble      { background: #dbeafe; color: #1d4ed8; }
+.cap-grp-comm     { background: #fce7f3; color: #be185d; }
+.cap-grp-binding  { background: #e0e7ff; color: #4338ca; }
+.cap-col .muted { color: var(--text-3); font-size: 12px; }
 .table-cell {
   font-size: 14px; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

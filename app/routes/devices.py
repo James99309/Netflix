@@ -133,7 +133,20 @@ def list_devices():
         q = q.filter_by(device_type=request.args['type'])
     if request.args.get('status'):
         q = q.filter_by(status=request.args['status'])
-    return jsonify([d.to_dict() for d in q.all()])
+    # Sprint B.1: 来源筛选 (driver_managed / manual_managed)
+    src = request.args.get('source')
+    if src:
+        q = q.filter_by(source=src)
+    items = [d.to_dict() for d in q.all()]
+    # Sprint B.1: capability 维度过滤
+    cap = request.args.get('capability')
+    if cap:
+        from app.models.device import ProductType
+        pt_caps = {pt.id: (pt.capabilities or []) for pt in
+                   ProductType.query.filter(ProductType.deleted_at.is_(None)).all()}
+        items = [d for d in items
+                 if cap in pt_caps.get(d.get('product_type_id'), [])]
+    return jsonify(items)
 
 
 LEGACY_DEVICE_FIELDS = (
