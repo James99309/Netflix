@@ -251,6 +251,7 @@ const menuSections = computed(() => {
         { path: '/map-management', label: '地图管理', icon: Building },
         { path: '/devices', label: '设备管理', icon: RadioIcon },
         { path: '/pending-devices', label: '待确认设备', icon: Inbox },
+        { path: '/trajectory', label: '历史轨迹', icon: Route },
         { path: '/personnel', label: '组织与人员', icon: Users },
         { path: '/device-bindings', label: '对讲机绑定', icon: Link },
         { groupLabel: '规则' },

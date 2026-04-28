@@ -334,6 +334,62 @@ def confirm_device(did):
     return jsonify(d.to_dict())
 
 
+@bp.route('/api/devices/<int:did>/trajectory', methods=['GET'])
+@login_required
+def device_trajectory(did):
+    """历史轨迹 — 从 talkie_reports 拉时间序列点.
+
+    Query:
+      from / to: ISO 8601 时间戳 (UTC), 可选
+      limit:    最多返回点数 (default 1000, max 5000)
+    Returns:
+      { device_id, count, points: [{lng, lat, reported_at, battery, ...}] }
+    """
+    from app.models.talkie_report import TalkieReport
+    from datetime import datetime
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first()
+    if not d:
+        return jsonify({'error': 'Device not found'}), 404
+
+    q = TalkieReport.query.filter(TalkieReport.lng.isnot(None), TalkieReport.lat.isnot(None))
+    # 优先用 device_id, 没数据时回退 device_code (老数据 device_id 可能 NULL)
+    by_id = q.filter(TalkieReport.device_id == did)
+    if by_id.count() > 0:
+        q = by_id
+    elif d.device_code:
+        q = q.filter(TalkieReport.device_code == d.device_code)
+    else:
+        q = by_id  # 强制空
+
+    fr = request.args.get('from')
+    to = request.args.get('to')
+    if fr:
+        try:
+            q = q.filter(TalkieReport.reported_at >= datetime.fromisoformat(fr.replace('Z', '+00:00')))
+        except (ValueError, TypeError):
+            pass
+    if to:
+        try:
+            q = q.filter(TalkieReport.reported_at <= datetime.fromisoformat(to.replace('Z', '+00:00')))
+        except (ValueError, TypeError):
+            pass
+
+    limit = min(request.args.get('limit', 1000, type=int), 5000)
+    items = q.order_by(TalkieReport.reported_at.asc().nullslast(),
+                       TalkieReport.id.asc()).limit(limit).all()
+    return jsonify({
+        'device_id': did,
+        'device_name': d.name,
+        'count': len(items),
+        'points': [{
+            'lng': t.lng,
+            'lat': t.lat,
+            'battery': t.battery,
+            'reported_at': t.reported_at.isoformat() if t.reported_at else None,
+        } for t in items],
+    })
+
+
 @bp.route('/api/devices/<int:did>/reject', methods=['POST'])
 @role_required('admin', 'service')
 def reject_pending_device(did):
