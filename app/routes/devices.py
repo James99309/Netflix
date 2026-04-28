@@ -178,6 +178,13 @@ def create_device():
         return jsonify({'error': err[0]}), err[1]
     # API key → DB column aliases: the frontend still sends 'icon',
     # 'location_desc', 'product_type_id' but the DB columns are renamed.
+    # Sprint C.1: edge_gateway 创建的设备默认归到 edge_pending 队列, 等用户转正
+    from flask import g
+    default_source = 'manual_managed'
+    if getattr(g, 'role', None) == 'edge_gateway':
+        default_source = 'edge_pending'
+    src = data.get('source') or default_source
+
     d = Device(
         name=data['name'],
         device_type=data['type'],
@@ -190,6 +197,7 @@ def create_device():
         indoor_pos_x=indoor[0] if indoor else None,
         indoor_pos_y=indoor[1] if indoor else None,
         device_type_id=data.get('product_type_id'),
+        source=src,
     )
     for key in LEGACY_DEVICE_FIELDS:
         if key in data:
@@ -238,6 +246,107 @@ def update_device(did):
             setattr(d, key, data[key])
     db.session.commit()
     return jsonify(d.to_dict())
+
+
+# === Sprint C.1: 待确认设备 confirm + smart-match ===
+
+@bp.route('/api/devices/pending', methods=['GET'])
+@role_required('admin', 'service')
+def list_pending_devices():
+    """列出所有待确认设备 (source=edge_pending)."""
+    q = Device.query.filter(Device.deleted_at.is_(None), Device.source == 'edge_pending')
+    if request.args.get('project_id'):
+        q = q.filter_by(project_id=int(request.args['project_id']))
+        q = apply_project_scope(q, Device.project_id)
+    return jsonify([d.to_dict() for d in q.order_by(Device.id.desc()).all()])
+
+
+@bp.route('/api/devices/<int:did>/match-suggestions', methods=['GET'])
+@role_required('admin', 'service')
+def device_match_suggestions(did):
+    """智能匹配: 根据 device_type / device_code 推荐 ProductType[].
+
+    简单启发:
+      1. device_type 命中 → ProductType.product_type 同名, 排序前 5
+      2. (扩展空间): device_code 前缀映射, MAC OUI 等
+    """
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first()
+    if not d:
+        return jsonify({'error': 'Device not found'}), 404
+
+    candidates = []
+    if d.device_type:
+        candidates = ProductType.query.filter(
+            ProductType.deleted_at.is_(None),
+            ProductType.product_type == d.device_type
+        ).order_by(ProductType.id.desc()).limit(5).all()
+
+    return jsonify({
+        'device_id': did,
+        'device_type': d.device_type,
+        'device_code': d.device_code,
+        'suggestions': [pt.to_dict() for pt in candidates],
+    })
+
+
+@bp.route('/api/devices/<int:did>/confirm', methods=['POST'])
+@role_required('admin', 'service')
+def confirm_device(did):
+    """转正接口: edge_pending → edge_confirmed.
+
+    必须传 product_type_id (用户在 UI 选定的型号).
+    可选: name, location_desc, floor_id, indoorPos, major, minor, tx_power, mac_address.
+    转正前会跑 capability-driven 校验.
+    """
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first()
+    if not d:
+        return jsonify({'error': 'Device not found'}), 404
+    if d.source != 'edge_pending':
+        return jsonify({'error': f'Device source is {d.source}, only edge_pending can be confirmed'}), 400
+
+    data = request.get_json() or {}
+    if not data.get('product_type_id'):
+        return jsonify({'error': 'product_type_id required for confirmation'}), 400
+
+    # 临时把 data 注入成 update payload 跑 capability 校验
+    cap_err = _validate_device_by_capabilities(data, current_device=d)
+    if cap_err:
+        return jsonify({'error': cap_err[0]}), cap_err[1]
+
+    # 应用字段
+    d.device_type_id = int(data['product_type_id'])
+    if 'name' in data and data['name']:
+        d.name = data['name']
+    if 'location_desc' in data:
+        d.location = data['location_desc']
+    if 'floor_id' in data:
+        d.floor_id = data['floor_id']
+    indoor = data.get('indoorPos')
+    if indoor and isinstance(indoor, list) and len(indoor) >= 2:
+        d.indoor_pos_x, d.indoor_pos_y = indoor[0], indoor[1]
+    for k in ('major', 'minor', 'tx_power', 'mac_address'):
+        if k in data:
+            setattr(d, k, data[k])
+
+    # 状态机切换
+    d.source = 'edge_confirmed'
+    db.session.commit()
+    return jsonify(d.to_dict())
+
+
+@bp.route('/api/devices/<int:did>/reject', methods=['POST'])
+@role_required('admin', 'service')
+def reject_pending_device(did):
+    """拒绝/废弃 待确认设备 (软删除)."""
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first()
+    if not d:
+        return jsonify({'error': 'Device not found'}), 404
+    if d.source != 'edge_pending':
+        return jsonify({'error': f'Only edge_pending can be rejected, got {d.source}'}), 400
+    from datetime import datetime
+    d.deleted_at = datetime.utcnow()
+    db.session.commit()
+    return jsonify({'ok': True, 'id': did})
 
 
 @bp.route('/api/devices/<int:did>', methods=['DELETE'])
