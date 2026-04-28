@@ -4131,6 +4131,47 @@ async function onFinish() {
 }
 .slider-step:hover { background: var(--bg-2, #e5e7eb); color: var(--text-1); }
 .slider-step:active { transform: scale(0.95); }
+/* Item 5: 批量复制锚点卡片 */
+.batch-align-card { padding: 10px 12px; background: var(--bg-2, #f9fafb); border-radius: 6px; }
+.batch-align-card h4 { display: flex; align-items: center; gap: 4px; margin: 0 0 4px; }
+.batch-align-card .sync-mode-row {
+  display: flex; flex-wrap: wrap; gap: 14px;
+  padding: 6px 0;
+}
+.batch-align-card .sync-mode-row .ctrl-check {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.batch-align-card .sync-range-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 0;
+}
+.batch-align-card .sync-num { width: 64px; }
+.batch-align-card .sync-select-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 180px; overflow-y: auto;
+  padding: 4px 0;
+  border: 1px solid var(--border-2, #e5e7eb);
+  border-radius: 4px;
+  background: var(--bg-1, #fff);
+}
+.batch-align-card .sync-check {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12.5px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.batch-align-card .sync-check:hover { background: var(--bg-2, #f3f4f6); }
+.batch-align-card .full { width: 100%; margin-top: 8px; }
+
+/* Item 6: 对齐组 toggle */
+.batch-apply-card .batch-constraint {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 0;
+  font-size: 11.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
 .step5-controls .panel-note {
   margin: 4px 0 0;
   font-size: 10.5px;
