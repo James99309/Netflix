@@ -143,6 +143,15 @@ def _auto_migrate():
                 db.session.execute(text(f'ALTER TABLE devices ADD COLUMN {col_name} {col_sql}'))
         db.session.commit()
 
+        # Sprint H.5: (project_id, device_ip) UNIQUE 约束 (防止同项目下 IP 重录)
+        try:
+            db.session.execute(text('ALTER TABLE devices ADD CONSTRAINT uq_proj_ip UNIQUE (project_id, device_ip)'))
+            db.session.commit()
+            app.logger.info('[migrate] devices uq_proj_ip added')
+        except Exception:
+            db.session.rollback()  # 已存在或冲突均吞掉
+
+
         # Partial unique index on device_code (soft-delete aware, skip NULLs)
         insp = inspect(db.engine)
         dev_indexes = [i['name'] for i in insp.get_indexes('devices')]

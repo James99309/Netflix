@@ -10,6 +10,15 @@ from sqlalchemy import and_, or_
 
 bp = Blueprint('devices', __name__)
 
+# Sprint H.5: 设备类型枚举 (前后端共识)
+ALLOWED_DEVICE_TYPES = {'信道机', '近端机', '远端机', '对讲机', '蓝牙标签', 'RF天线', '定位天线'}
+
+def _validate_device_type(t):
+    if t and t not in ALLOWED_DEVICE_TYPES:
+        return ('type 必须是: ' + ' / '.join(sorted(ALLOWED_DEVICE_TYPES)) + f' (got: {t!r})', 400)
+    return None
+
+
 # Phase 6: indoor_pos 写入校验 — 楼层必标定 scale (契约 v1)
 def _validate_indoor_floor(floor_id, indoor):
     if not indoor:
@@ -176,6 +185,10 @@ def create_device():
     err = _validate_device_by_capabilities(data)
     if err:
         return jsonify({'error': err[0]}), err[1]
+    # Sprint H.5: 类型枚举校验
+    err = _validate_device_type(data.get('type'))
+    if err:
+        return jsonify({'error': err[0]}), err[1]
     # API key → DB column aliases: the frontend still sends 'icon',
     # 'location_desc', 'product_type_id' but the DB columns are renamed.
     # Sprint C.1: edge_gateway 创建的设备默认归到 edge_pending 队列, 等用户转正
@@ -209,7 +222,14 @@ def create_device():
         if key in data:
             setattr(d, key, data[key])
     db.session.add(d)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except __import__('sqlalchemy').exc.IntegrityError as e:
+        db.session.rollback()
+        msg = str(getattr(e, 'orig', e))
+        if 'uq_proj_ip' in msg or 'device_ip' in msg.lower():
+            return jsonify({'error': '该项目下此 IP 已存在, 请改用其它 IP'}), 409
+        return jsonify({'error': 'integrity error: ' + msg}), 409
     return jsonify(d.to_dict()), 201
 
 
@@ -227,6 +247,9 @@ def update_device(did):
     if 'location_desc' in data:          # API 'location_desc' → DB location
         d.location = data['location_desc']
     if 'type' in data:
+        err = _validate_device_type(data['type'])
+        if err:
+            return jsonify({'error': err[0]}), err[1]
         d.device_type = data['type']
     if 'pos' in data:
         d.position_lng, d.position_lat = data['pos']
@@ -267,18 +290,57 @@ GATEWAY_BASE_URL = _os.getenv('GATEWAY_BASE_URL', 'http://host.docker.internal:5
 def proxy_rejected_attempts():
     """代理调网关 GET /api/admin/rejected-attempts, 返回被拒接入清单."""
     try:
+        params = {'limit': request.args.get('limit', 200)}
+        # Sprint H.5: 透传 status 查询 (pending/all/dismissed/promoted)
+        if request.args.get('status'):
+            params['status'] = request.args.get('status')
         r = _requests.get(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts',
-                          params={'limit': request.args.get('limit', 200)},
-                          timeout=5)
+                          params=params, timeout=5)
         return (r.text, r.status_code, {'Content-Type': 'application/json'})
     except _requests.RequestException as e:
         return jsonify({'error': f'gateway unreachable: {e}'}), 502
 
 
+@bp.route('/api/edge-rejected-attempts/<int:rid>/viewed', methods=['PATCH'])
+@role_required('admin', 'service')
+def proxy_patch_rejected_viewed(rid):
+    """Sprint H.6: 代理标记单条记录已读."""
+    try:
+        r = _requests.patch(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/{rid}/viewed', timeout=5)
+        return (r.text, r.status_code, {'Content-Type': 'application/json'})
+    except _requests.RequestException as e:
+        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+
+
+@bp.route('/api/edge-rejected-attempts/batch-viewed', methods=['POST'])
+@role_required('admin', 'service')
+def proxy_batch_mark_viewed():
+    """Sprint H.6: 代理批量已阅."""
+    body = request.get_json(silent=True) or {}
+    try:
+        r = _requests.post(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/batch-viewed', json=body, timeout=5)
+        return (r.text, r.status_code, {'Content-Type': 'application/json'})
+    except _requests.RequestException as e:
+        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+
+
+@bp.route('/api/edge-rejected-attempts/<int:rid>/status', methods=['PATCH'])
+@role_required('admin', 'service')
+def proxy_patch_rejected_attempt_status(rid):
+    """Sprint H.5: 代理更新被拒记录处理状态 (转正/忽略, soft 不真删)."""
+    body = request.get_json(silent=True) or {}
+    try:
+        r = _requests.patch(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/{rid}/status',
+                            json=body, timeout=5)
+        return (r.text, r.status_code, {'Content-Type': 'application/json'})
+    except _requests.RequestException as e:
+        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+
+
+# Sprint H.5: 老 DELETE 路由保留兼容, 内部转 status='dismissed'
 @bp.route('/api/edge-rejected-attempts/<int:rid>', methods=['DELETE'])
 @role_required('admin', 'service')
 def proxy_delete_rejected_attempt(rid):
-    """代理删除一条被拒记录 (例如管理员审核完, 把对应记录清掉)."""
     try:
         r = _requests.delete(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/{rid}',
                              timeout=5)

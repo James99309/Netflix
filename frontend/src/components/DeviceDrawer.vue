@@ -174,8 +174,10 @@ const props = defineProps({
   capDict:      { type: Array,   default: () => [] },
   productTypes: { type: Array,   default: () => [] },
   floors:       { type: Array,   default: () => [] },
-  typeOptions:  { type: Array,   default: () => ['信道机', '近端机', '远端机', '对讲机', '智能座充'] },
+  typeOptions:  { type: Array,   default: () => ['信道机', '近端机', '远端机', '对讲机', '蓝牙标签', 'RF天线', '定位天线'] },
   projectId:    { type: [Number, String], default: null },
+  // Sprint H.5: 从陌生访问转正预填 (device_ip + type)
+  prefill:      { type: Object,  default: null },
 })
 
 const emit = defineEmits(['update:visible', 'saved'])
@@ -206,6 +208,7 @@ function emptyForm() {
     minor:           null,
     tx_power:        null,
     mac_address:     '',
+    source:          'manual_managed',
   }
 }
 
@@ -231,6 +234,12 @@ watch(() => props.visible, (v) => {
       }
     } else {
       form.value = emptyForm()
+      // Sprint H.5+H.7: 从陌生访问转正过来的, 预填 device_ip + type + source
+      if (props.prefill) {
+        if (props.prefill.device_ip) form.value.device_ip = props.prefill.device_ip
+        if (props.prefill.type) form.value.type = props.prefill.type
+        if (props.prefill.source) form.value.source = props.prefill.source
+      }
     }
   }
 })
@@ -309,6 +318,10 @@ async function handleSave() {
     if (props.projectId) {
       payload.project_id = parseInt(props.projectId)
     }
+    // Sprint H.7: source 字段 (区分手动新增 / 陌生访问转正)
+    if (form.value.source) {
+      payload.source = form.value.source
+    }
 
     // 楼层 + 室内坐标 (fixed_position)
     if (hasCap('fixed_position')) {
@@ -338,7 +351,12 @@ async function handleSave() {
     emit('saved')
     close()
   } catch (e) {
-    formError.value = e.message || '操作失败'
+    // Sprint H.5: 409 IP 重复 → 后端会带友好 message
+    if (e && e.status === 409) {
+      formError.value = e.message || '该项目下此 IP 已存在, 请换 IP'
+    } else {
+      formError.value = e.message || '操作失败'
+    }
   } finally {
     saving.value = false
   }

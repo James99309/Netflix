@@ -119,7 +119,7 @@ import {
   LayoutDashboard, Users, MapPin, Shield, Radio as RadioIcon,
   ClipboardList, UserCog, Link, Package, CalendarClock, Route,
   Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
-  HardDrive, Server, ShieldCheck, Network, Inbox
+  HardDrive, Server, ShieldCheck, Network
 } from 'lucide-vue-next'
 
 const router = useRouter()
@@ -247,10 +247,9 @@ const menuSections = computed(() => {
         { path: '/gateways', label: '系统与网关', icon: Server },
         { path: '/product-types', label: '产品类型库', icon: Package },
         { path: '/drivers', label: '驱动仓库', icon: HardDrive },
+        { path: '/devices', label: '设备管理', icon: RadioIcon },
         { groupLabel: '场地与组织' },
         { path: '/map-management', label: '地图管理', icon: Building },
-        { path: '/devices', label: '设备管理', icon: RadioIcon },
-        { path: '/pending-devices', label: '待确认设备', icon: Inbox },
         { path: '/trajectory', label: '历史轨迹', icon: Route },
         { path: '/personnel', label: '组织与人员', icon: Users },
         { path: '/device-bindings', label: '对讲机绑定', icon: Link },

@@ -1,141 +1,317 @@
 <template>
-  <div class="devices-page">
-    <div class="page-header">
-      <h1 class="page-title">设备列表</h1>
-      <button class="btn-primary" @click="openDialog()">
-        <Plus :size="16" />
-        新增设备
-      </button>
-    </div>
+  <PageLayout>
+    <template #top>
+      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '设备管理' }]" />
 
-    <!-- Type Tabs -->
-    <div class="type-tabs">
-      <button
-        v-for="type in DEVICE_TYPES"
-        :key="type"
-        class="type-tab"
-        :class="{ active: activeTypeFilter === type }"
-        @click="filterByType(type)"
-      >
-        {{ type }}<span class="tab-count num">{{ getTypeCount(type) }}</span>
-      </button>
-    </div>
-
-    <!-- System Filter + Source Filter -->
-    <div class="filter-bar">
-      <NfSelect
-        v-if="systemOptions.length > 1"
-        v-model="filterSystem"
-        :options="systemOptions"
-        placeholder="全部系统"
-        compact
-      />
-      <NfSelect
-        v-model="filterSource"
-        :options="SOURCE_OPTIONS"
-        placeholder="全部来源"
-        compact
-      />
-    </div>
-
-    <!-- Data Table -->
-    <div>
-      <div class="table-header">
-        <span>序号</span>
-        <span>设备名称</span>
-        <span>设备类型</span>
-        <span>产品型号</span>
-        <span>品牌</span>
-        <span>来源</span>
-        <span>能力</span>
-        <span>状态</span>
-        <span>位置描述</span>
-        <span style="text-align:right">操作</span>
+      <!-- 双 tab 头 -->
+      <div class="tabs-bar">
+        <button class="tab-btn" :class="{ active: activeTab === 'whitelist' }"
+                @click="switchTab('whitelist')">
+          <ListChecks :size="14" />
+          <span>设备白名单</span>
+        </button>
+        <button class="tab-btn" :class="{ active: activeTab === 'stranger' }"
+                @click="switchTab('stranger')">
+          <ShieldAlert :size="14" />
+          <span>陌生访问</span>
+          <span v-if="strangerUnreadCount > 0" class="tab-num tab-num-danger">{{ strangerUnreadCount }}</span>
+        </button>
       </div>
-      <div v-if="filteredDevices.length === 0" class="empty-state">
-        <HardDrive :size="48" style="opacity:0.4;margin-bottom:16px" />
-        <p>暂无设备数据</p>
+
+      <!-- 历史 pending 黄条 -->
+      <div v-if="activeTab === 'whitelist' && historyPendingCount > 0 && filters.status !== 'pending'"
+           class="pending-banner">
+        <AlertTriangle :size="16" />
+        <span>您有 <b>{{ historyPendingCount }}</b> 个历史"待确认"设备 (Sprint H 之前网关老逻辑遗留, 需要您逐个处理)</span>
+        <button class="banner-action" @click="filters.status = 'pending'; resetPage()">
+          立即处理 <ChevronRight :size="14" />
+        </button>
       </div>
-      <div v-else>
-        <div
-          v-for="(d, i) in filteredDevices"
-          :key="d.id"
-          class="table-row"
-        >
-          <div class="table-cell num-col">{{ i + 1 }}</div>
-          <div class="table-cell name-col">{{ d.name }}</div>
-          <div class="table-cell type-col">{{ d.type }}</div>
-          <div class="table-cell" style="color:var(--text-2)">{{ d.product_model || '\u2014' }}</div>
-          <div class="table-cell" style="color:var(--text-2)">{{ d.product_brand || '\u2014' }}</div>
-          <div class="table-cell src-col">
-            <span v-if="d.source === 'driver_managed'" class="src-badge src-driver" title="网关驱动管理">
-              <Cpu :size="12" /> 网关
+
+      <!-- whitelist tab 工具条 -->
+      <template v-if="activeTab === 'whitelist'">
+        <div class="toolbar">
+          <div class="filters">
+            <span class="ctrl-wrap">
+              <Search :size="14" class="ctrl-icon" />
+              <input v-model="filters.search" class="ctrl ctrl-with-icon"
+                     placeholder="搜索名称 / IP / 型号" style="width:240px" />
             </span>
-            <span v-else class="src-badge src-manual" title="手动添加">
-              <Pencil :size="12" /> 手动
-            </span>
+            <NfSelect v-model="filters.type" :options="TYPE_FILTER_OPTIONS"
+                      placeholder="全部类型" compact />
+            <NfSelect v-model="filters.brand" :options="brandOptions"
+                      placeholder="全部品牌" compact />
+            <NfSelect v-if="systemOptions.length > 1"
+                      v-model="filters.system_id" :options="systemOptions"
+                      placeholder="全部系统" compact @change="onSystemFilterChange" />
+            <NfSelect v-model="filters.source" :options="SOURCE_OPTIONS"
+                      placeholder="全部添加方式" compact />
+            <NfSelect v-model="filters.status" :options="STATUS_FILTER_OPTIONS"
+                      placeholder="全部状态" compact />
+            <div class="cap-wrap">
+              <NfMultiSelect v-model="filters.capabilities" :options="capabilityOptions"
+                             placeholder="全部能力" :searchable="false" />
+            </div>
+            <button class="ctrl ctrl-ghost" @click="resetFilters">
+              <RotateCcw :size="14" /> 重置
+            </button>
           </div>
-          <div class="table-cell cap-col">
-            <template v-if="getDeviceCaps(d).length">
-              <span
-                v-for="code in getDeviceCaps(d)"
-                :key="code"
-                class="cap-chip"
-                :class="'cap-grp-' + getCapGroup(code)"
-              >{{ getCapName(code) }}</span>
-            </template>
-            <span v-else class="muted">—</span>
-          </div>
-          <div class="table-cell">
-            <span class="status-badge" :class="d.status">{{ STATUS_LABELS[d.status] || d.status }}</span>
-          </div>
-          <div class="table-cell" style="color:var(--text-2)">{{ d.location_desc || '\u2014' }}</div>
-          <div class="table-cell table-actions">
-            <button class="action-link" @click="openDetail(d)">查看详情</button>
-            <button class="action-link" @click="openDialog(d)">编辑信息</button>
-            <button class="action-link" @click="openLocationModal(d.id)">设备定位</button>
-            <button class="action-link danger" @click="confirmDelete(d)">删除</button>
+          <div class="toolbar-actions">
+            <button v-if="selectedDeviceIds.length > 0" class="ctrl ctrl-ghost"
+                    @click="selectedDeviceIds = []">
+              取消选中
+            </button>
+            <button v-if="selectedDeviceIds.length > 0" class="ctrl ctrl-danger"
+                    @click="confirmBatchDelete">
+              <Trash2 :size="14" /> 批量删除 ({{ selectedDeviceIds.length }})
+            </button>
+            <button class="ctrl ctrl-primary" @click="openDeviceDialog()">
+              <Plus :size="14" /> 新增设备
+            </button>
           </div>
         </div>
-      </div>
+
+        <!-- 表格顶部总数 + 各分类数量说明 -->
+        <div class="table-summary">
+          共 <span class="num">{{ allDevices.length }}</span> 台设备
+          <span class="summary-sep">·</span>
+          <template v-for="(t, idx) in DEVICE_TYPES_RAW" :key="t">
+            <span class="summary-item" v-if="countByType(t) > 0">
+              {{ t }} <span class="num">{{ countByType(t) }}</span>
+            </span>
+          </template>
+        </div>
+      </template>
+
+      <!-- stranger tab 工具条 -->
+      <template v-else>
+        <div class="toolbar">
+          <div class="filters">
+            <span class="ctrl-wrap">
+              <Search :size="14" class="ctrl-icon" />
+              <input v-model="strangerFilters.search" class="ctrl ctrl-with-icon"
+                     placeholder="搜索 IP 或来源" style="width:240px" />
+            </span>
+            <NfSelect v-model="strangerFilters.statusGroup" :options="STRANGER_STATUS_OPTIONS"
+                      placeholder="全部" compact @change="loadRejected" />
+            <button class="ctrl ctrl-ghost" @click="loadRejected">
+              <RotateCcw :size="14" /> 刷新
+            </button>
+          </div>
+          <div class="toolbar-actions" v-if="selectedRejectedIds.length > 0">
+            <button class="ctrl ctrl-ghost" @click="selectedRejectedIds = []">
+              取消选中
+            </button>
+            <button class="ctrl ctrl-ghost" @click="batchMarkViewed">
+              <Eye :size="14" /> 批量已阅 ({{ selectedRejectedIds.length }})
+            </button>
+            <button class="ctrl ctrl-danger" @click="batchDismiss">
+              <X :size="14" /> 批量忽略 ({{ selectedRejectedIds.length }})
+            </button>
+          </div>
+        </div>
+
+        <div class="table-summary">
+          共 <span class="num">{{ filteredRejected.length }}</span> 条记录
+          <span class="summary-sep">·</span>
+          未读 <span class="num">{{ strangerUnreadCount }}</span>
+        </div>
+      </template>
+    </template>
+
+    <!-- 主体表格 -->
+    <div v-show="activeTab === 'whitelist'" class="table-wrap">
+      <table class="dev-tbl">
+        <thead>
+          <tr>
+            <th class="col-check">
+              <input type="checkbox" :checked="allDevicesSelected"
+                     @change="toggleSelectAllDevices" />
+            </th>
+            <th class="col-seq">#</th>
+            <th class="col-name">设备名称</th>
+            <th class="col-type">类型</th>
+            <th class="col-model">产品型号</th>
+            <th class="col-brand">品牌</th>
+            <th class="col-ip">IP</th>
+            <th class="col-source">添加方式</th>
+            <th class="col-cap">能力</th>
+            <th class="col-status">状态</th>
+            <th class="col-last-seen">最新上报时间</th>
+            <th class="col-ops">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <template v-if="loading">
+            <tr><td colspan="12" class="state-cell">加载中…</td></tr>
+          </template>
+          <template v-else-if="!filteredDevices.length">
+            <tr><td colspan="12" class="state-cell">
+              <HardDrive :size="32" style="opacity:0.4" />
+              <p style="margin-top:8px">暂无设备数据</p>
+            </td></tr>
+          </template>
+          <template v-else>
+            <tr v-for="(d, i) in pagedDevices" :key="d.id" class="row-main">
+              <td class="col-check">
+                <input type="checkbox" v-model="selectedDeviceIds" :value="d.id" />
+              </td>
+              <td class="col-seq num muted">{{ (page - 1) * pageSize + i + 1 }}</td>
+              <td class="col-name">
+                <strong>{{ d.name }}</strong>
+                <span v-if="d.status === 'pending'" class="pending-pill" title="历史待确认设备">待确认</span>
+              </td>
+              <td class="col-type">{{ d.type }}</td>
+              <td class="col-model muted">{{ d.product_model || '—' }}</td>
+              <td class="col-brand muted">{{ d.product_brand || '—' }}</td>
+              <td class="col-ip mono">{{ d.device_ip || '—' }}</td>
+              <td class="col-source">
+                <span v-if="d.source === 'driver_managed'" class="src-badge src-driver" title="网关托管">
+                  <Cpu :size="12" /> 网关
+                </span>
+                <span v-else-if="d.source === 'promoted'" class="src-badge src-promoted" title="陌生访问转正">
+                  <Sparkles :size="12" /> 转正
+                </span>
+                <span v-else class="src-badge src-manual" title="手动新增">
+                  <Pencil :size="12" /> 手动
+                </span>
+              </td>
+              <td class="col-cap cap-cell">
+                <template v-if="getDeviceCaps(d).length">
+                  <span v-for="code in getDeviceCaps(d)" :key="code"
+                        class="cap-chip" :class="'cap-grp-' + getCapGroup(code)">
+                    {{ getCapName(code) }}
+                  </span>
+                </template>
+                <span v-else class="muted">—</span>
+              </td>
+              <td class="col-status">
+                <span class="status-badge" :class="d.status">{{ STATUS_LABELS[d.status] || d.status }}</span>
+              </td>
+              <td class="col-last-seen mono muted">{{ formatTime(d.last_seen_at) }}</td>
+              <td class="col-ops">
+                <button class="action-link" @click="openDetail(d)">详情</button>
+                <button class="action-link" @click="openDeviceDialog(d)">编辑</button>
+                <button class="action-link" @click="openLocationDialog(d)">位置</button>
+                
+                <button class="action-link danger" @click="confirmDelete(d)">删除</button>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
     </div>
 
-    <!-- Pagination -->
-    <div class="pagination" v-if="filteredDevices.length > 0">
-      <span class="pagination-info">共计 <span class="num">{{ filteredDevices.length }}</span> 条</span>
+    <!-- 陌生访问表格 -->
+    <div v-show="activeTab === 'stranger'" class="table-wrap">
+      <table class="dev-tbl">
+        <thead>
+          <tr>
+            <th class="col-unread"></th>
+            <th class="col-check">
+              <input type="checkbox" :checked="allRejectedSelected"
+                     @change="toggleSelectAllRejected" />
+            </th>
+            <th class="col-seq">#</th>
+            <th class="col-ip-rej">设备 IP</th>
+            <th class="col-source-rej">来源</th>
+            <th class="col-time">首次尝试</th>
+            <th class="col-time">最近尝试</th>
+            <th class="col-count">次数</th>
+            <th class="col-rej-status">处理状态</th>
+            <th class="col-ops">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <template v-if="rejectedLoading">
+            <tr><td colspan="10" class="state-cell">加载中…</td></tr>
+          </template>
+          <template v-else-if="!filteredRejected.length">
+            <tr><td colspan="10" class="state-cell">
+              <ShieldCheck :size="32" style="opacity:0.4" />
+              <p style="margin-top:8px">暂无陌生访问记录</p>
+            </td></tr>
+          </template>
+          <template v-else>
+            <tr v-for="(r, i) in pagedRejected" :key="r.id" class="row-main">
+              <td class="col-unread">
+                <span v-if="isUnread(r)" class="unread-dot" title="未查看详情" />
+              </td>
+              <td class="col-check">
+                <input type="checkbox" v-model="selectedRejectedIds" :value="r.id"
+                       :disabled="r.status !== 'pending'" />
+              </td>
+              <td class="col-seq num muted">{{ (rejectedPage - 1) * rejectedPageSize + i + 1 }}</td>
+              <td class="col-ip-rej mono">{{ r.ip }}</td>
+              <td class="col-source-rej">{{ sourceLabel(r) }}</td>
+              <td class="col-time">{{ formatTime(r.first_attempt_at) }}</td>
+              <td class="col-time">{{ formatTime(r.last_attempt_at) }}</td>
+              <td class="col-count num">
+                <span class="count-pill">{{ r.count }}</span>
+              </td>
+              <td class="col-rej-status">
+                <span class="rej-status-badge" :class="'rej-' + (r.status || 'pending')">
+                  {{ rejectedStatusLabel(r) }}
+                </span>
+              </td>
+              <td class="col-ops">
+                <button v-if="r.status === 'pending'" class="action-link" @click="promoteRejected(r)">转正</button>
+                <button v-if="r.status === 'pending'" class="action-link danger" @click="dismissRejected(r)">忽略</button>
+                <button class="action-link" @click="openRejectedDetail(r)">详情</button>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
     </div>
 
-    <!-- DeviceDrawer (Sprint B.2): capability-driven 动态字段表单 -->
-    <DeviceDrawer
-      v-model:visible="dialogVisible"
-      :editing="editingDevice"
-      :cap-dict="capDict"
-      :product-types="cachedProductTypes"
-      :floors="cachedFloors"
-      :type-options="deviceTypeOptionsRaw"
-      :project-id="projectStore.currentProjectId"
-      @saved="onDeviceSaved"
-    />
+    <template #bottom>
+      <NfPagination v-if="activeTab === 'whitelist' && filteredDevices.length > 0"
+                    :total="filteredDevices.length"
+                    v-model:page="page" v-model:pageSize="pageSize" />
+      <NfPagination v-else-if="activeTab === 'stranger' && filteredRejected.length > 0"
+                    :total="filteredRejected.length"
+                    v-model:page="rejectedPage" v-model:pageSize="rejectedPageSize" />
+    </template>
+  </PageLayout>
 
-    <!-- Delete Confirm -->
-    <NfConfirm
-      v-model:visible="deleteConfirmVisible"
-      title="确认删除"
-      :message="`确定要删除设备「${deletingDevice?.name}」吗？`"
-      confirm-text="确定删除"
-      @confirm="doDelete"
-    />
+  <DeviceDrawer
+    v-model:visible="dialogVisible"
+    :editing="editingDevice"
+    :cap-dict="capDict"
+    :product-types="cachedProductTypes"
+    :floors="cachedFloors"
+    :type-options="DEVICE_TYPES_RAW"
+    :project-id="projectStore.currentProjectId"
+    :prefill="dialogPrefill"
+    @saved="onDeviceSaved" />
 
-    <!-- Device Detail Drawer -->
-    <DeviceDetailDrawer
-      v-model:visible="detailDrawerVisible"
-      :device="detailDevice"
-      :areas="cachedAreas"
-      :systems="projectStore.systems"
-      @edit="openDialog"
-    />
+  <DeviceDetailDrawer
+    v-model:visible="detailDrawerVisible"
+    :device="detailDevice"
+    :areas="cachedAreas"
+    :systems="projectStore.systems"
+    @edit="openDeviceDialog" />
 
-    <!-- Fullscreen Location Modal -->
+  <RejectedAttemptDetailDrawer
+    v-model:visible="rejectedDetailVisible"
+    :record="rejectedDetailRecord"
+    @promote="promoteRejected"
+    @dismiss="dismissRejected" />
+
+  <DeviceLocationDialog
+    v-model:visible="locationDialogVisible"
+    :device="locationDialogDevice"
+    :floors="cachedFloors" />
+
+  <NfConfirm
+    v-model:visible="deleteConfirmVisible"
+    :title="deleteConfirmTitle"
+    :message="deleteConfirmMessage"
+    confirm-text="确定删除"
+    @confirm="doDelete" />
+
+  <!-- Fullscreen Location Modal -->
     <Teleport to="body">
       <div class="location-modal" v-if="locationModalVisible">
         <div class="location-header">
@@ -175,59 +351,147 @@
         </div>
       </div>
     </Teleport>
-  </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
-import { Plus, X, HardDrive, Crosshair, Check, Cpu, Pencil } from 'lucide-vue-next'
+import {
+  Plus, X, HardDrive, Crosshair, Check, Cpu, Pencil,
+  Search, RotateCcw, ListChecks, ShieldAlert, ShieldCheck,
+  AlertTriangle, ChevronRight, Eye, Trash2, Sparkles,
+} from 'lucide-vue-next'
+import PageLayout from '../components/PageLayout.vue'
+import NfBreadcrumb from '../components/NfBreadcrumb.vue'
+import NfPagination from '../components/NfPagination.vue'
 import NfSelect from '../components/NfSelect.vue'
+import NfMultiSelect from '../components/NfMultiSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import DeviceDetailDrawer from '../components/DeviceDetailDrawer.vue'
 import DeviceDrawer from '../components/DeviceDrawer.vue'
+import RejectedAttemptDetailDrawer from '../components/RejectedAttemptDetailDrawer.vue'
+import DeviceLocationDialog from '../components/DeviceLocationDialog.vue'
 import { useProjectStore } from '../stores/project'
 import { metersPointToImgPct } from '../utils/coords'
 
+const route = useRoute()
+const router = useRouter()
 const projectStore = useProjectStore()
 
-const DEVICE_TYPES = ['全部', '信道机', '近端机', '远端机', '对讲机', '智能座充']
-const STATUS_LABELS = { online: '在线', offline: '离线', alert: '告警' }
-
-const deviceTypeOptions = [
-  { value: '信道机', label: '信道机' },
-  { value: '近端机', label: '近端机' },
-  { value: '远端机', label: '远端机' },
-  { value: '对讲机', label: '对讲机' },
-  { value: '智能座充', label: '智能座充' },
+// === 类型枚举 (Sprint H.5+H.6) ===
+const DEVICE_TYPES_RAW = ['信道机', '近端机', '远端机', '对讲机', '蓝牙标签', 'RF天线', '定位天线']
+const TYPE_FILTER_OPTIONS = [
+  { value: '', label: '全部类型' },
+  ...DEVICE_TYPES_RAW.map(t => ({ value: t, label: t })),
 ]
 
-const statusOptions = [
+const STATUS_LABELS = { online: '在线', offline: '离线', alert: '告警', pending: '待确认' }
+const STATUS_FILTER_OPTIONS = [
+  { value: '', label: '全部状态' },
   { value: 'online', label: '在线' },
   { value: 'offline', label: '离线' },
   { value: 'alert', label: '告警' },
+  { value: 'pending', label: '历史待确认' },
 ]
-
-// Data state
-const allDevices = ref([])
-const activeTypeFilter = ref('全部')
-const filterSystem = ref('')
-const filterSource = ref('')
-const capDict = ref([])
-
 const SOURCE_OPTIONS = [
-  { value: '', label: '全部来源' },
-  { value: 'driver_managed', label: '网关驱动管理' },
-  { value: 'manual_managed', label: '手动添加' },
+  { value: '', label: '全部添加方式' },
+  { value: 'manual_managed', label: '手动新增' },
+  { value: 'promoted', label: '设备转正' },
+  { value: 'driver_managed', label: '网关托管' },
 ]
+
+// 陌生访问 Sprint H.6: 默认全部, 选项 4 个
+// statusGroup 是前端的虚拟枚举: '' (全部) / 'unread' (status=pending && viewed_at=null) / 'promoted' / 'dismissed'
+const STRANGER_STATUS_OPTIONS = [
+  { value: '',          label: '全部' },
+  { value: 'unread',    label: '未读' },
+  { value: 'promoted',  label: '已转正' },
+  { value: 'dismissed', label: '已忽略' },
+]
+
+// device_type 英文代号 → 中文驱动名 (用于"来源"列展示)
+const DEVICE_TYPE_CN = {
+  channel_machine:    '信道机驱动',
+  near_end_machine:   '近端机驱动',
+  far_end_machine:    '远端机驱动',
+  walkie_talkie:      '对讲机驱动',
+  bluetooth_tag:      '蓝牙标签驱动',
+  rf_antenna:         'RF天线驱动',
+  location_antenna:   '定位天线驱动',
+}
+
+const activeTab = ref('whitelist')
+
+function switchTab(t) {
+  activeTab.value = t
+  if (t === 'stranger' && rejected.value.length === 0) loadRejected()
+}
+
+// === 白名单数据 ===
+const allDevices = ref([])
+const capDict = ref([])
+const cachedAreas = ref([])
+const cachedProductTypes = ref([])
+const cachedFloors = ref([])
+const loading = ref(false)
+const selectedDeviceIds = ref([])
+
+const filters = reactive({
+  search:       '',
+  type:         '',
+  brand:        '',
+  system_id:    '',
+  source:       '',
+  status:       '',
+  capabilities: [],
+})
+const page = ref(1)
+const pageSize = ref(20)
+
+function resetPage() { page.value = 1 }
+function resetFilters() {
+  filters.search = ''
+  filters.type = ''
+  filters.brand = ''
+  filters.system_id = ''
+  filters.source = ''
+  filters.status = ''
+  filters.capabilities = []
+  page.value = 1
+}
+
+const systemOptions = computed(() => [
+  { value: '', label: '全部系统' },
+  ...projectStore.systems.map(s => ({ value: s.id, label: s.name })),
+])
+
+// 品牌选项: 从设备的 product_brand 字段去重
+const brandOptions = computed(() => {
+  const set = new Set()
+  for (const d of allDevices.value) {
+    if (d.product_brand) set.add(d.product_brand)
+  }
+  return [
+    { value: '', label: '全部品牌' },
+    ...[...set].sort().map(b => ({ value: b, label: b })),
+  ]
+})
+
+// 能力复选选项 (来自 capDict)
+const capabilityOptions = computed(() =>
+  capDict.value.map(c => ({ value: c.code, label: c.name, desc: c.group }))
+)
+
+function onSystemFilterChange() { loadDevices() }
 
 function getCapName(code) {
-  const cap = capDict.value.find(c => c.code === code)
-  return cap ? cap.name : code
+  const c = capDict.value.find(x => x.code === code)
+  return c ? c.name : code
 }
 function getCapGroup(code) {
-  const cap = capDict.value.find(c => c.code === code)
-  return cap ? cap.group : 'source'
+  const c = capDict.value.find(x => x.code === code)
+  return c ? c.group : 'source'
 }
 function getDeviceCaps(d) {
   if (!d.product_type_id) return []
@@ -235,185 +499,333 @@ function getDeviceCaps(d) {
   return (pt && Array.isArray(pt.capabilities)) ? pt.capabilities : []
 }
 
-const systemOptions = computed(() => [
-  { value: '', label: '全部系统' },
-  ...projectStore.systems.map(s => ({ value: s.id, label: s.name }))
-])
+function countByType(t) {
+  return allDevices.value.filter(d => d.type === t).length
+}
 
-const cachedAreas = ref([])
-const cachedProductTypes = ref([])
-const cachedFloors = ref([])
-// 给 DeviceDrawer 用 (它需要原始字符串数组, 不是 NfSelect option 对象)
-const deviceTypeOptionsRaw = ['信道机', '近端机', '远端机', '对讲机', '智能座充']
+const historyPendingCount = computed(() =>
+  allDevices.value.filter(d => d.status === 'pending').length
+)
 
 const filteredDevices = computed(() => {
   let list = allDevices.value
-  if (activeTypeFilter.value !== '全部') {
-    list = list.filter(d => d.type === activeTypeFilter.value)
+  if (filters.type) list = list.filter(d => d.type === filters.type)
+  if (filters.brand) list = list.filter(d => d.product_brand === filters.brand)
+  if (filters.source) list = list.filter(d => d.source === filters.source)
+  if (filters.status) list = list.filter(d => d.status === filters.status)
+  if (filters.capabilities.length) {
+    list = list.filter(d => {
+      const caps = getDeviceCaps(d)
+      return filters.capabilities.every(c => caps.includes(c))
+    })
   }
-  if (filterSource.value) {
-    list = list.filter(d => d.source === filterSource.value)
+  const kw = filters.search.trim().toLowerCase()
+  if (kw) {
+    list = list.filter(d =>
+      (d.name || '').toLowerCase().includes(kw) ||
+      (d.device_ip || '').toLowerCase().includes(kw) ||
+      (d.product_model || '').toLowerCase().includes(kw)
+    )
   }
   return list
 })
 
-function getTypeCount(type) {
-  if (type === '全部') return allDevices.value.length
-  return allDevices.value.filter(d => d.type === type).length
-}
-
-function filterByType(type) {
-  activeTypeFilter.value = type
-}
-
-// Dialog state
-const dialogVisible = ref(false)
-const editingDevice = ref(null)
-const saving = ref(false)
-const formError = ref('')
-const form = ref({
-  name: '',
-  type: '信道机',
-  product_type_id: '',
-  status: 'offline',
-  location_desc: '',
+const pagedDevices = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return filteredDevices.value.slice(start, start + pageSize.value)
 })
 
-const filteredProductModelOptions = computed(() => {
-  const filtered = cachedProductTypes.value.filter(p => p.product_type === form.value.type)
-  return [
-    { value: '', label: '— 请选择 —' },
-    ...filtered.map(p => ({ value: p.id, label: p.model || p.name })),
-  ]
+watch(filteredDevices, () => {
+  const maxPage = Math.max(1, Math.ceil(filteredDevices.value.length / pageSize.value))
+  if (page.value > maxPage) page.value = 1
 })
 
-function onDeviceTypeChange() {
-  const filtered = cachedProductTypes.value.filter(p => p.product_type === form.value.type)
-  if (filtered.length === 1) {
-    form.value.product_type_id = filtered[0].id
+const allDevicesSelected = computed({
+  get() {
+    const ids = pagedDevices.value.map(d => d.id)
+    return ids.length > 0 && ids.every(id => selectedDeviceIds.value.includes(id))
+  },
+  set(_) {},
+})
+
+function toggleSelectAllDevices(e) {
+  const ids = pagedDevices.value.map(d => d.id)
+  if (e.target.checked) {
+    selectedDeviceIds.value = [...new Set([...selectedDeviceIds.value, ...ids])]
   } else {
-    form.value.product_type_id = ''
+    selectedDeviceIds.value = selectedDeviceIds.value.filter(id => !ids.includes(id))
   }
 }
 
-// Load data
 async function loadDevices() {
-  const params = new URLSearchParams()
-  if (projectStore.currentProjectId) params.append('project_id', projectStore.currentProjectId)
-  if (filterSystem.value) params.append('system_id', filterSystem.value)
-  const qs = params.toString()
-  allDevices.value = await api.get('/api/devices' + (qs ? '?' + qs : ''))
+  loading.value = true
+  try {
+    const params = new URLSearchParams()
+    if (projectStore.currentProjectId) params.append('project_id', projectStore.currentProjectId)
+    if (filters.system_id) params.append('system_id', filters.system_id)
+    const qs = params.toString()
+    allDevices.value = await api.get('/api/devices' + (qs ? '?' + qs : ''))
+    selectedDeviceIds.value = []
+  } finally { loading.value = false }
 }
 
-watch(filterSystem, () => { loadDevices() })
-watch(() => projectStore.currentProjectId, () => { filterSystem.value = ''; loadDevices() })
+watch(() => projectStore.currentProjectId, () => {
+  filters.system_id = ''
+  loadDevices()
+})
 
 async function loadAreas() {
   const qs = projectStore.currentProjectId ? '?project_id=' + projectStore.currentProjectId : ''
   cachedAreas.value = await api.get('/api/areas' + qs)
 }
-
 async function loadProductTypes() {
   cachedProductTypes.value = await api.get('/api/product-types')
 }
-
-function openDialog(device = null) {
-  editingDevice.value = device
-  formError.value = ''
-  if (device) {
-    form.value = {
-      name: device.name,
-      type: device.type,
-      product_type_id: device.product_type_id || '',
-      status: device.status,
-      location_desc: device.location_desc || '',
-    }
-  } else {
-    form.value = {
-      name: '',
-      type: '信道机',
-      product_type_id: '',
-      status: 'offline',
-      location_desc: '',
-    }
-    // Auto-select product model if only one matches
-    nextTick(() => onDeviceTypeChange())
-  }
-  dialogVisible.value = true
-}
-
-async function onDeviceSaved() {
-  await loadDevices()
-}
-
 async function loadFloors() {
-  // 拉所有楼层 (drawer 选楼层用) — 用 /api/areas?include_floors=1 fallback
   try {
     const areas = await api.get('/api/areas')
     cachedFloors.value = (areas || []).flatMap(a => (a.floors || []))
   } catch { cachedFloors.value = [] }
 }
 
-async function _legacyHandleSave() {
-  formError.value = ''
-  const name = form.value.name.trim()
-  if (!name) {
-    formError.value = '请输入设备名称'
-    return
-  }
+// === 抽屉: 新增/编辑 ===
+const dialogVisible = ref(false)
+const editingDevice = ref(null)
+const dialogPrefill = ref(null)
+const cameFromStranger = ref(false)   // 跟踪是否从陌生访问转正过来的
 
-  saving.value = true
-  try {
-    const payload = {
-      name,
-      type: form.value.type,
-      status: form.value.status,
-      location_desc: form.value.location_desc.trim() || null,
-      product_type_id: form.value.product_type_id ? parseInt(form.value.product_type_id) : null,
-    }
-
-    if (editingDevice.value) {
-      await api.put(`/api/devices/${editingDevice.value.id}`, payload)
-    } else {
-      if (projectStore.currentProjectId) payload.project_id = projectStore.currentProjectId
-      await api.post('/api/devices', payload)
-    }
-    dialogVisible.value = false
-    loadDevices()
-  } catch (e) {
-    formError.value = e.message || '操作失败'
-  } finally {
-    saving.value = false
-  }
+function openDeviceDialog(device = null, prefill = null) {
+  editingDevice.value = device
+  dialogPrefill.value = prefill
+  dialogVisible.value = true
 }
 
-// Detail drawer
+async function onDeviceSaved() {
+  await loadDevices()
+  if (pendingPromoteRecord.value) {
+    try {
+      await api.patch(`/api/edge-rejected-attempts/${pendingPromoteRecord.value.id}/status`,
+                      { status: 'promoted' })
+      const rec = rejected.value.find(x => x.id === pendingPromoteRecord.value.id)
+      if (rec) rec.status = 'promoted'
+    } catch (e) { console.error('mark promoted failed', e) }
+  }
+  // pendingPromoteRecord 在 watch dialogVisible 里清, 别在这清
+}
+
+// 抽屉关闭后, 如果是从陌生访问来的, 切回 stranger tab (无论保存与否)
+watch(dialogVisible, (v) => {
+  if (!v && cameFromStranger.value) {
+    // Sprint H.7: 转正抽屉不切 tab, 这里只清 flag (无论保存与否)
+    cameFromStranger.value = false
+    pendingPromoteRecord.value = null
+  }
+})
+
+// === 详情抽屉 ===
 const detailDrawerVisible = ref(false)
 const detailDevice = ref(null)
+function openDetail(d) { detailDevice.value = d; detailDrawerVisible.value = true }
 
-function openDetail(device) {
-  detailDevice.value = device
-  detailDrawerVisible.value = true
+// === 位置 dialog (查看模式) ===
+const locationDialogVisible = ref(false)
+const locationDialogDevice = ref(null)
+function openLocationDialog(d) {
+  locationDialogDevice.value = d
+  locationDialogVisible.value = true
 }
 
-// Delete
+// === 删除确认 (单条 + 批量) ===
 const deleteConfirmVisible = ref(false)
 const deletingDevice = ref(null)
+const deletingBatch = ref(false)
+const deleteConfirmTitle = computed(() => deletingBatch.value ? '批量删除' : '确认删除')
+const deleteConfirmMessage = computed(() => {
+  if (deletingBatch.value) return `确定要删除选中的 ${selectedDeviceIds.value.length} 台设备吗？(不可恢复)`
+  return deletingDevice.value ? `确定要删除设备「${deletingDevice.value.name}」吗？` : ''
+})
 
-function confirmDelete(device) {
-  deletingDevice.value = device
+function confirmDelete(d) {
+  deletingDevice.value = d
+  deletingBatch.value = false
   deleteConfirmVisible.value = true
 }
-
+function confirmBatchDelete() {
+  if (!selectedDeviceIds.value.length) return
+  deletingBatch.value = true
+  deletingDevice.value = null
+  deleteConfirmVisible.value = true
+}
 async function doDelete() {
-  if (!deletingDevice.value) return
-  try {
-    await api.delete(`/api/devices/${deletingDevice.value.id}`)
-    loadDevices()
-  } catch (e) {
-    formError.value = e.message || '删除失败'
+  if (deletingBatch.value) {
+    for (const id of selectedDeviceIds.value) {
+      try { await api.delete(`/api/devices/${id}`) }
+      catch (e) { console.error(`delete ${id} failed`, e) }
+    }
+    selectedDeviceIds.value = []
+  } else if (deletingDevice.value) {
+    try { await api.delete(`/api/devices/${deletingDevice.value.id}`) }
+    catch (e) { console.error(e) }
   }
   deletingDevice.value = null
+  deletingBatch.value = false
+  await loadDevices()
+}
+
+// === 陌生访问 ===
+const rejected = ref([])
+const rejectedLoading = ref(false)
+const rejectedPage = ref(1)
+const rejectedPageSize = ref(20)
+const strangerFilters = reactive({
+  search:      '',
+  statusGroup: '',   // '' | 'unread' | 'promoted' | 'dismissed'
+})
+const selectedRejectedIds = ref([])
+
+function isUnread(r) {
+  return r && r.status === 'pending' && !r.viewed_at
+}
+
+const filteredRejected = computed(() => {
+  let list = rejected.value
+  if (strangerFilters.statusGroup === 'unread') list = list.filter(isUnread)
+  // 'promoted' / 'dismissed' 已经在后端过滤 (loadRejected 时按 status 拉)
+  const kw = strangerFilters.search.trim().toLowerCase()
+  if (kw) {
+    list = list.filter(r =>
+      (r.ip || '').toLowerCase().includes(kw) ||
+      sourceLabel(r).toLowerCase().includes(kw)
+    )
+  }
+  return list
+})
+
+const pagedRejected = computed(() => {
+  const start = (rejectedPage.value - 1) * rejectedPageSize.value
+  return filteredRejected.value.slice(start, start + rejectedPageSize.value)
+})
+
+const allRejectedSelected = computed({
+  get() {
+    const pendings = pagedRejected.value.filter(r => r.status === 'pending').map(r => r.id)
+    return pendings.length > 0 && pendings.every(id => selectedRejectedIds.value.includes(id))
+  },
+  set(_) {},
+})
+
+function toggleSelectAllRejected(e) {
+  const ids = pagedRejected.value.filter(r => r.status === 'pending').map(r => r.id)
+  if (e.target.checked) {
+    selectedRejectedIds.value = [...new Set([...selectedRejectedIds.value, ...ids])]
+  } else {
+    selectedRejectedIds.value = selectedRejectedIds.value.filter(id => !ids.includes(id))
+  }
+}
+
+const strangerUnreadCount = computed(() =>
+  rejected.value.filter(isUnread).length
+)
+
+function sourceLabel(r) {
+  // Sprint H.7: 用后端真值 (网关写入时填的 gateway_name + driver_name)
+  const gw = r.gateway_name || 'edge-gateway'
+  const dr = r.driver_name || DEVICE_TYPE_CN[r.device_type] || r.device_type
+  return `${gw} · ${dr}`
+}
+
+function rejectedStatusLabel(r) {
+  if (r.status === 'promoted') return '已转正'
+  if (r.status === 'dismissed') return '已忽略'
+  return r.viewed_at ? '已读·待处理' : '未读'
+}
+
+async function loadRejected() {
+  rejectedLoading.value = true
+  selectedRejectedIds.value = []
+  try {
+    let serverStatus = 'all'  // 默认拉全部, 前端过滤
+    if (strangerFilters.statusGroup === 'promoted') serverStatus = 'promoted'
+    else if (strangerFilters.statusGroup === 'dismissed') serverStatus = 'dismissed'
+    else if (strangerFilters.statusGroup === 'unread') serverStatus = 'pending'  // 拉 pending 后前端过 unread
+    rejected.value = await api.get(`/api/edge-rejected-attempts?status=${serverStatus}`)
+  } catch (e) {
+    console.error(e); rejected.value = []
+  } finally { rejectedLoading.value = false }
+}
+
+watch(() => strangerFilters.statusGroup, loadRejected)
+
+// === 转正事件流 ===
+const pendingPromoteRecord = ref(null)
+
+function promoteRejected(r) {
+  pendingPromoteRecord.value = r
+  cameFromStranger.value = true
+  const typeMap = {
+    channel_machine: '信道机', near_end_machine: '近端机',
+    far_end_machine: '远端机', walkie_talkie: '对讲机',
+    bluetooth_tag: '蓝牙标签', rf_antenna: 'RF天线', location_antenna: '定位天线',
+  }
+  const cnType = typeMap[r.device_type] || '信道机'
+  // Sprint H.7: prefill 带 source='promoted' (区分于 manual_managed)
+  openDeviceDialog(null, { device_ip: r.ip, type: cnType, source: 'promoted' })
+}
+
+async function dismissRejected(r) {
+  try {
+    await api.patch(`/api/edge-rejected-attempts/${r.id}/status`, { status: 'dismissed' })
+    r.status = 'dismissed'
+    selectedRejectedIds.value = selectedRejectedIds.value.filter(id => id !== r.id)
+  } catch (e) { console.error('dismiss failed', e) }
+}
+
+async function batchDismiss() {
+  if (!selectedRejectedIds.value.length) return
+  if (!confirm(`确定批量忽略 ${selectedRejectedIds.value.length} 条记录吗？`)) return
+  for (const id of selectedRejectedIds.value) {
+    try {
+      await api.patch(`/api/edge-rejected-attempts/${id}/status`, { status: 'dismissed' })
+      const r = rejected.value.find(x => x.id === id)
+      if (r) r.status = 'dismissed'
+    } catch (e) { console.error('batch dismiss failed', id, e) }
+  }
+  selectedRejectedIds.value = []
+}
+
+async function batchMarkViewed() {
+  if (!selectedRejectedIds.value.length) return
+  try {
+    await api.post('/api/edge-rejected-attempts/batch-viewed', { ids: selectedRejectedIds.value })
+    const now = new Date().toISOString()
+    selectedRejectedIds.value.forEach(id => {
+      const r = rejected.value.find(x => x.id === id)
+      if (r && !r.viewed_at) r.viewed_at = now
+    })
+    selectedRejectedIds.value = []
+  } catch (e) { console.error('batch viewed failed', e) }
+}
+
+// === 详情抽屉 (打开时自动 mark viewed) ===
+const rejectedDetailVisible = ref(false)
+const rejectedDetailRecord = ref(null)
+async function openRejectedDetail(r) {
+  rejectedDetailRecord.value = r
+  rejectedDetailVisible.value = true
+  if (isUnread(r)) {
+    try {
+      await api.patch(`/api/edge-rejected-attempts/${r.id}/viewed`)
+      r.viewed_at = new Date().toISOString()
+    } catch (e) { console.error('mark viewed failed', e) }
+  }
+}
+
+function formatTime(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return '—'
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
 // ===================================================================
@@ -931,238 +1343,322 @@ async function confirmLocationSave() {
     console.error('保存位置失败', e)
   }
 }
-
 onMounted(async () => {
   try { capDict.value = await api.get('/api/capabilities') } catch { capDict.value = [] }
   loadFloors()
-  // Sprint H.4: 接收 URL query 参数预填新增弹窗 (从陌生尝试页 -> 加入白名单)
-  const urlParams = new URLSearchParams(window.location.search)
-  if (urlParams.get('new') === '1') {
-    const ip = urlParams.get('device_ip') || ''
-    const type = urlParams.get('device_type') || ''
-    // device_type 是英文代号 (channel_machine), 需翻成中文
+  await Promise.all([loadDevices(), loadAreas(), loadProductTypes()])
+
+  if (route.query.tab === 'stranger') {
+    activeTab.value = 'stranger'
+    loadRejected()
+  } else if (route.query.new === '1') {
+    const ip = route.query.device_ip || ''
+    const type = route.query.device_type || ''
     const typeMap = {
-      channel_machine: '信道机',
-      near_end_machine: '近端机',
-      far_end_machine: '远端机',
-      walkie_talkie: '对讲机',
-      charging_cabinet: '智能座充',
+      channel_machine: '信道机', near_end_machine: '近端机',
+      far_end_machine: '远端机', walkie_talkie: '对讲机',
+      bluetooth_tag: '蓝牙标签', rf_antenna: 'RF天线', location_antenna: '定位天线',
     }
-    editingDevice.value = null
-    if (typeof openDialog === 'function') {
-      openDialog(null)  // 打开新增弹窗
-    } else {
-      dialogVisible.value = true
-    }
-    // 等弹窗渲染再赋值
-    nextTick(() => {
-      if (form.value) {
-        form.value.type = typeMap[type] || form.value.type
-        form.value.device_ip = ip
-      }
-    })
+    openDeviceDialog(null, { device_ip: ip, type: typeMap[type] || '信道机' })
   }
-  Promise.all([loadDevices(), loadAreas(), loadProductTypes()])
 })
 </script>
 
 <style scoped>
-.filter-bar {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.page-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
-.page-title { font-size: 28px; font-weight: 700; }
-
-.btn-primary {
-  display: flex; align-items: center; gap: 8px;
-  padding: 10px 20px; border: none;
-  border-radius: var(--radius-btn);
-  background: var(--black); color: var(--bg);
-  font-size: 14px; font-weight: 600; cursor: pointer;
-  font-family: var(--font-cn);
-  transition: all var(--duration) var(--ease);
-}
-.btn-primary:hover { opacity: 0.85; }
-.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
-
-.btn-secondary {
-  padding: 10px 20px; border: 1px solid var(--border);
-  border-radius: var(--radius-btn);
-  background: var(--white); color: var(--text);
-  font-size: 14px; cursor: pointer;
-  font-family: var(--font-cn);
-  transition: all var(--duration) var(--ease);
-}
-.btn-secondary:hover { background: var(--surface); }
-
-.btn-icon {
-  width: 32px; height: 32px; border: none;
-  border-radius: var(--radius-sm); background: transparent;
-  color: var(--text-3); cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  transition: all var(--duration) var(--ease);
-}
-.btn-icon:hover { background: var(--surface); color: var(--text); }
-
-/* Tabs */
-.type-tabs {
-  display: flex; gap: 4px; margin-bottom: 20px;
+/* === Tab 头 === */
+.tabs-bar {
+  display: flex; gap: 4px; align-items: center;
   border-bottom: 1px solid var(--border-light);
-  padding-bottom: 0;
+  margin: 0 0 12px;
 }
-.type-tab {
-  padding: 8px 18px; font-size: 14px; font-weight: 450;
-  color: var(--text-3); background: none; border: none;
-  cursor: pointer; position: relative; font-family: var(--font-cn);
+.tab-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 10px 16px; border: none; background: transparent;
+  font-size: 13px; color: var(--text-3); cursor: pointer;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
   transition: color var(--duration) var(--ease);
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
+  font-family: var(--font-cn);
 }
-.type-tab:hover { color: var(--text-2); }
-.type-tab.active {
+.tab-btn:hover { color: var(--text-2); }
+.tab-btn.active {
   color: var(--text); font-weight: 600;
   border-bottom-color: var(--accent);
 }
-.tab-count {
-  font-size: 12px; font-family: var(--font-num);
-  color: var(--text-3); margin-left: 4px;
-}
-.type-tab.active .tab-count { color: var(--accent); }
-.num { font-family: var(--font-num); }
-
-/* Table */
-.table-header {
-  display: grid;
-  grid-template-columns: 50px 1fr 80px 120px 80px 80px 220px 70px 1fr 260px;
-  padding: 12px 16px;
-  font-size: 12px; font-weight: 600;
+.tab-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 6px;
+  border-radius: 9px; background: var(--surface);
+  font-size: 11px; font-family: var(--font-num);
   color: var(--text-3);
-  letter-spacing: 0.3px;
-  border-bottom: 1px solid var(--border);
 }
-.table-row {
-  display: grid;
-  grid-template-columns: 50px 1fr 80px 120px 80px 80px 220px 70px 1fr 260px;
-  align-items: center;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border-light);
-  transition: background var(--duration) var(--ease);
-}
-.table-row:hover { background: var(--surface-hover); }
+.tab-num-danger { background: #fbbf24 !important; color: #fff !important; }
 
-/* Sprint B.1: 来源 + 能力列样式 */
-.src-col { display: flex; align-items: center; }
-.src-badge {
+/* === 历史 pending 黄条 === */
+.pending-banner {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; margin: 0 0 12px;
+  background: #fffbeb; border: 1px solid #fde68a;
+  border-radius: var(--radius-sm);
+  color: #92400e; font-size: 13px;
+}
+.pending-banner b { font-weight: 700; }
+.pending-banner .banner-action {
+  display: inline-flex; align-items: center; gap: 2px;
+  margin-left: auto;
+  background: #fbbf24; color: #fff;
+  border: none; padding: 5px 12px;
+  border-radius: var(--radius-sm); font-size: 12px;
+  font-weight: 600; cursor: pointer;
+  font-family: var(--font-cn);
+}
+.pending-banner .banner-action:hover { background: #d97706; }
+
+/* === 工具条 === */
+.toolbar {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px; flex-wrap: nowrap;
+  margin-bottom: 8px;
+}
+.filters {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.toolbar-right { display: flex; gap: 8px; flex-shrink: 0; }
+.cap-wrap {
+  flex: 0 0 300px;
+  width: 300px;
+  display: inline-flex;
+}
+.cap-wrap > * { width: 100%; }
+/* 强制 NfMultiSelect trigger 高度 32px (覆盖默认 min-height 42px) */
+.cap-wrap :deep(.nf-multi-trigger) {
+  min-height: 32px !important;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+.cap-wrap :deep(.nf-multi-value) { gap: 3px; }
+.cap-wrap :deep(.nf-multi-chip) {
+  font-size: 11.5px;
+  padding: 1px 6px;
+}
+.toolbar-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.ml-auto { margin-left: auto; }
+.ctrl-wrap { position: relative; display: inline-flex; align-items: center; }
+.ctrl-icon {
+  position: absolute; left: 10px;
+  color: var(--text-3); pointer-events: none;
+}
+.ctrl {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--white); color: var(--text);
+  font-size: 13px; font-family: var(--font-cn);
+  cursor: pointer; outline: none;
+  transition: all var(--duration) var(--ease);
+}
+.ctrl:hover { background: var(--surface); }
+.ctrl:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+.ctrl-with-icon { padding-left: 30px; }
+.ctrl-ghost { background: transparent; }
+.ctrl-primary {
+  background: var(--black); color: var(--bg);
+  border-color: var(--black);
+  font-weight: 600;
+}
+.ctrl-primary:hover { opacity: 0.85; background: var(--black); }
+.ctrl-danger {
+  background: #fef2f2; color: #b91c1c; border-color: #fecaca;
+}
+.ctrl-danger:hover { background: #fee2e2; }
+/* .cap-multi removed in H.7 toolbar fix, now using .cap-wrap wrapper */
+
+/* 表头总数说明 */
+.table-summary {
+  font-size: 12.5px; color: var(--text-3);
+  margin: 4px 0 8px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.table-summary .num { color: var(--text-2); font-weight: 600; }
+.table-summary .summary-sep { opacity: 0.3; }
+.table-summary .summary-item {
   display: inline-flex; align-items: center; gap: 4px;
-  padding: 2px 8px; border-radius: 12px;
-  font-size: 12px; font-weight: 500;
 }
-.src-driver { background: #e0f2fe; color: #0369a1; }
-.src-manual { background: #f3f4f6; color: #6b7280; }
 
-.cap-col {
-  display: flex; flex-wrap: wrap; gap: 3px;
-  align-items: center;
-  align-content: flex-start;
-  padding: 4px 0;
+/* === 表格 (跟 ProductTypes pt-tbl 对齐: thead var(--surface) + tbody 透明默认底色 var(--white)) === */
+.table-wrap { width: 100%; }
+.dev-tbl {
+  width: 100%; border-collapse: separate; border-spacing: 0;
+  font-size: 13px; font-family: var(--font-cn);
+  background: var(--white);
 }
-.cap-chip {
-  display: inline-block; padding: 1px 6px; border-radius: 8px;
-  font-size: 11px; font-weight: 500; line-height: 1.5;
+.dev-tbl thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--surface);
+  text-align: left; font-weight: 600;
+  font-size: 12px; color: var(--text-3);
+  letter-spacing: 0.3px;
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--border-light);
+  white-space: nowrap;
+}
+.dev-tbl tbody td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--border-light);
+  vertical-align: middle;
+  color: var(--text);
+  background: var(--white);
+}
+.dev-tbl tbody tr.row-main:hover td { background: var(--surface-hover); }
+.dev-tbl { table-layout: fixed; }
+/* 白名单 12 列百分比 (合计 100%) */
+.dev-tbl .col-check     { width: 3%;  }
+.dev-tbl .col-seq       { width: 3%;  }
+.dev-tbl .col-name      { width: 12%; }
+.dev-tbl .col-type      { width: 6%;  }
+.dev-tbl .col-model     { width: 8%;  }
+.dev-tbl .col-brand     { width: 6%;  }
+.dev-tbl .col-ip        { width: 9%;  }
+.dev-tbl .col-source    { width: 6%;  }
+.dev-tbl .col-cap       { width: 16%; }
+.dev-tbl .col-status    { width: 6%;  }
+.dev-tbl .col-last-seen { width: 10%; }
+.dev-tbl .col-ops       { width: 15%; text-align: right; }
+/* 陌生访问 10 列百分比 (合计 100%) */
+.dev-tbl .col-unread       { width: 3%;  }
+.dev-tbl .col-ip-rej       { width: 11%; }
+.dev-tbl .col-source-rej   { width: 22%; }
+.dev-tbl .col-time         { width: 13%; }
+.dev-tbl .col-count        { width: 6%;  }
+.dev-tbl .col-rej-status   { width: 9%;  }
+/* 默认 td: nowrap + ellipsis 防换行 */
+.dev-tbl tbody td {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dev-tbl tbody td.cap-cell {
+  white-space: normal;
+  overflow: visible;
+}
+.dev-tbl tbody td.cap-cell .cap-chip { white-space: nowrap; }
+.dev-tbl tbody td.col-name strong {
+  display: inline-block;
+  max-width: calc(100% - 50px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+/* 操作按钮组不换行 */
+.dev-tbl .col-ops { white-space: nowrap; overflow: visible; }
+.dev-tbl .col-ops .action-link { white-space: nowrap; padding: 4px 6px; }
+/* 徽章不换行 */
+.pending-pill, .src-badge, .status-badge, .rej-status-badge, .count-pill {
+  white-space: nowrap;
+}
+.dev-tbl .state-cell {
+  text-align: center; padding: 60px 10px;
+  color: var(--text-3); font-size: 14px;
+  background: var(--white);
+}
+.muted { color: var(--text-3); }
+.num { font-family: var(--font-num); }
+.mono { font-family: var(--font-num, monospace); font-size: 12.5px; }
+
+.cap-cell { padding: 10px; vertical-align: top !important; white-space: normal !important; }
+.cap-cell .cap-chip {
+  display: inline-block; padding: 1px 6px; margin: 1px 2px 1px 0;
+  border-radius: 8px; font-size: 11px; font-weight: 500; line-height: 1.5;
 }
 .cap-grp-source   { background: #fef3c7; color: #92400e; }
 .cap-grp-position { background: #dcfce7; color: #15803d; }
 .cap-grp-ble      { background: #dbeafe; color: #1d4ed8; }
 .cap-grp-comm     { background: #fce7f3; color: #be185d; }
 .cap-grp-binding  { background: #e0e7ff; color: #4338ca; }
-.cap-col .muted { color: var(--text-3); font-size: 12px; }
-.table-cell {
-  font-size: 14px; color: var(--text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.table-cell.num-col { font-family: var(--font-num); color: var(--text-3); }
-.table-cell.name-col { font-weight: 500; }
-.table-cell.type-col { color: var(--text-2); }
 
-/* Status badge */
+.src-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 12px;
+  font-size: 11.5px; font-weight: 500;
+}
+.src-driver { background: #e0f2fe; color: #0369a1; }
+.src-manual { background: #f3f4f6; color: #6b7280; }
+.src-promoted { background: #f3e8fd; color: #7e22ce; }
+
 .status-badge {
   display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 10px; border-radius: 12px;
-  font-size: 12px; font-weight: 550;
+  padding: 2px 9px; border-radius: 12px;
+  font-size: 11.5px; font-weight: 550;
+  white-space: nowrap;
 }
-.status-badge::before {
-  content: ''; width: 6px; height: 6px; border-radius: 50%;
-}
+.status-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; }
 .status-badge.online { background: var(--success-bg); color: var(--success); }
 .status-badge.online::before { background: var(--success); }
 .status-badge.offline { background: var(--surface); color: var(--text-3); }
 .status-badge.offline::before { background: var(--text-3); }
 .status-badge.alert { background: var(--danger-bg); color: var(--danger); }
 .status-badge.alert::before { background: var(--danger); }
+.status-badge.pending { background: #fef3c7; color: #92400e; }
+.status-badge.pending::before { background: #f59e0b; }
 
-/* Table actions */
-.table-actions {
-  display: flex; align-items: center; gap: 4px;
-  justify-content: flex-end;
-  white-space: nowrap;
+.pending-pill {
+  margin-left: 6px;
+  display: inline-block;
+  padding: 1px 6px; border-radius: 8px;
+  background: #fef3c7; color: #92400e;
+  font-size: 10.5px; font-weight: 600;
 }
+
 .action-link {
-  font-size: 13px; font-weight: 500; color: var(--accent);
-  cursor: pointer; padding: 4px 10px; border-radius: 6px;
-  transition: all var(--duration) var(--ease);
+  font-size: 12.5px; font-weight: 500; color: var(--accent);
+  cursor: pointer; padding: 4px 8px; border-radius: 4px;
   background: none; border: none; font-family: var(--font-cn);
+  transition: all var(--duration) var(--ease);
 }
 .action-link:hover { background: var(--accent-bg); }
 .action-link.danger { color: var(--danger); }
 .action-link.danger:hover { background: var(--danger-bg); }
 
-/* Empty state */
-.empty-state {
-  padding: 80px 20px; text-align: center;
-  color: var(--text-3);
+/* === 陌生访问表格特殊 === */
+.unread-dot {
+  display: inline-block;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 0 rgba(239,68,68,0.4);
+  animation: dot-pulse 1.6s ease-in-out infinite;
 }
-.empty-state p { font-size: 14px; }
+@keyframes dot-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.4); }
+  50% { box-shadow: 0 0 0 5px rgba(239,68,68,0); }
+}
+.count-pill {
+  display: inline-block; padding: 1px 8px; border-radius: 10px;
+  background: #fef3c7; color: #92400e;
+  font-size: 11.5px;
+  font-weight: 400;
+}
+.rej-status-badge {
+  display: inline-block; padding: 2px 9px; border-radius: 12px;
+  font-size: 11.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.rej-status-badge.rej-pending   { background: #fef3c7; color: #92400e; }
+.rej-status-badge.rej-promoted  { background: #dcfce7; color: #15803d; }
+.rej-status-badge.rej-dismissed { background: #f3f4f6; color: #6b7280; }
 
-/* Pagination */
-.pagination {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 20px 16px 0;
-}
-.pagination-info { font-size: 13px; color: var(--text-3); }
+/* === NfSelect compact 高度对齐 32px === */
+:deep(.nf-select.compact .nf-select-trigger) { height: 32px; }
+:deep(.nf-multi-trigger) { min-height: 32px; }
 
-/* Dialog */
-.dialog-mask {
-  position: fixed; inset: 0;
-  background: rgba(0,0,0,0.3); backdrop-filter: blur(4px);
-  display: flex; align-items: center; justify-content: center;
-  z-index: 500;
-}
-.dialog {
-  background: var(--white); border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-dropdown);
-  width: 520px; max-height: 90vh; overflow-y: auto;
-}
-.dialog-header {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 20px 24px; border-bottom: 1px solid var(--border-light);
-}
-.dialog-header h3 { font-size: 18px; font-weight: 600; }
-.dialog-body { padding: 24px; }
-.dialog-footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
-.form-row { margin-bottom: 20px; }
-.form-row label { display: block; font-size: 14px; font-weight: 500; color: var(--text-2); margin-bottom: 8px; }
-.form-row .form-input {
-  width: 100%; height: 42px; padding: 0 14px;
-  border: 1px solid var(--border); border-radius: var(--radius-md);
-  background: var(--white); color: var(--text);
-  font-size: 14px; font-family: var(--font-cn); outline: none;
-  transition: border-color var(--duration) var(--ease);
-}
-.form-row .form-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
-.form-error { margin-top: 12px; padding: 10px 14px; background: var(--danger-bg); color: var(--danger); font-size: 14px; border-radius: var(--radius-sm); }
 
 /* ============================================
    FULLSCREEN LOCATION MODAL
