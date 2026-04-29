@@ -64,6 +64,12 @@
               >{{ capName(c) }}</span>
             </div>
 
+            <!-- Sprint H.1: device_ip 字段 (driver_managed 必填, 网关白名单匹配 key) -->
+            <div class="form-row" v-if="hasCap('driver_managed')">
+              <label>设备 IP <span class="required">*</span> <span class="hint">(网关白名单匹配, 必填)</span></label>
+              <input v-model="form.device_ip" class="ctrl-input" placeholder="如：192.168.2.21" />
+            </div>
+
             <div class="form-row">
               <label>位置描述</label>
               <input v-model="form.location_desc" class="ctrl-input" placeholder="如：公司大楼 · 1层" />
@@ -139,7 +145,7 @@
           <!-- 网关托管标识 (driver_managed, 只读提示) -->
           <section class="sect-info" v-if="hasCap('driver_managed')">
             <Info :size="14" />
-            <span>该设备由 <strong>网关驱动管理 (driver_managed)</strong>, 设备编码 device_code 由网关下发, 转正流程才能修改.</span>
+            <span>该设备由 <strong>网关驱动管理</strong>. 设备工号 device_code 由系统自动生成 (32 位 uuid), 网关靠 IP + 类型匹配设备身份.</span>
           </section>
 
           <div class="form-error" v-if="formError">{{ formError }}</div>
@@ -169,6 +175,7 @@ const props = defineProps({
   productTypes: { type: Array,   default: () => [] },
   floors:       { type: Array,   default: () => [] },
   typeOptions:  { type: Array,   default: () => ['信道机', '近端机', '远端机', '对讲机', '智能座充'] },
+  projectId:    { type: [Number, String], default: null },
 })
 
 const emit = defineEmits(['update:visible', 'saved'])
@@ -191,6 +198,7 @@ function emptyForm() {
     product_type_id: '',
     status:          'offline',
     location_desc:   '',
+    device_ip:       '',
     floor_id:        '',
     indoor_pos_x:    null,
     indoor_pos_y:    null,
@@ -212,6 +220,7 @@ watch(() => props.visible, (v) => {
         product_type_id: d.product_type_id || '',
         status:          d.status || 'offline',
         location_desc:   d.location_desc || '',
+        device_ip:       d.device_ip || '',
         floor_id:        d.floor_id || '',
         indoor_pos_x:    d.indoor_pos_x ?? null,
         indoor_pos_y:    d.indoor_pos_y ?? null,
@@ -272,6 +281,20 @@ async function handleSave() {
   const name = form.value.name.trim()
   if (!name) { formError.value = '请输入设备名称'; return }
 
+  // Sprint H.1: driver_managed 设备必须填 IP (网关白名单匹配 key)
+  if (hasCap('driver_managed')) {
+    const ip = (form.value.device_ip || '').trim()
+    if (!ip) {
+      formError.value = '该产品为网关托管类, 必须填写设备 IP (用于网关白名单)'
+      return
+    }
+    // 简单 IP 格式校验
+    if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip)) {
+      formError.value = `IP 格式不正确: ${ip}`
+      return
+    }
+  }
+
   saving.value = true
   try {
     const payload = {
@@ -280,6 +303,11 @@ async function handleSave() {
       status:         form.value.status,
       location_desc:  form.value.location_desc.trim() || null,
       product_type_id: form.value.product_type_id ? parseInt(form.value.product_type_id) : null,
+      device_ip:      (form.value.device_ip || '').trim() || null,
+    }
+    // Sprint H.1c: 设备必须带 project_id (边缘 JWT 按 project 切片)
+    if (props.projectId) {
+      payload.project_id = parseInt(props.projectId)
     }
 
     // 楼层 + 室内坐标 (fixed_position)

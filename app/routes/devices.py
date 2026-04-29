@@ -185,6 +185,12 @@ def create_device():
         default_source = 'edge_pending'
     src = data.get('source') or default_source
 
+    # Sprint H.1: device_code 平台自动生成 (32 位 uuid hex), 作为设备工号
+    # 设备硬件不发 device_code, 网关靠 device_ip 命中后回填这个工号
+    if not data.get('device_code'):
+        import uuid
+        data['device_code'] = uuid.uuid4().hex
+
     d = Device(
         name=data['name'],
         device_type=data['type'],
@@ -246,6 +252,39 @@ def update_device(did):
             setattr(d, key, data[key])
     db.session.commit()
     return jsonify(d.to_dict())
+
+
+# === Sprint H.4: 网关陌生尝试代理 ===
+# 通俗讲: 网关 rejected_attempts 表 (被拒接入设备) 由平台代理拉给前端展示
+import os as _os
+import requests as _requests
+
+GATEWAY_BASE_URL = _os.getenv('GATEWAY_BASE_URL', 'http://host.docker.internal:5000')
+
+
+@bp.route('/api/edge-rejected-attempts', methods=['GET'])
+@role_required('admin', 'service')
+def proxy_rejected_attempts():
+    """代理调网关 GET /api/admin/rejected-attempts, 返回被拒接入清单."""
+    try:
+        r = _requests.get(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts',
+                          params={'limit': request.args.get('limit', 200)},
+                          timeout=5)
+        return (r.text, r.status_code, {'Content-Type': 'application/json'})
+    except _requests.RequestException as e:
+        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+
+
+@bp.route('/api/edge-rejected-attempts/<int:rid>', methods=['DELETE'])
+@role_required('admin', 'service')
+def proxy_delete_rejected_attempt(rid):
+    """代理删除一条被拒记录 (例如管理员审核完, 把对应记录清掉)."""
+    try:
+        r = _requests.delete(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/{rid}',
+                             timeout=5)
+        return (r.text, r.status_code, {'Content-Type': 'application/json'})
+    except _requests.RequestException as e:
+        return jsonify({'error': f'gateway unreachable: {e}'}), 502
 
 
 # === Sprint C.1: 待确认设备 confirm + smart-match ===

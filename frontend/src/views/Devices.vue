@@ -113,6 +113,7 @@
       :product-types="cachedProductTypes"
       :floors="cachedFloors"
       :type-options="deviceTypeOptionsRaw"
+      :project-id="projectStore.currentProjectId"
       @saved="onDeviceSaved"
     />
 
@@ -934,6 +935,33 @@ async function confirmLocationSave() {
 onMounted(async () => {
   try { capDict.value = await api.get('/api/capabilities') } catch { capDict.value = [] }
   loadFloors()
+  // Sprint H.4: 接收 URL query 参数预填新增弹窗 (从陌生尝试页 -> 加入白名单)
+  const urlParams = new URLSearchParams(window.location.search)
+  if (urlParams.get('new') === '1') {
+    const ip = urlParams.get('device_ip') || ''
+    const type = urlParams.get('device_type') || ''
+    // device_type 是英文代号 (channel_machine), 需翻成中文
+    const typeMap = {
+      channel_machine: '信道机',
+      near_end_machine: '近端机',
+      far_end_machine: '远端机',
+      walkie_talkie: '对讲机',
+      charging_cabinet: '智能座充',
+    }
+    editingDevice.value = null
+    if (typeof openDialog === 'function') {
+      openDialog(null)  // 打开新增弹窗
+    } else {
+      dialogVisible.value = true
+    }
+    // 等弹窗渲染再赋值
+    nextTick(() => {
+      if (form.value) {
+        form.value.type = typeMap[type] || form.value.type
+        form.value.device_ip = ip
+      }
+    })
+  }
   Promise.all([loadDevices(), loadAreas(), loadProductTypes()])
 })
 </script>
