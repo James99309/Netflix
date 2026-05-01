@@ -18,7 +18,12 @@ async function request(url, options = {}) {
   }
 
   const data = await resp.json()
-  if (!resp.ok) throw new Error(data.error || '请求失败')
+  if (!resp.ok) {
+    const err = new Error(data.error || '请求失败')
+    err.status = resp.status
+    err.data   = data
+    throw err
+  }
   return data
 }
 

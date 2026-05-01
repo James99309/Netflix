@@ -143,13 +143,50 @@ def _auto_migrate():
                 db.session.execute(text(f'ALTER TABLE devices ADD COLUMN {col_name} {col_sql}'))
         db.session.commit()
 
-        # Sprint H.5: (project_id, device_ip) UNIQUE 约束 (防止同项目下 IP 重录)
+        # Sprint H.5 / H.7: (project_id, device_ip) 唯一约束
+        # H.7: partial index (WHERE deleted_at IS NULL), 允许删除后复用相同 IP
         try:
-            db.session.execute(text('ALTER TABLE devices ADD CONSTRAINT uq_proj_ip UNIQUE (project_id, device_ip)'))
+            db.session.execute(text("ALTER TABLE devices DROP CONSTRAINT IF EXISTS uq_proj_ip"))
             db.session.commit()
-            app.logger.info('[migrate] devices uq_proj_ip added')
         except Exception:
-            db.session.rollback()  # 已存在或冲突均吞掉
+            db.session.rollback()
+        try:
+            db.session.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_proj_ip ON devices(project_id, device_ip) "
+                "WHERE deleted_at IS NULL AND device_ip IS NOT NULL"
+            ))
+            db.session.commit()
+            app.logger.info('[migrate] devices uq_proj_ip partial index (soft-delete aware)')
+        except Exception:
+            db.session.rollback()
+
+        # Sprint H.7+: ble_uuid 列 + 项目内别名 partial unique index
+        try:
+            db.session.execute(text(
+                "ALTER TABLE devices ADD COLUMN IF NOT EXISTS ble_uuid VARCHAR(36)"
+            ))
+            db.session.commit()
+            app.logger.info('[migrate] devices.ble_uuid added')
+        except Exception:
+            db.session.rollback()
+        try:
+            db.session.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_proj_alias ON devices(project_id, name) "
+                "WHERE deleted_at IS NULL"
+            ))
+            db.session.commit()
+            app.logger.info('[migrate] devices uq_proj_alias partial index')
+        except Exception:
+            db.session.rollback()
+
+        # H.7+: device_op_logs 表 (设备白名单操作记录)
+        try:
+            db.session.execute(text('CREATE TABLE IF NOT EXISTS device_op_logs (id SERIAL PRIMARY KEY, project_id INT, device_id INT, device_alias VARCHAR(100), device_ip VARCHAR(64), action VARCHAR(20) NOT NULL, result VARCHAR(20) NOT NULL, detail TEXT, operator VARCHAR(64), created_at TIMESTAMP DEFAULT now())'))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_dolog_proj_created ON device_op_logs(project_id, created_at DESC)'))
+            db.session.commit()
+            app.logger.info('[migrate] device_op_logs table ready')
+        except Exception:
+            db.session.rollback()
 
 
         # Partial unique index on device_code (soft-delete aware, skip NULLs)

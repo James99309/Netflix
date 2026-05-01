@@ -22,35 +22,30 @@
     <Transition name="drawer-slide">
       <aside class="drawer-panel" v-if="visible" role="dialog">
         <header class="drawer-header">
-          <h3 class="drawer-title">{{ editing ? '编辑设备' : '新增设备' }}</h3>
+          <h3 class="drawer-title">{{ titleText }}</h3>
           <button class="btn-icon" @click="close"><X :size="18" /></button>
         </header>
 
-        <form class="drawer-body" @submit.prevent="handleSave">
+        <form class="drawer-form" @submit.prevent="handleSave">
+          <div class="drawer-body">
 
           <!-- 基础区 -->
           <section class="sect">
             <div class="sect-title">基础信息</div>
 
             <div class="form-row">
-              <label>设备名称 <span class="required">*</span></label>
-              <input v-model="form.name" class="ctrl-input" placeholder="输入设备名称" />
-            </div>
-
-            <div class="form-row-2col">
-              <div class="form-row">
-                <label>设备类型</label>
-                <NfSelect v-model="form.type" :options="typeSelectOptions" />
-              </div>
-              <div class="form-row">
-                <label>状态</label>
-                <NfSelect v-model="form.status" :options="statusSelectOptions" />
-              </div>
+              <label>设备类型 <span class="required">*</span></label>
+              <NfSelect v-model="form.type" :options="typeSelectOptions" placeholder="— 请选择设备类型 —" :disabled="!!editing" />
             </div>
 
             <div class="form-row">
-              <label>产品型号 <span class="hint">（决定字段集 & 校验规则）</span></label>
-              <NfSelect v-model="form.product_type_id" :options="productModelOptions" placeholder="— 请选择 —" />
+              <label>产品型号 <span class="required">*</span> <span class="hint">（决定字段集 & 校验规则）</span></label>
+              <NfSelect v-model="form.product_type_id" :options="productModelOptions" placeholder="— 请选择 —" :disabled="!!editing" />
+            </div>
+
+            <div class="form-row">
+              <label>设备别名 <span class="required">*</span> <span class="hint">（项目内唯一, 区分同型号多台设备）</span></label>
+              <input v-model="form.name" class="ctrl-input" placeholder="如：1层入口信道机A" :disabled="!!editing" />
             </div>
 
             <!-- 命中产品的能力提示 -->
@@ -64,51 +59,56 @@
               >{{ capName(c) }}</span>
             </div>
 
-            <!-- Sprint H.1: device_ip 字段 (driver_managed 必填, 网关白名单匹配 key) -->
-            <div class="form-row" v-if="hasCap('driver_managed')">
-              <label>设备 IP <span class="required">*</span> <span class="hint">(网关白名单匹配, 必填)</span></label>
+            <!-- 远端机: 选择上级近端机 (parent_id) -->
+            <div class="form-row" v-if="form.type === '远端机'">
+              <label>上级近端机 <span class="hint">（按近端机别名关联, 项目内）</span></label>
+              <NfSelect v-model="form.parent_id" :options="parentNearEndOptions" placeholder="— 请选择上级近端机 —" />
+            </div>
+
+            <!-- 设备 IP — 始终显示, driver_managed 必填 -->
+            <div class="form-row">
+              <label>
+                设备 IP
+                <span v-if="hasCap('driver_managed')" class="required">*</span>
+                <span class="hint">{{ hasCap('driver_managed') ? '(网关白名单匹配, 必填)' : '(可选)' }}</span>
+              </label>
               <input v-model="form.device_ip" class="ctrl-input" placeholder="如：192.168.2.21" />
             </div>
 
+            <!-- 设备位置: 转正流程显示文案提示, 其他流程显示占位链接 -->
             <div class="form-row">
-              <label>位置描述</label>
-              <input v-model="form.location_desc" class="ctrl-input" placeholder="如：公司大楼 · 1层" />
-            </div>
-          </section>
-
-          <!-- 位置区 (fixed_position) -->
-          <section class="sect" v-if="hasCap('fixed_position')">
-            <div class="sect-title">室内位置 <span class="sect-cap">fixed_position</span></div>
-
-            <div class="form-row">
-              <label>所在楼层</label>
-              <NfSelect v-model="form.floor_id" :options="floorOptions" placeholder="— 请选择楼层 —" />
-            </div>
-
-            <div class="form-row-2col" v-if="form.floor_id">
-              <div class="form-row">
-                <label>X (米)</label>
-                <input v-model.number="form.indoor_pos_x" type="number" step="0.1" class="ctrl-input" placeholder="0.0" />
+              <label>设备位置</label>
+              <div v-if="isPromote" class="loc-promote-hint">
+                <Info :size="14" />
+                <span>转正后可在<strong>详情抽屉</strong>中选择楼层并设置坐标</span>
               </div>
-              <div class="form-row">
-                <label>Y (米)</label>
-                <input v-model.number="form.indoor_pos_y" type="number" step="0.1" class="ctrl-input" placeholder="0.0" />
+              <button v-else type="button" class="loc-link-btn" @click="onSetLocation">
+                <MapPin :size="14" /> 设置位置
+              </button>
+            </div>
+
+            <!-- 产品规格 + 产品描述: 来自所选产品型号, 只读, 与详情抽屉同源 -->
+            <div v-if="selectedProductType" class="pt-info-panel">
+              <div class="pt-info-row">
+                <span class="pt-info-label">产品规格</span>
+                <span class="pt-info-val">{{ selectedProductType.spec || '—' }}</span>
+              </div>
+              <div class="pt-info-row">
+                <span class="pt-info-label">产品描述</span>
+                <span class="pt-info-val">{{ selectedProductType.description || '—' }}</span>
               </div>
             </div>
-            <div v-if="form.floor_id" class="row-hint">
-              提示: 从楼层左下角原点起算的物理米点. 也可保存后用"设备定位"按钮在地图上点选.
-            </div>
-          </section>
-
-          <!-- 移动定位提示 (mobile_position) -->
-          <section class="sect-info" v-if="hasCap('mobile_position')">
-            <Info :size="14" />
-            <span>该设备能力为 <strong>移动定位 (mobile_position)</strong>, 位置由蓝牙 SDK 实时计算, 无需手填坐标.</span>
           </section>
 
           <!-- BLE 信标区 (ble_locator) -->
           <section class="sect" v-if="hasCap('ble_locator')">
             <div class="sect-title">BLE 信标 <span class="sect-cap">ble_locator</span></div>
+
+            <div class="form-row">
+              <label>UUID <span class="required">*</span> <span class="hint">(iBeacon 协议 8-4-4-4-12 形式)</span></label>
+              <input v-model="form.ble_uuid" class="ctrl-input mono"
+                     placeholder="例如: f7826da6-4fa2-4e98-8024-bc5b71e0893e" maxlength="36" />
+            </div>
 
             <div class="form-row-2col">
               <div class="form-row">
@@ -148,12 +148,14 @@
             <span>该设备由 <strong>网关驱动管理</strong>. 设备工号 device_code 由系统自动生成 (32 位 uuid), 网关靠 IP + 类型匹配设备身份.</span>
           </section>
 
+          </div><!-- /drawer-body -->
+
           <div class="form-error" v-if="formError">{{ formError }}</div>
 
           <div class="drawer-footer">
-            <button type="button" class="ctrl ctrl-ghost" @click="close">取消</button>
-            <button type="submit" class="ctrl ctrl-primary" :disabled="saving">
-              {{ saving ? '提交中…' : '保存' }}
+            <button type="button" class="dwf-btn dwf-cancel" @click="close">取消</button>
+            <button type="submit" class="dwf-btn dwf-confirm" :disabled="saving">
+              {{ saving ? '提交中…' : '确定' }}
             </button>
           </div>
         </form>
@@ -164,7 +166,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { X, Info } from 'lucide-vue-next'
+import { X, Info, MapPin } from 'lucide-vue-next'
 import { api } from '../api'
 import NfSelect from './NfSelect.vue'
 
@@ -173,8 +175,9 @@ const props = defineProps({
   editing:      { type: Object,  default: null },
   capDict:      { type: Array,   default: () => [] },
   productTypes: { type: Array,   default: () => [] },
+  allDevices:   { type: Array,   default: () => [] },
   floors:       { type: Array,   default: () => [] },
-  typeOptions:  { type: Array,   default: () => ['信道机', '近端机', '远端机', '对讲机', '蓝牙标签', 'RF天线', '定位天线'] },
+  typeOptions:  { type: Array,   default: () => [] },  // H.7+: 已废弃, 改用 productTypes 派生
   projectId:    { type: [Number, String], default: null },
   // Sprint H.5: 从陌生访问转正预填 (device_ip + type)
   prefill:      { type: Object,  default: null },
@@ -185,20 +188,21 @@ const emit = defineEmits(['update:visible', 'saved'])
 const saving    = ref(false)
 const formError = ref('')
 
-const STATUS_OPTIONS = [
-  { value: 'online',  label: '在线' },
-  { value: 'offline', label: '离线' },
-  { value: 'fault',   label: '故障' },
-]
+const titleText = computed(() => {
+  if (props.editing) return '编辑设备'
+  if (props.prefill && props.prefill.source === 'promoted') return '设备转正'
+  return '新增设备'
+})
+
+const isPromote = computed(() => !props.editing && props.prefill && props.prefill.source === 'promoted')
 
 const form = ref(emptyForm())
 
 function emptyForm() {
   return {
     name:            '',
-    type:            '信道机',
+    type:            '',
     product_type_id: '',
-    status:          'offline',
     location_desc:   '',
     device_ip:       '',
     floor_id:        '',
@@ -208,6 +212,8 @@ function emptyForm() {
     minor:           null,
     tx_power:        null,
     mac_address:     '',
+    ble_uuid:        '',
+    parent_id:       null,
     source:          'manual_managed',
   }
 }
@@ -219,9 +225,8 @@ watch(() => props.visible, (v) => {
       const d = props.editing
       form.value = {
         name:            d.name || '',
-        type:            d.type || '信道机',
+        type:            d.type || '',
         product_type_id: d.product_type_id || '',
-        status:          d.status || 'offline',
         location_desc:   d.location_desc || '',
         device_ip:       d.device_ip || '',
         floor_id:        d.floor_id || '',
@@ -231,6 +236,8 @@ watch(() => props.visible, (v) => {
         minor:           d.minor ?? null,
         tx_power:        d.tx_power ?? null,
         mac_address:     d.mac_address || '',
+        ble_uuid:        d.ble_uuid || '',
+        parent_id:       d.parent_id ?? null,
       }
     } else {
       form.value = emptyForm()
@@ -244,15 +251,33 @@ watch(() => props.visible, (v) => {
   }
 })
 
-const typeSelectOptions   = computed(() => props.typeOptions.map(t => ({ value: t, label: t })))
-const statusSelectOptions = computed(() => STATUS_OPTIONS)
+// H.7+: 设备类型从产品类型库派生 (distinct product_type), 不再 hardcode
+const typeSelectOptions = computed(() => {
+  const set = new Set()
+  for (const p of (props.productTypes || [])) {
+    if (p && p.product_type) set.add(p.product_type)
+  }
+  return Array.from(set).map(t => ({ value: t, label: t }))
+})
 
 const productModelOptions = computed(() => {
   const filtered = (props.productTypes || []).filter(p => p.product_type === form.value.type)
   return [
     { value: '', label: '— 请选择 —' },
-    ...filtered.map(p => ({ value: p.id, label: p.model || p.name })),
+    ...filtered.map(p => {
+      const m = p.model || ''
+      const n = p.name || ''
+      // 显示 "型号 · 产品名称"; 空字段时退化为单字段
+      const label = m && n ? `${m} · ${n}` : (m || n || '未命名')
+      return { value: p.id, label }
+    }),
   ]
+})
+
+// 当前选中的产品型号对象 — 驱动产品规格/描述展示
+const selectedProductType = computed(() => {
+  if (!form.value.product_type_id) return null
+  return (props.productTypes || []).find(p => p.id === form.value.product_type_id) || null
 })
 
 const floorOptions = computed(() => [
@@ -285,10 +310,25 @@ watch(() => form.value.type, () => {
 
 function close() { emit('update:visible', false) }
 
+function onSetLocation() {
+  formError.value = '设置位置功能即将上线, 当前暂未启用'
+  setTimeout(() => { if (formError.value.includes('暂未启用')) formError.value = '' }, 2500)
+}
+
 async function handleSave() {
   formError.value = ''
+  if (!form.value.type) { formError.value = '请选择设备类型'; return }
+  if (!form.value.product_type_id) { formError.value = '请选择产品型号'; return }
   const name = form.value.name.trim()
-  if (!name) { formError.value = '请输入设备名称'; return }
+  if (!name) { formError.value = '请输入设备别名'; return }
+  if (hasCap('ble_locator')) {
+    const u = (form.value.ble_uuid || '').trim()
+    if (!u) { formError.value = '请输入 BLE 信标 UUID'; return }
+    if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(u)) {
+      formError.value = 'UUID 格式不正确, 应为 8-4-4-4-12 (如 f7826da6-4fa2-4e98-8024-bc5b71e0893e)'
+      return
+    }
+  }
 
   // Sprint H.1: driver_managed 设备必须填 IP (网关白名单匹配 key)
   if (hasCap('driver_managed')) {
@@ -309,7 +349,6 @@ async function handleSave() {
     const payload = {
       name,
       type:           form.value.type,
-      status:         form.value.status,
       location_desc:  form.value.location_desc.trim() || null,
       product_type_id: form.value.product_type_id ? parseInt(form.value.product_type_id) : null,
       device_ip:      (form.value.device_ip || '').trim() || null,
@@ -322,13 +361,21 @@ async function handleSave() {
     if (form.value.source) {
       payload.source = form.value.source
     }
+    // H.7+: 远端机父级关联
+    if (form.value.type === '远端机') {
+      payload.parent_id = form.value.parent_id || null
+    }
 
     // 楼层 + 室内坐标 (fixed_position)
     if (hasCap('fixed_position')) {
       if (form.value.floor_id) {
         payload.floor_id = parseInt(form.value.floor_id)
-        if (form.value.indoor_pos_x != null && form.value.indoor_pos_y != null) {
-          payload.indoorPos = [Number(form.value.indoor_pos_x), Number(form.value.indoor_pos_y)]
+        // Sprint H.7 fix: v-model.number 空输入产 NaN, JSON 序列化变 null
+        // 后端 indoor=[null,null] 是 truthy 触发 scale 校验报错. 用 isFinite 兜底
+        const px = form.value.indoor_pos_x
+        const py = form.value.indoor_pos_y
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          payload.indoorPos = [Number(px), Number(py)]
         }
       }
     }
@@ -337,8 +384,10 @@ async function handleSave() {
     if (hasCap('ble_locator')) {
       payload.major       = form.value.major
       payload.minor       = form.value.minor
-      payload.tx_power    = form.value.tx_power
+      // H.7+: RSSI 默认 -56 (通用 iBeacon 1m 标定经验值)
+      payload.tx_power    = Number.isFinite(form.value.tx_power) ? form.value.tx_power : -56
       payload.mac_address = form.value.mac_address.trim() || null
+      payload.ble_uuid    = (form.value.ble_uuid || '').trim() || null
     } else if (hasCap('voice_talkie')) {
       payload.mac_address = form.value.mac_address.trim() || null
     }
@@ -351,8 +400,28 @@ async function handleSave() {
     emit('saved')
     close()
   } catch (e) {
-    // Sprint H.5: 409 IP 重复 → 后端会带友好 message
-    if (e && e.status === 409) {
+    // 409 ip_conflict (编辑时新 IP 被其他设备占用) → 提供互换选项
+    if (e && e.status === 409 && e.data && e.data.error === 'ip_conflict' && props.editing) {
+      const cd = e.data.conflict_device
+      const ok = confirm(
+        `IP ${form.value.device_ip} 当前属于设备「${cd.name}」
+是否互换两台设备的 IP？`
+      )
+      if (ok) {
+        try {
+          await api.post('/api/devices/swap-ips', {
+            device_a_id: props.editing.id,
+            device_b_id: cd.id,
+          })
+          emit('saved')
+          close()
+        } catch (swapErr) {
+          formError.value = swapErr.message || 'IP 互换失败'
+        }
+      }
+    } else if (e && e.status === 409 && e.data && e.data.error === 'alias_conflict') {
+      formError.value = e.data.message || '该项目下已存在同名设备别名, 请改用其它别名'
+    } else if (e && e.status === 409) {
       formError.value = e.message || '该项目下此 IP 已存在, 请换 IP'
     } else {
       formError.value = e.message || '操作失败'
@@ -387,6 +456,11 @@ async function handleSave() {
 }
 .btn-icon:hover { background: var(--surface); color: var(--text); }
 
+.drawer-form {
+  flex: 1;
+  display: flex; flex-direction: column;
+  min-height: 0;  /* 允许内部 flex 子元素 overflow */
+}
 .drawer-body {
   flex: 1; overflow-y: auto; padding: 20px;
   display: flex; flex-direction: column; gap: 18px;
@@ -426,6 +500,16 @@ async function handleSave() {
   background: var(--white);
 }
 .ctrl-input:focus { border-color: var(--primary); }
+.ctrl-input:disabled,
+.ctrl-input[disabled] {
+  background: #f3f4f6;
+  color: #9ca3af;
+  cursor: not-allowed;
+  border-color: #e5e7eb;
+}
+.ctrl-input:disabled:hover,
+.ctrl-input[disabled]:hover { border-color: #e5e7eb; }
+textarea.ctrl-input:disabled { resize: none; }
 
 .cap-hint {
   display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
@@ -449,9 +533,33 @@ async function handleSave() {
 }
 
 .drawer-footer {
-  margin-top: auto; padding-top: 12px;
-  border-top: 1px solid var(--border-light);
+  flex-shrink: 0;
+  padding: 12px 20px;
+  border-top: 1px solid #e5e7eb;
   display: flex; justify-content: flex-end; gap: 8px;
+  background: #ffffff;
+}
+/* Sprint H.7 fix: 专属按钮 (避免 var(--primary) 未定义导致透明) */
+.dwf-btn {
+  height: 36px; min-width: 88px; padding: 0 20px;
+  border-radius: 6px; font-size: 14px; line-height: 1; cursor: pointer;
+  font-family: inherit;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid;
+  transition: all 0.15s ease;
+}
+.dwf-cancel {
+  background: #ffffff; color: #1f2937; border-color: #d1d5db;
+}
+.dwf-cancel:hover { background: #f3f4f6; }
+.dwf-confirm {
+  background: #1f2937; color: #ffffff; border-color: #1f2937;
+}
+.dwf-confirm:hover:not(:disabled) { background: #374151; border-color: #374151; }
+.dwf-confirm:disabled { opacity: 0.5; cursor: not-allowed; }
+.form-error {
+  margin: 0 20px 8px;
+  flex-shrink: 0;
 }
 .ctrl {
   height: 36px; padding: 0 16px; border-radius: var(--radius-sm);
@@ -469,4 +577,49 @@ async function handleSave() {
 .drawer-fade-enter-from, .drawer-fade-leave-to { opacity: 0; }
 .drawer-slide-enter-active, .drawer-slide-leave-active { transition: transform 0.25s ease; }
 .drawer-slide-enter-from, .drawer-slide-leave-to { transform: translateX(100%); }
+/* 设置位置占位链接按钮 */
+.loc-link-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 12px;
+  background: transparent;
+  border: 1px dashed #d1d5db;
+  border-radius: 6px;
+  color: #2563eb;
+  font-size: 13px;
+  cursor: pointer;
+  font-family: inherit;
+  width: fit-content;
+}
+.loc-link-btn:hover { background: #f3f4f6; border-style: solid; }
+.pt-info-panel {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.pt-info-row { display: flex; gap: 12px; align-items: flex-start; }
+.pt-info-label {
+  flex: 0 0 70px;
+  font-size: 12px; color: #64748b; font-weight: 500;
+  padding-top: 1px;
+}
+.pt-info-val {
+  flex: 1; font-size: 13px; color: #1f2937;
+  word-break: break-all; line-height: 1.5;
+  white-space: pre-wrap;
+}
+.loc-promote-hint {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  color: #1e40af;
+  font-size: 13px;
+  line-height: 1.4;
+  width: fit-content;
+}
+.loc-promote-hint strong { color: #1e3a8a; }
+.mono { font-family: 'JetBrains Mono', Consolas, Monaco, 'SF Mono', monospace; font-size: 12px; }
 </style>

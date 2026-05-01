@@ -11,26 +11,22 @@ from sqlalchemy import and_, or_
 bp = Blueprint('devices', __name__)
 
 # Sprint H.5: 设备类型枚举 (前后端共识)
-ALLOWED_DEVICE_TYPES = {'信道机', '近端机', '远端机', '对讲机', '蓝牙标签', 'RF天线', '定位天线'}
-
+# H.7+: type 枚举校验取消 — 前端必选已约束来源, 产品库扩展不再受死名单限制
 def _validate_device_type(t):
-    if t and t not in ALLOWED_DEVICE_TYPES:
-        return ('type 必须是: ' + ' / '.join(sorted(ALLOWED_DEVICE_TYPES)) + f' (got: {t!r})', 400)
     return None
 
 
-# Phase 6: indoor_pos 写入校验 — 楼层必标定 scale (契约 v1)
+# Phase 6 / H.7: indoor_pos 写入校验
+# scale 标定仅影响地图显示, 不阻止坐标保存 (用户可先填坐标, 楼层标定后生效)
 def _validate_indoor_floor(floor_id, indoor):
     if not indoor:
-        return None  # 无 indoor_pos 不用校验
+        return None
     if not floor_id:
         return ('indoor_pos requires floor_id', 400)
     from app.models.area import Floor
     floor = Floor.query.filter_by(id=floor_id).filter(Floor.deleted_at.is_(None)).first()
     if not floor:
         return (f'Floor {floor_id} not found', 404)
-    if floor.scale is None:
-        return ('Floor has no scale calibration. Calibrate scale before writing indoor_pos.', 400)
     return None
 
 
@@ -158,6 +154,39 @@ def list_devices():
     return jsonify(items)
 
 
+from app.models.device_op_log import DeviceOpLog
+
+
+def _current_user_label():
+    try:
+        from flask_jwt_extended import get_jwt_identity, get_jwt
+        uid = get_jwt_identity()
+        claims = get_jwt() or {}
+        if claims.get('role') == 'edge_gateway':
+            return 'edge_gateway'
+        return f'user:{uid}' if uid else 'anonymous'
+    except Exception:
+        return 'system'
+
+
+def _log_op(project_id, device, action, result, detail=None, operator=None):
+    try:
+        log = DeviceOpLog(
+            project_id=project_id,
+            device_id=device.id if device else None,
+            device_alias=(device.name if device else None),
+            device_ip=(device.device_ip if device else None),
+            action=action,
+            result=result,
+            detail=detail,
+            operator=operator or _current_user_label(),
+        )
+        db.session.add(log)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
 LEGACY_DEVICE_FIELDS = (
     'parent_id', 'sn', 'device_code', 'device_ip', 'device_port',
     'device_channel_id', 'address', 'location_index', 'location_image',
@@ -165,7 +194,7 @@ LEGACY_DEVICE_FIELDS = (
     'project_id', 'system_id', 'zone_id', 'alarm_type_config',
     'cabinet_no', 'cabinet_sub_no', 'cradle_charger_type',
     # Sprint B.2: BLE 信标 + 对讲机 MAC
-    'major', 'minor', 'tx_power', 'mac_address',
+    'major', 'minor', 'tx_power', 'mac_address', 'ble_uuid',
 )
 
 
@@ -204,6 +233,53 @@ def create_device():
         import uuid
         data['device_code'] = uuid.uuid4().hex
 
+    # Sprint H.7+: 项目内别名查重 (主动探测) — name 即设备别名
+    proj_id_pre = data.get('project_id')
+    alias_pre = (data.get('name') or '').strip()
+    if proj_id_pre and alias_pre:
+        dup_alias = Device.query.filter(
+            Device.project_id == proj_id_pre,
+            Device.name == alias_pre,
+            Device.deleted_at.is_(None),
+        ).first()
+        if dup_alias:
+            return jsonify({
+                'error': 'alias_conflict',
+                'message': f'该项目下已存在同名设备别名「{alias_pre}」',
+                'conflict_device': {'id': dup_alias.id, 'name': dup_alias.name},
+            }), 409
+
+    # Sprint H.7: 恢复语义 — 同 (project_id, device_ip) 软删除记录存在时直接恢复
+    # 保持 device_id 不变, 告警/录音/绑定等关联数据自然延续, 用户无感知断层
+    proj_id = data.get('project_id')
+    dev_ip  = (data.get('device_ip') or '').strip() or None
+    existing = None
+    if proj_id and dev_ip:
+        # device_type 必须一致, 防止跨类型误恢复
+        existing = Device.query.filter_by(
+            project_id=proj_id, device_ip=dev_ip, device_type=data.get('type')
+        ).filter(Device.deleted_at.isnot(None)).first()
+
+    if existing:
+        existing.deleted_at    = None
+        existing.name          = data['name']
+        existing.device_type   = data['type']
+        existing.status        = data.get('status', 'offline')
+        existing.device_image  = data.get('icon', existing.device_image or 'radio')
+        existing.location      = data.get('location_desc')
+        existing.area_id       = data.get('area_id')
+        existing.floor_id      = data.get('floor_id')
+        existing.indoor_pos_x  = indoor[0] if indoor else None
+        existing.indoor_pos_y  = indoor[1] if indoor else None
+        existing.device_type_id = data.get('product_type_id')
+        existing.source        = src
+        for key in LEGACY_DEVICE_FIELDS:
+            if key in data:
+                setattr(existing, key, data[key])
+        db.session.commit()
+        _log_op(existing.project_id, existing, 'restore', 'success', detail='软删除记录恢复')
+        return jsonify(existing.to_dict()), 200
+
     d = Device(
         name=data['name'],
         device_type=data['type'],
@@ -227,9 +303,12 @@ def create_device():
     except __import__('sqlalchemy').exc.IntegrityError as e:
         db.session.rollback()
         msg = str(getattr(e, 'orig', e))
+        if 'uq_proj_alias' in msg:
+            return jsonify({'error': f'该项目下已存在同名设备别名「{data.get("name")}」, 请改用其它别名'}), 409
         if 'uq_proj_ip' in msg or 'device_ip' in msg.lower():
             return jsonify({'error': '该项目下此 IP 已存在, 请改用其它 IP'}), 409
         return jsonify({'error': 'integrity error: ' + msg}), 409
+    _log_op(d.project_id, d, 'create', 'success')
     return jsonify(d.to_dict()), 201
 
 
@@ -270,11 +349,76 @@ def update_device(did):
         d.indoor_pos_y = ip[1] if ip else None
     if 'product_type_id' in data:        # API 'product_type_id' → DB device_type_id
         d.device_type_id = data['product_type_id']
+    # 别名 (name) 修改前置探测 — 项目内不能重名
+    new_alias = (data.get('name') or '').strip() if 'name' in data else None
+    if new_alias and new_alias != d.name:
+        dup_a = Device.query.filter(
+            Device.project_id == d.project_id,
+            Device.name == new_alias,
+            Device.deleted_at.is_(None),
+            Device.id != did,
+        ).first()
+        if dup_a:
+            return jsonify({
+                'error': 'alias_conflict',
+                'message': f'该项目下已存在同名设备别名「{new_alias}」',
+                'conflict_device': {'id': dup_a.id, 'name': dup_a.name},
+            }), 409
+
+    # IP 互换前置探测
+    new_ip = (data.get('device_ip') or '').strip() or None
+    if new_ip and new_ip != d.device_ip:
+        conflict = Device.query.filter(
+            Device.project_id == d.project_id,
+            Device.device_ip == new_ip,
+            Device.deleted_at.is_(None),
+            Device.id != did,
+        ).first()
+        if conflict:
+            return jsonify({
+                'error': 'ip_conflict',
+                'message': f'IP {new_ip} 已被设备「{conflict.name}」使用',
+                'conflict_device': {'id': conflict.id, 'name': conflict.name},
+            }), 409
+
     for key in LEGACY_DEVICE_FIELDS:
         if key in data:
             setattr(d, key, data[key])
-    db.session.commit()
+    try:
+        db.session.commit()
+    except __import__('sqlalchemy').exc.IntegrityError as e:
+        db.session.rollback()
+        msg = str(getattr(e, 'orig', e))
+        if 'uq_proj_alias' in msg:
+            return jsonify({'error': '该项目下已存在同名设备别名'}), 409
+        if 'uq_proj_ip' in msg or 'device_ip' in msg.lower():
+            return jsonify({'error': '该项目下此 IP 已存在'}), 409
+        return jsonify({'error': '操作失败: ' + msg}), 409
+    _log_op(d.project_id, d, 'update', 'success')
     return jsonify(d.to_dict())
+
+
+# === Sprint H.7: IP 原子互换 ===
+@bp.route('/api/devices/swap-ips', methods=['POST'])
+@role_required('admin', 'service')
+def swap_device_ips():
+    data = request.get_json() or {}
+    id_a = data.get('device_a_id')
+    id_b = data.get('device_b_id')
+    if not id_a or not id_b or id_a == id_b:
+        return jsonify({'error': 'device_a_id 和 device_b_id 必须不同且不为空'}), 400
+    dev_a = Device.query.filter_by(id=id_a).filter(Device.deleted_at.is_(None)).first()
+    dev_b = Device.query.filter_by(id=id_b).filter(Device.deleted_at.is_(None)).first()
+    if not dev_a or not dev_b:
+        return jsonify({'error': '设备不存在或已删除'}), 404
+    old_a, old_b = dev_a.device_ip, dev_b.device_ip
+    dev_a.device_ip = None
+    db.session.flush()
+    dev_b.device_ip = old_a
+    db.session.flush()
+    dev_a.device_ip = old_b
+    db.session.commit()
+    return jsonify({'device_a': dev_a.to_dict(), 'device_b': dev_b.to_dict()})
 
 
 # === Sprint H.4: 网关陌生尝试代理 ===
@@ -512,6 +656,7 @@ def delete_device(did):
     d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first_or_404()
     d.deleted_at = datetime.now(timezone.utc)
     db.session.commit()
+    _log_op(d.project_id, d, 'delete', 'success')
     return jsonify({'ok': True})
 
 
@@ -913,3 +1058,427 @@ def unbind_device(bid):
     binding.unbound_at = datetime.now(timezone.utc)
     db.session.commit()
     return jsonify(binding.to_dict())
+
+
+# === Sprint H.7+: 白名单导入/导出/模板下载 ===
+import io as _io
+from urllib.parse import quote as _quote
+
+from openpyxl import Workbook as _Workbook, load_workbook as _load_workbook
+from openpyxl.styles import Font as _Font, PatternFill as _PatternFill, Alignment as _Align
+
+from app.models.device import ProductType as _ProductType
+from app.utils.export import export_xlsx as _export_xlsx
+
+
+# 列定义: (header, model_attr, required, hint)
+_IMPORT_COLUMNS = [
+    ('设备名称', 'name',         True,  '必填'),
+    ('设备类型', 'device_type',  True,  '必填; 必须是已存在的产品类型 (产品类型库)'),
+    ('产品型号', 'model_name',   False, '可选; 按型号名称匹配产品类型库, 决定能力集'),
+    ('设备 IP', 'device_ip',     False, '网关托管类设备必填; 同项目下唯一'),
+    ('备注',     'remark',       False, '可选'),
+]
+
+
+def _xlsx_response(wb, filename):
+    buf = _io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    encoded = _quote(filename)
+    return (buf.read(), 200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': f"attachment; filename*=UTF-8''{encoded}",
+    })
+
+
+# H.7+: 多 sheet 模板, 每个产品类型一个 sheet, 列按 capability 动态拼装
+_BASE_COLS = [
+    ('设备别名', 'name', True, '必填; 项目内唯一'),
+    ('设备类型', 'device_type', True, '必填; 自动取自 sheet 名'),
+    ('产品型号', 'model_name', True, '必填; 必须是产品库中该类型下的型号'),
+    ('设备 IP', 'device_ip', False, '网关托管类必填; 项目内唯一'),
+    ('上级近端机别名', 'parent_alias', False, '远端机必填'),
+    ('UUID', 'ble_uuid', False, 'BLE 信标必填; 8-4-4-4-12 形式'),
+    ('Major', 'major', False, 'BLE 信标必填; 0~65535'),
+    ('Minor', 'minor', False, 'BLE 信标必填; 0~65535'),
+    ('RSSI@1m', 'tx_power', False, 'BLE 信标可选; 不填默认 -56'),
+    ('MAC', 'mac_address', False, '可选; aa:bb:cc:dd:ee:ff'),
+]
+
+
+def _required_for_type(caps):
+    req = {'name', 'device_type', 'model_name'}
+    if 'driver_managed' in caps:
+        req.add('device_ip')
+    if 'ble_locator' in caps:
+        req |= {'ble_uuid', 'major', 'minor'}
+    return req
+
+
+def _write_sheet(ws, type_name, models, required_keys):
+    headers = [c[0] for c in _BASE_COLS]
+    ws.append(headers)
+    # 第二行: 必填/说明 (动态)
+    hint_row = []
+    for col in _BASE_COLS:
+        is_req = col[1] in required_keys
+        prefix = '必填' if is_req else '可选'
+        hint_row.append(f'{prefix} - {col[3]}')
+    ws.append(hint_row)
+    # 第三行: 样例 (类型用 sheet 名, model 用第一个)
+    sample = ['示例-1层主设备', type_name, (models[0] if models else ''), '192.168.2.21',
+              '', '', '', '', '', '']
+    ws.append(sample)
+
+    header_font = _Font(bold=True, size=11, color='FFFFFF')
+    header_fill = _PatternFill(start_color='4F81BD', end_color='4F81BD', fill_type='solid')
+    req_fill = _PatternFill(start_color='FEE2E2', end_color='FEE2E2', fill_type='solid')
+    hint_fill = _PatternFill(start_color='FFFBE6', end_color='FFFBE6', fill_type='solid')
+    hint_font = _Font(italic=True, size=10, color='666666')
+
+    for i, col in enumerate(_BASE_COLS, 1):
+        c = ws.cell(row=1, column=i)
+        c.font = header_font
+        c.fill = req_fill if col[1] in required_keys else header_fill
+        c.alignment = _Align(horizontal='center', vertical='center')
+        h = ws.cell(row=2, column=i)
+        h.font = hint_font
+        h.fill = hint_fill
+    widths = [22, 14, 22, 18, 20, 36, 10, 10, 12, 22]
+    for i, w in enumerate(widths, 1):
+        col_letter = chr(64 + i) if i <= 26 else 'A' + chr(64 + i - 26)
+        ws.column_dimensions[col_letter].width = w
+
+
+@bp.route('/api/devices/import-template', methods=['GET'])
+@role_required('admin', 'service')
+def device_import_template():
+    """多 sheet 模板, 每个产品类型一个 sheet, 必填字段红底标记."""
+    wb = _Workbook()
+    # 删掉默认 sheet
+    wb.remove(wb.active)
+
+    pts = _ProductType.query.filter(
+        _ProductType.deleted_at.is_(None)
+    ).order_by(_ProductType.product_type, _ProductType.id).all()
+
+    by_type = {}
+    caps_by_type = {}
+    for p in pts:
+        by_type.setdefault(p.product_type, []).append(p.model or p.name)
+        caps_by_type.setdefault(p.product_type, set()).update(p.capabilities or [])
+
+    if not by_type:
+        ws = wb.create_sheet('请先添加产品类型')
+        ws.append(['产品库为空, 请先在产品类型库添加型号后再下载模板'])
+    else:
+        for type_name, models in by_type.items():
+            ws = wb.create_sheet(type_name[:31])  # excel sheet 名最多 31 字符
+            req = _required_for_type(caps_by_type[type_name])
+            _write_sheet(ws, type_name, models, req)
+
+    from datetime import datetime
+    ts = datetime.now().strftime('%Y%m%d%H%M%S')
+    return _xlsx_response(wb, f'设备白名单导入模板_{ts}.xlsx')
+
+
+@bp.route('/api/devices/export', methods=['GET'])
+@role_required('admin', 'service')
+def device_export():
+    """导出当前白名单 (复用 list_devices 的过滤参数)."""
+    q = Device.query.filter(Device.deleted_at.is_(None))
+    q = apply_project_scope(q, Device.project_id)
+    if request.args.get('project_id'):
+        q = q.filter_by(project_id=int(request.args['project_id']))
+    if request.args.get('type'):
+        q = q.filter_by(device_type=request.args['type'])
+    if request.args.get('status'):
+        q = q.filter_by(status=request.args['status'])
+
+    devices = q.order_by(Device.id.asc()).limit(10000).all()
+    pt_map = {p.id: p for p in _ProductType.query.filter(
+        _ProductType.deleted_at.is_(None)).all()}
+
+    rows = []
+    for d in devices:
+        pt = pt_map.get(d.device_type_id)
+        rows.append({
+            'name':       d.name,
+            'type':       d.device_type or '',
+            'model':      pt.model if pt else '',
+            'device_ip':  d.device_ip or '',
+            'status':     d.status or '',
+            'location':   d.location or '',
+            'remark':     d.remark or '',
+            'created_at': d.created_at.strftime('%Y-%m-%d %H:%M:%S') if d.created_at else '',
+        })
+
+    columns = [
+        ('设备名称', 'name'),
+        ('设备类型', 'type'),
+        ('产品型号', 'model'),
+        ('设备 IP', 'device_ip'),
+        ('状态',     'status'),
+        ('位置描述', 'location'),
+        ('备注',     'remark'),
+        ('创建时间', 'created_at'),
+    ]
+    from datetime import datetime
+    ts = datetime.now().strftime('%Y%m%d%H%M%S')
+    return _export_xlsx(columns, rows, filename=f'设备白名单_{ts}.xlsx',
+                        sheet_name='白名单')
+
+
+@bp.route('/api/devices/import', methods=['POST'])
+@role_required('admin', 'service')
+def device_import():
+    """多 sheet 批量导入. 每个 sheet 名 = device_type, 列按 _BASE_COLS 对齐.
+
+    返回 { created, restored, skipped, errors:[{sheet,row,alias,ip,message}] }
+    校验顺序: 设备类型(sheet 名) → 产品型号 → 设备别名 → capability-driven 其它必填
+    冲突策略:
+      - 别名命中活跃设备 → 跳过 + 报告
+      - IP 命中活跃设备 → 跳过 + 报告
+      - IP 命中软删除同 type → 恢复
+      - 校验失败 → 跳过 + 报告
+    """
+    f = request.files.get('file')
+    if not f:
+        return jsonify({'error': '请上传 xlsx 文件'}), 400
+
+    try:
+        wb = _load_workbook(f, read_only=True, data_only=True)
+    except Exception as e:
+        return jsonify({'error': f'文件解析失败: {e}'}), 400
+
+    proj_id = request.args.get('project_id', type=int)
+    if not proj_id:
+        return jsonify({'error': '缺少 project_id 查询参数'}), 400
+
+    pts = _ProductType.query.filter(_ProductType.deleted_at.is_(None)).all()
+    pt_by_type = {}
+    pt_by_type_model = {}
+    caps_by_type = {}
+    for pt in pts:
+        pt_by_type.setdefault(pt.product_type, pt)
+        if pt.model:
+            pt_by_type_model[(pt.product_type, pt.model)] = pt
+        caps_by_type.setdefault(pt.product_type, set()).update(pt.capabilities or [])
+
+    base_keys = [c[1] for c in _BASE_COLS]
+
+    created = 0
+    restored = 0
+    skipped = 0
+    errors = []
+    import uuid as _uuid
+    from sqlalchemy.exc import IntegrityError as _IE
+
+    for ws in wb.worksheets:
+        type_from_sheet = ws.title.strip()
+        # 跳过提示用 sheet
+        if type_from_sheet not in pt_by_type:
+            continue
+        caps = caps_by_type.get(type_from_sheet, set())
+        required_keys = _required_for_type(caps)
+
+        rows_iter = ws.iter_rows(values_only=True)
+        try:
+            header = next(rows_iter)
+        except StopIteration:
+            continue
+        header = [str(h or '').strip() for h in header]
+        expected = [c[0] for c in _BASE_COLS]
+        if header[:len(expected)] != expected:
+            errors.append({'sheet': ws.title, 'row': 1, 'alias': '', 'ip': '',
+                           'message': f'sheet 表头不匹配, 跳过整个 sheet'})
+            continue
+
+        row_idx = 1
+        for raw in rows_iter:
+            row_idx += 1
+            if raw is None:
+                continue
+            cells = [str(c or '').strip() for c in (raw + (None,) * len(_BASE_COLS))[:len(_BASE_COLS)]]
+            if not any(cells):
+                continue
+            if cells[0].startswith('必填') or cells[0].startswith('可选'):
+                continue
+            if cells[0].startswith('示例'):
+                continue
+
+            row = dict(zip(base_keys, cells))
+            # sheet 名兜底 device_type (用户可能没填)
+            if not row.get('device_type'):
+                row['device_type'] = type_from_sheet
+            elif row['device_type'] != type_from_sheet:
+                row['device_type'] = type_from_sheet  # sheet 为准
+
+            alias = (row.get('name') or '').strip()
+            model_name = (row.get('model_name') or '').strip()
+            dev_ip = (row.get('device_ip') or '').strip() or None
+            parent_alias = (row.get('parent_alias') or '').strip()
+            ble_uuid = (row.get('ble_uuid') or '').strip() or None
+            major_s = (row.get('major') or '').strip()
+            minor_s = (row.get('minor') or '').strip()
+            tx_s = (row.get('tx_power') or '').strip()
+            mac = (row.get('mac_address') or '').strip() or None
+
+            ctx = {'sheet': ws.title, 'row': row_idx, 'alias': alias, 'ip': dev_ip}
+
+            # 1) 必填三件套: type / model / alias
+            if not alias:
+                errors.append({**ctx, 'message': '设备别名必填'})
+                skipped += 1; continue
+            if not model_name:
+                errors.append({**ctx, 'message': '产品型号必填'})
+                skipped += 1; continue
+            pt = pt_by_type_model.get((type_from_sheet, model_name))
+            if not pt:
+                errors.append({**ctx, 'message': f'产品型号 "{model_name}" 不在产品库 "{type_from_sheet}" 类目中'})
+                skipped += 1; continue
+
+            # 2) capability-driven 必填
+            if 'driver_managed' in caps and not dev_ip:
+                errors.append({**ctx, 'message': '该型号网关托管, 设备 IP 必填'})
+                skipped += 1; continue
+            if 'ble_locator' in caps:
+                if not ble_uuid:
+                    errors.append({**ctx, 'message': 'BLE 信标 UUID 必填'})
+                    skipped += 1; continue
+                import re as _re
+                if not _re.match(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$', ble_uuid):
+                    errors.append({**ctx, 'message': 'UUID 格式不正确, 应为 8-4-4-4-12'})
+                    skipped += 1; continue
+                if not major_s or not minor_s:
+                    errors.append({**ctx, 'message': 'BLE 信标 Major/Minor 必填'})
+                    skipped += 1; continue
+            major = int(major_s) if major_s else None
+            minor = int(minor_s) if minor_s else None
+            tx_power = int(tx_s) if tx_s else (-56 if 'ble_locator' in caps else None)
+
+            # 3) 别名查重 (项目内)
+            dup_a = Device.query.filter(
+                Device.project_id == proj_id,
+                Device.name == alias,
+                Device.deleted_at.is_(None),
+            ).first()
+            if dup_a:
+                errors.append({**ctx, 'message': f'别名「{alias}」已存在 (id={dup_a.id})'})
+                skipped += 1
+                _log_op(proj_id, dup_a, 'import_skip', 'conflict',
+                        detail=f'sheet={ws.title} row={row_idx} 别名冲突')
+                continue
+
+            # 4) IP 查重
+            if dev_ip:
+                active = Device.query.filter(
+                    Device.project_id == proj_id,
+                    Device.device_ip == dev_ip,
+                    Device.deleted_at.is_(None),
+                ).first()
+                if active:
+                    errors.append({**ctx, 'message': f'IP 已被「{active.name}」占用'})
+                    skipped += 1
+                    _log_op(proj_id, active, 'import_skip', 'conflict',
+                            detail=f'sheet={ws.title} row={row_idx} IP 冲突')
+                    continue
+                soft = Device.query.filter(
+                    Device.project_id == proj_id,
+                    Device.device_ip == dev_ip,
+                    Device.device_type == type_from_sheet,
+                    Device.deleted_at.isnot(None),
+                ).first()
+                if soft:
+                    soft.deleted_at = None
+                    soft.name = alias
+                    soft.device_type_id = pt.id
+                    soft.major = major
+                    soft.minor = minor
+                    soft.tx_power = tx_power
+                    soft.mac_address = mac
+                    soft.ble_uuid = ble_uuid
+                    try:
+                        db.session.commit()
+                        restored += 1
+                        _log_op(proj_id, soft, 'import', 'success',
+                                detail=f'sheet={ws.title} row={row_idx} 恢复软删除')
+                    except _IE as e:
+                        db.session.rollback()
+                        errors.append({**ctx, 'message': f'恢复失败: {e}'})
+                        skipped += 1
+                    continue
+
+            # 5) parent_alias → parent_id
+            parent_id = None
+            if parent_alias:
+                par = Device.query.filter(
+                    Device.project_id == proj_id,
+                    Device.name == parent_alias,
+                    Device.deleted_at.is_(None),
+                ).first()
+                if not par:
+                    errors.append({**ctx, 'message': f'上级近端机「{parent_alias}」不存在'})
+                    skipped += 1; continue
+                parent_id = par.id
+
+            d = Device(
+                name=alias,
+                device_type=type_from_sheet,
+                device_type_id=pt.id,
+                device_ip=dev_ip,
+                project_id=proj_id,
+                status='offline',
+                source='manual_managed',
+                device_code=_uuid.uuid4().hex,
+                device_image='radio',
+                major=major, minor=minor, tx_power=tx_power,
+                mac_address=mac, ble_uuid=ble_uuid,
+                parent_id=parent_id,
+            )
+            db.session.add(d)
+            try:
+                db.session.commit()
+                created += 1
+                _log_op(proj_id, d, 'import', 'success',
+                        detail=f'sheet={ws.title} row={row_idx}')
+            except _IE as e:
+                db.session.rollback()
+                err_msg = str(getattr(e, 'orig', e))
+                errors.append({**ctx, 'message': err_msg})
+                skipped += 1
+                _log_op(proj_id, None, 'import', 'failed',
+                        detail=f'sheet={ws.title} row={row_idx} {alias}: {err_msg}')
+
+    return jsonify({
+        'created':  created,
+        'restored': restored,
+        'skipped':  skipped,
+        'total':    created + restored + skipped,
+        'errors':   errors,
+    })
+
+
+
+@bp.route('/api/device-op-logs', methods=['GET'])
+@role_required('admin', 'service')
+def list_device_op_logs():
+    q = DeviceOpLog.query
+    pid = request.args.get('project_id', type=int)
+    if pid:
+        q = q.filter(DeviceOpLog.project_id == pid)
+    act = request.args.get('action')
+    if act:
+        q = q.filter(DeviceOpLog.action == act)
+    since = request.args.get('since')
+    if since:
+        try:
+            from datetime import datetime as _dt
+            q = q.filter(DeviceOpLog.created_at >= _dt.fromisoformat(since))
+        except ValueError:
+            pass
+    limit = min(request.args.get('limit', 200, type=int), 1000)
+    rows = q.order_by(DeviceOpLog.created_at.desc()).limit(limit).all()
+    return jsonify([r.to_dict() for r in rows])
+

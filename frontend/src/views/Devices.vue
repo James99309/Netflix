@@ -65,6 +65,20 @@
                     @click="confirmBatchDelete">
               <Trash2 :size="14" /> 批量删除 ({{ selectedDeviceIds.length }})
             </button>
+            <button class="ctrl ctrl-ghost" @click="openOpLog">
+              <History :size="14" /> 操作记录
+            </button>
+            <button class="ctrl ctrl-ghost" @click="exportDevices" :disabled="exporting">
+              <Download :size="14" /> {{ exporting ? '导出中…' : '导出' }}
+            </button>
+            <button class="ctrl ctrl-ghost" @click="downloadImportTemplate">
+              <FileDown :size="14" /> 导入模板
+            </button>
+            <button class="ctrl ctrl-ghost" @click="triggerImport" :disabled="importing">
+              <Upload :size="14" /> {{ importing ? '导入中…' : '导入' }}
+            </button>
+            <input ref="importFileInput" type="file" accept=".xlsx" style="display:none"
+                   @change="onImportFileSelected" />
             <button class="ctrl ctrl-primary" @click="openDeviceDialog()">
               <Plus :size="14" /> 新增设备
             </button>
@@ -129,7 +143,7 @@
                      @change="toggleSelectAllDevices" />
             </th>
             <th class="col-seq">#</th>
-            <th class="col-name">设备名称</th>
+            <th class="col-name">设备别名</th>
             <th class="col-type">类型</th>
             <th class="col-model">产品型号</th>
             <th class="col-brand">品牌</th>
@@ -275,6 +289,98 @@
     </template>
   </PageLayout>
 
+  <!-- 导入结果 dialog -->
+  <Teleport to="body">
+    <Transition name="fade">
+      <div v-if="importResultVisible" class="dlg-mask" @click="importResultVisible=false" />
+    </Transition>
+    <Transition name="zoom">
+      <div v-if="importResultVisible" class="dlg-panel dlg-import" role="dialog">
+        <header class="dlg-header">
+          <h3>导入结果</h3>
+          <button class="icon-btn" @click="importResultVisible=false"><X :size="18" /></button>
+        </header>
+        <div class="dlg-body" v-if="importResult">
+          <div class="ir-summary">
+            <div class="ir-stat ir-stat-ok">
+              <div class="ir-num">{{ importResult.created }}</div>
+              <div class="ir-label">成功新建</div>
+            </div>
+            <div class="ir-stat ir-stat-info">
+              <div class="ir-num">{{ importResult.restored }}</div>
+              <div class="ir-label">恢复软删除</div>
+            </div>
+            <div class="ir-stat ir-stat-warn">
+              <div class="ir-num">{{ importResult.skipped }}</div>
+              <div class="ir-label">跳过</div>
+            </div>
+          </div>
+          <div v-if="importResult.errors && importResult.errors.length" class="ir-errors">
+            <div class="ir-errors-title">跳过明细</div>
+            <table class="ir-table">
+              <thead>
+                <tr><th>Sheet</th><th>行</th><th>别名</th><th>IP</th><th>原因</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="(er, i) in importResult.errors" :key="i">
+                  <td>{{ er.sheet || '-' }}</td>
+                  <td class="mono">{{ er.row }}</td>
+                  <td>{{ er.alias || '-' }}</td>
+                  <td class="mono">{{ er.ip || '-' }}</td>
+                  <td class="ir-msg">{{ er.message }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <footer class="dlg-footer">
+          <button class="ctrl ctrl-ghost" @click="importResultVisible=false">关闭</button>
+        </footer>
+      </div>
+    </Transition>
+  </Teleport>
+
+  <!-- 操作记录 dialog -->
+  <Teleport to="body">
+    <Transition name="fade">
+      <div v-if="opLogVisible" class="dlg-mask" @click="opLogVisible=false" />
+    </Transition>
+    <Transition name="zoom">
+      <div v-if="opLogVisible" class="dlg-panel dlg-oplog" role="dialog">
+        <header class="dlg-header">
+          <h3>设备白名单 · 操作记录</h3>
+          <button class="icon-btn" @click="opLogVisible=false"><X :size="18" /></button>
+        </header>
+        <div class="dlg-body">
+          <div v-if="opLogLoading" class="dlg-loading">加载中…</div>
+          <table v-else-if="opLogList.length" class="ir-table">
+            <thead>
+              <tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th><th>详情</th><th>操作人</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in opLogList" :key="r.id">
+                <td class="mono ts-col">{{ fmtTs(r.created_at) }}</td>
+                <td><span class="op-pill" :class="'op-'+r.action">{{ actionLabel(r.action) }}</span></td>
+                <td>
+                  <div class="alias">{{ r.device_alias || '-' }}</div>
+                  <div class="sub mono" v-if="r.device_ip">{{ r.device_ip }}</div>
+                </td>
+                <td><span class="op-pill" :class="'res-'+r.result">{{ resultLabel(r.result) }}</span></td>
+                <td class="ir-msg">{{ r.detail || '-' }}</td>
+                <td class="mono sub">{{ r.operator || '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-else class="dlg-empty">暂无记录</div>
+        </div>
+        <footer class="dlg-footer">
+          <button class="ctrl ctrl-ghost" @click="openOpLog">刷新</button>
+          <button class="ctrl ctrl-ghost" @click="opLogVisible=false">关闭</button>
+        </footer>
+      </div>
+    </Transition>
+  </Teleport>
+
   <DeviceDrawer
     v-model:visible="dialogVisible"
     :editing="editingDevice"
@@ -282,6 +388,7 @@
     :product-types="cachedProductTypes"
     :floors="cachedFloors"
     :type-options="DEVICE_TYPES_RAW"
+    :all-devices="allDevices"
     :project-id="projectStore.currentProjectId"
     :prefill="dialogPrefill"
     @saved="onDeviceSaved" />
@@ -291,6 +398,7 @@
     :device="detailDevice"
     :areas="cachedAreas"
     :systems="projectStore.systems"
+    :product-types="cachedProductTypes"
     @edit="openDeviceDialog" />
 
   <RejectedAttemptDetailDrawer
@@ -356,11 +464,12 @@
 <script setup>
 import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api } from '../api'
+import { api, download } from '../api'
 import {
   Plus, X, HardDrive, Crosshair, Check, Cpu, Pencil,
   Search, RotateCcw, ListChecks, ShieldAlert, ShieldCheck,
   AlertTriangle, ChevronRight, Eye, Trash2, Sparkles,
+  Download, Upload, FileDown, History,
 } from 'lucide-vue-next'
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
@@ -380,11 +489,27 @@ const router = useRouter()
 const projectStore = useProjectStore()
 
 // === 类型枚举 (Sprint H.5+H.6) ===
-const DEVICE_TYPES_RAW = ['信道机', '近端机', '远端机', '对讲机', '蓝牙标签', 'RF天线', '定位天线']
-const TYPE_FILTER_OPTIONS = [
-  { value: '', label: '全部类型' },
-  ...DEVICE_TYPES_RAW.map(t => ({ value: t, label: t })),
-]
+// H.7+: DEVICE_TYPES_RAW 派生自产品库 distinct product_type, 顺序对齐数据
+const DEVICE_TYPES_RAW = computed(() => {
+  const set = new Set()
+  for (const p of (cachedProductTypes.value || [])) {
+    if (p && p.product_type) set.add(p.product_type)
+  }
+  return Array.from(set).sort()
+})
+
+// H.7+: 类型筛选只展示白名单实际存在的类型 (空白名单时只剩"全部类型")
+const TYPE_FILTER_OPTIONS = computed(() => {
+  const set = new Set()
+  for (const d of allDevices.value) {
+    if (d && d.type) set.add(d.type)
+  }
+  const opts = [{ value: '', label: '全部类型' }]
+  for (const t of Array.from(set).sort()) {
+    opts.push({ value: t, label: t })
+  }
+  return opts
+})
 
 const STATUS_LABELS = { online: '在线', offline: '离线', alert: '告警', pending: '待确认' }
 const STATUS_FILTER_OPTIONS = [
@@ -601,16 +726,17 @@ function openDeviceDialog(device = null, prefill = null) {
 }
 
 async function onDeviceSaved() {
+  // 在第一个 await 前 capture — watch(dialogVisible) 会在 loadDevices() 期间清掉 pendingPromoteRecord
+  const promoteRec = pendingPromoteRecord.value
   await loadDevices()
-  if (pendingPromoteRecord.value) {
+  if (promoteRec) {
     try {
-      await api.patch(`/api/edge-rejected-attempts/${pendingPromoteRecord.value.id}/status`,
+      await api.patch(`/api/edge-rejected-attempts/${promoteRec.id}/status`,
                       { status: 'promoted' })
-      const rec = rejected.value.find(x => x.id === pendingPromoteRecord.value.id)
+      const rec = rejected.value.find(x => x.id === promoteRec.id)
       if (rec) rec.status = 'promoted'
     } catch (e) { console.error('mark promoted failed', e) }
   }
-  // pendingPromoteRecord 在 watch dialogVisible 里清, 别在这清
 }
 
 // 抽屉关闭后, 如果是从陌生访问来的, 切回 stranger tab (无论保存与否)
@@ -687,8 +813,13 @@ function isUnread(r) {
   return r && r.status === 'pending' && !r.viewed_at
 }
 
+// IPs that are already in the device whitelist
+const whitelistIPs = computed(() => new Set(allDevices.value.map(d => d.device_ip)))
+
 const filteredRejected = computed(() => {
   let list = rejected.value
+  // 已转正且白名单中已有对应设备 → 隐藏; 设备删除后 allDevices 更新则自动重现
+  list = list.filter(r => !(r.status === 'promoted' && whitelistIPs.value.has(r.ip)))
   if (strangerFilters.statusGroup === 'unread') list = list.filter(isUnread)
   // 'promoted' / 'dismissed' 已经在后端过滤 (loadRejected 时按 status 拉)
   const kw = strangerFilters.search.trim().toLowerCase()
@@ -1343,6 +1474,98 @@ async function confirmLocationSave() {
     console.error('保存位置失败', e)
   }
 }
+// === 白名单 导入/导出/模板下载 + 操作记录 ===
+const importResultVisible = ref(false)
+const importResult = ref(null)
+const opLogVisible = ref(false)
+const opLogList = ref([])
+const opLogLoading = ref(false)
+
+async function openOpLog() {
+  opLogVisible.value = true
+  opLogLoading.value = true
+  try {
+    const pid = projectStore.currentProjectId
+    const qs = pid ? `?project_id=${pid}&limit=200` : '?limit=200'
+    opLogList.value = await api.get('/api/device-op-logs' + qs)
+  } catch (e) {
+    opLogList.value = []
+  } finally { opLogLoading.value = false }
+}
+
+function fmtTs(s) {
+  if (!s) return ''
+  return new Date(s).toLocaleString('zh-CN', { hour12: false })
+}
+
+function actionLabel(a) {
+  return ({
+    create: '新增', update: '编辑', delete: '删除', restore: '恢复',
+    'import': '导入', import_skip: '导入跳过',
+  })[a] || a
+}
+
+function resultLabel(r) {
+  return ({ success: '成功', conflict: '冲突', failed: '失败' })[r] || r
+}
+
+const exporting = ref(false)
+const importing = ref(false)
+const importFileInput = ref(null)
+
+async function exportDevices() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const params = new URLSearchParams()
+    if (projectStore.currentProjectId) params.append('project_id', projectStore.currentProjectId)
+    if (filters.type) params.append('type', filters.type)
+    if (filters.status) params.append('status', filters.status)
+    await download('/api/devices/export' + (params.toString() ? '?' + params : ''))
+  } catch (e) {
+    alert(e.message || '导出失败')
+  } finally { exporting.value = false }
+}
+
+async function downloadImportTemplate() {
+  try {
+    await download('/api/devices/import-template')
+  } catch (e) {
+    alert(e.message || '模板下载失败')
+  }
+}
+
+function triggerImport() {
+  if (importing.value) return
+  if (!projectStore.currentProjectId) {
+    alert('请先选择项目再导入')
+    return
+  }
+  importFileInput.value && importFileInput.value.click()
+}
+
+async function onImportFileSelected(e) {
+  const file = e.target.files && e.target.files[0]
+  e.target.value = ''  // 允许重复导入同一文件
+  if (!file) return
+  importing.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', file)
+    const url = '/api/devices/import?project_id=' + projectStore.currentProjectId
+    const result = await api.upload(url, fd)
+    showImportResult(result)
+    await loadDevices()
+  } catch (err) {
+    alert('导入失败: ' + (err.message || ''))
+  } finally { importing.value = false }
+}
+
+function showImportResult(r) {
+  importResult.value = r
+  importResultVisible.value = true
+}
+
 onMounted(async () => {
   try { capDict.value = await api.get('/api/capabilities') } catch { capDict.value = [] }
   loadFloors()
@@ -1821,4 +2044,90 @@ onMounted(async () => {
   padding: 8px 16px; box-shadow: var(--shadow-panel);
   font-size: 12px; font-family: var(--font-num); color: var(--text-2);
 }
+/* H.7+ #4: 导入结果 + 操作记录 dialog */
+.dlg-mask {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+  backdrop-filter: blur(4px); z-index: 600;
+}
+.dlg-panel {
+  position: fixed; top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  background: #fff; border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.18);
+  display: flex; flex-direction: column;
+  z-index: 601; overflow: hidden;
+  width: 920px; max-width: 94vw; max-height: 90vh;
+}
+.dlg-import { width: 880px; }
+.dlg-oplog { width: 1100px; max-width: 96vw; }
+.dlg-header {
+  flex-shrink: 0;
+  padding: 14px 20px; border-bottom: 1px solid #e5e7eb;
+  display: flex; justify-content: space-between; align-items: center;
+}
+.dlg-header h3 { font-size: 15px; font-weight: 600; }
+.icon-btn {
+  width: 28px; height: 28px; border: none; background: none;
+  border-radius: 4px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+}
+.icon-btn:hover { background: #f3f4f6; }
+.dlg-body { flex: 1; overflow-y: auto; padding: 20px; }
+.dlg-footer {
+  flex-shrink: 0; padding: 12px 20px;
+  border-top: 1px solid #e5e7eb;
+  display: flex; justify-content: flex-end; gap: 8px;
+  background: #fff;
+}
+.dlg-loading, .dlg-empty {
+  padding: 60px 0; text-align: center; color: #9ca3af;
+}
+
+/* 导入结果统计 */
+.ir-summary {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 12px; margin-bottom: 16px;
+}
+.ir-stat {
+  padding: 14px 16px; border-radius: 6px;
+  border: 1px solid #e5e7eb;
+}
+.ir-stat-ok   { background: #ecfdf5; border-color: #a7f3d0; }
+.ir-stat-info { background: #eff6ff; border-color: #bfdbfe; }
+.ir-stat-warn { background: #fffbeb; border-color: #fde68a; }
+.ir-num { font-size: 24px; font-weight: 600; color: #111827; }
+.ir-label { font-size: 12px; color: #6b7280; margin-top: 2px; }
+.ir-errors-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+
+.ir-table {
+  width: 100%; border-collapse: collapse; font-size: 13px;
+}
+.ir-table th {
+  text-align: left; padding: 8px 10px;
+  background: #f9fafb; border-bottom: 1px solid #e5e7eb;
+  font-weight: 500; color: #6b7280;
+  position: sticky; top: 0;
+}
+.ir-table td {
+  padding: 8px 10px; border-bottom: 1px solid #f3f4f6;
+  vertical-align: top;
+}
+.ir-msg { color: #b91c1c; }
+.alias { font-weight: 500; }
+.sub { color: #9ca3af; font-size: 12px; }
+.ts-col { white-space: nowrap; }
+
+.op-pill {
+  display: inline-block; padding: 2px 8px;
+  border-radius: 10px; font-size: 11px; font-weight: 500;
+}
+.op-create   { background: #ecfdf5; color: #047857; }
+.op-update   { background: #eff6ff; color: #1d4ed8; }
+.op-delete   { background: #fef2f2; color: #b91c1c; }
+.op-restore  { background: #f5f3ff; color: #6d28d9; }
+.op-import       { background: #ecfdf5; color: #047857; }
+.op-import_skip  { background: #fffbeb; color: #b45309; }
+.res-success  { background: #ecfdf5; color: #047857; }
+.res-conflict { background: #fffbeb; color: #b45309; }
+.res-failed   { background: #fef2f2; color: #b91c1c; }
 </style>

@@ -20,7 +20,8 @@
           <button class="btn-icon" @click="close"><X :size="18" /></button>
         </header>
 
-        <form class="drawer-body" @submit.prevent="handleSave">
+        <form class="drawer-form" @submit.prevent="handleSave">
+          <div class="drawer-body">
           <!-- 设备类型 -->
           <div class="form-row">
             <label>设备类型</label>
@@ -93,6 +94,8 @@
             <label>产品描述</label>
             <textarea v-model="form.description" class="ctrl-textarea" rows="3" placeholder="输入产品描述"></textarea>
           </div>
+
+          </div><!-- /drawer-body -->
 
           <!-- error -->
           <div class="form-error" v-if="formError">{{ formError }}</div>
@@ -265,15 +268,23 @@ async function handleSave() {
 }
 .btn-icon:hover { background: var(--surface); color: var(--text); }
 
+.drawer-form {
+  flex: 1;
+  display: flex; flex-direction: column;
+  min-height: 0;
+}
 .drawer-body {
   flex: 1; overflow-y: auto; padding: 20px;
   display: flex; flex-direction: column; gap: 0;
 }
 .drawer-footer {
+  flex-shrink: 0;
+  padding: 12px 20px;
   display: flex; justify-content: flex-end; gap: 12px;
-  padding-top: 20px; margin-top: 8px;
   border-top: 1px solid var(--border-light);
+  background: var(--white);
 }
+.form-error { margin: 0 20px 8px; flex-shrink: 0; }
 
 .form-row { margin-bottom: 18px; }
 .form-row label {

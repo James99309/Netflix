@@ -1,6 +1,6 @@
 <template>
-  <div class="nf-select" :class="{ open, compact }" ref="root">
-    <button type="button" class="nf-select-trigger" @click="open = !open">
+  <div class="nf-select" :class="{ open, compact, disabled }" ref="root">
+    <button type="button" class="nf-select-trigger" :disabled="disabled" @click="onToggle">
       <span class="nf-select-value">{{ displayLabel }}</span>
       <ChevronDown :size="16" class="nf-select-arrow" />
     </button>
@@ -30,6 +30,7 @@ const props = defineProps({
   options: { type: Array, required: true }, // [{ value, label }]
   placeholder: { type: String, default: '请选择' },
   compact: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['update:modelValue'])
@@ -42,7 +43,13 @@ const displayLabel = computed(() => {
   return opt ? opt.label : props.placeholder
 })
 
+function onToggle() {
+  if (props.disabled) return
+  open.value = !open.value
+}
+
 function select(opt) {
+  if (props.disabled) return
   emit('update:modelValue', opt.value)
   open.value = false
 }
@@ -174,4 +181,15 @@ html.dark .nf-select-dropdown {
   opacity: 0;
   transform: translateY(-4px);
 }
+/* H.7+: disabled 状态 */
+.nf-select.disabled .nf-select-trigger {
+  background: #f3f4f6;
+  color: #9ca3af;
+  cursor: not-allowed;
+  border-color: #e5e7eb;
+}
+.nf-select.disabled .nf-select-trigger:hover {
+  border-color: #e5e7eb;
+}
+.nf-select.disabled .nf-select-arrow { opacity: 0.4; }
 </style>

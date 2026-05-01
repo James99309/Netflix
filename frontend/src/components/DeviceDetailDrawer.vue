@@ -59,8 +59,12 @@
                       </dd>
                     </div>
                     <div class="detail-item detail-item-wide">
-                      <dt>备注</dt>
-                      <dd>{{ device.remark || '—' }}</dd>
+                      <dt>产品规格</dt>
+                      <dd class="pre-line">{{ productTypeInfo?.spec || '—' }}</dd>
+                    </div>
+                    <div class="detail-item detail-item-wide">
+                      <dt>产品描述</dt>
+                      <dd class="pre-line">{{ productTypeInfo?.description || '—' }}</dd>
                     </div>
                   </dl>
                 </section>
@@ -339,6 +343,13 @@ const props = defineProps({
   device: { type: Object, default: null },
   areas: { type: Array, default: () => [] },
   systems: { type: Array, default: () => [] },
+  productTypes: { type: Array, default: () => [] },
+})
+
+// 当前设备绑定的产品型号 (用于派生规格/描述)
+const productTypeInfo = computed(() => {
+  if (!props.device || !props.device.product_type_id) return null
+  return (props.productTypes || []).find(p => p.id === props.device.product_type_id) || null
 })
 
 const emit = defineEmits(['update:visible', 'edit'])
@@ -738,4 +749,5 @@ function handleEdit() { emit('edit', props.device); emit('update:visible', false
 .drawer-slide-leave-active { transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1); }
 .drawer-slide-enter-from,
 .drawer-slide-leave-to { transform: translateX(100%); }
+.pre-line { white-space: pre-wrap; word-break: break-all; line-height: 1.5; }
 </style>

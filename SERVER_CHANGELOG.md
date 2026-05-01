@@ -12,6 +12,108 @@
 
 ---
 
+## 2026-05-01 (pending) Sprint H.7+ 设备管理迭代 — 别名身份 + 多 sheet IO + 操作记录
+
+**抓手**: 把"设备身份"从 IP 单维升级为「项目内 (alias, IP) 双维」, 拉通产品库与白名单的 spec/description, 给白名单建立完整的导入/导出/操作记录闭环.
+
+### 一、契约与数据层
+
+#### 1.1 数据库迁移 (自动)
+| 抓手 | 动作 |
+|------|------|
+| `uq_proj_ip` 软删除豁免 | 替换全表唯一约束为 `partial unique index WHERE deleted_at IS NULL AND device_ip IS NOT NULL` (复用 IP) |
+| `uq_proj_alias` | 新增 `partial unique index ON devices(project_id, name) WHERE deleted_at IS NULL` |
+| `devices.ble_uuid` | 新列 `VARCHAR(36)` (iBeacon UUID 8-4-4-4-12) |
+| `device_op_logs` 表 | 新表: 时间/动作/对象/结果/操作人, 索引 `(project_id, created_at DESC)` |
+
+#### 1.2 数据清洗
+- 产品库 `product_types.name` 批量去尾部技术参数 (regex `\s+\d.*$`), **62 行更新**, 例: `DMR数字智能信道机 350MHz 25W` → `DMR数字智能信道机`
+- 新增产品类型 `信标 / iBeacon-01` (capabilities=[ble_locator, fixed_position])
+
+#### 1.3 类型校验放开
+- `_validate_device_type` 改 no-op, 删硬编码 `ALLOWED_DEVICE_TYPES` 7 元枚举, 信任前端必选+产品库 distinct (避免新增类型受限)
+
+### 二、API 新端点 / 改造
+
+| 方法 | 路径 | 用途 |
+|------|------|------|
+| POST | `/api/devices/swap-ips` | 原子 IP 互换 (利用 partial index 临时 NULL 过桥) |
+| GET  | `/api/devices/import-template` | **多 sheet** 模板, 每 product_type 一 sheet, capability-driven 必填红底 |
+| POST | `/api/devices/import` | **多 sheet** 解析, sheet 名 = device_type, 别名优先校验, capability 必填校验, 冲突跳过+原因记录 |
+| GET  | `/api/devices/export` | 当前白名单 xlsx (复用 list 过滤参数) |
+| GET  | `/api/device-op-logs` | 操作记录时间倒序 (project_id / action / since 过滤) |
+| PUT  | `/api/devices/<id>` | 加 `alias_conflict` / `ip_conflict` 结构化 409 (前端可识别走互换流程) |
+| POST | `/api/devices` | 别名主动探测 + 恢复语义加 device_type 匹配 (防跨类型误恢复) |
+
+### 三、前端改造
+
+#### 3.1 DeviceDrawer.vue
+- 字段顺序: **设备类型 → 产品型号 → 设备别名** (产品型号必选)
+- 设备名称语义改为**设备别名** (项目内唯一, 区分同型号多台)
+- 编辑模式 disabled: 类型/型号/别名 (NfSelect 加 `disabled` prop + `ctrl-input:disabled` 视觉)
+- 移除字段: 状态 (运行时由网关闭环) / 位置描述 / 室内位置区 / 移动定位提示 / 备注
+- 新增字段: BLE UUID (8-4-4-4-12 必填+格式校验, ble_locator), RSSI 默认 -56, 远端机 parent_id 下拉 (按近端机别名)
+- 产品规格 / 产品描述 只读面板 (来源 productType.spec/description)
+- 设置位置占位按钮 (转正流程改为蓝色提示框, 引导去详情设置)
+- 互换 IP 流程: 编辑 PUT 收 `ip_conflict` 弹 confirm, 点确认调 `/swap-ips`
+
+#### 3.2 DeviceDetailDrawer.vue
+- 备注 → **产品规格 + 产品描述** 双行 (来源 productType, 与 DeviceDrawer 同源)
+- 接 `productTypes` prop
+
+#### 3.3 Devices.vue (列表)
+- 工具栏: 操作记录 / 导出 / 导入模板 / 导入 4 按钮
+- 表格列名: 设备名称 → **设备别名**
+- 类型筛选改为基于 `allDevices` 的 computed (动态范围)
+- DEVICE_TYPES_RAW 改 computed (从产品库 distinct 派生)
+- 转正后通过 `whitelistIPs` 过滤, 已恢复设备从陌生列表自动消失
+- 修复 `onDeviceSaved` 异步竞态 (await 前 capture pendingPromoteRecord)
+- 两个新 dialog: **导入结果** (统计三色卡片 + 错误明细表), **操作记录** (动作 pill + 结果 pill + 时间倒序 200 条)
+
+#### 3.4 ProductTypeDrawer.vue
+- 脚部粘底修复: form 拆 `drawer-form` 包 `drawer-body`+`drawer-footer`, footer `flex-shrink:0`
+
+#### 3.5 NfSelect.vue (基础组件)
+- 加 `disabled` prop + onToggle guard + `select()` guard + `:class="{ disabled }"` 灰底视觉
+
+#### 3.6 api/index.js
+- 错误对象暴露 `err.status` + `err.data` (前端可识别后端结构化 409)
+
+### 四、业务行为改变
+
+| 场景 | 改前 | 改后 |
+|------|------|------|
+| 删除设备后同 IP 同类型再添加 | 409 IP 已存在 | 自动恢复软删除 (device_id 不变, 关联告警/录音/绑定连续) |
+| 删除设备后同 IP 不同类型添加 | 误恢复 (bug) | 新建 (恢复仅在 type 也匹配时触发) |
+| 编辑设备改 IP 命中其他活跃设备 | 500 | 结构化 409, 前端弹"是否互换" |
+| 同项目同名设备 | 允许 (隐患) | 409 alias_conflict, 前端友好提示 |
+| 转正后陌生列表 | 仍显示 | 自动隐藏 (基于 whitelistIPs 比对) |
+| 楼层未标定 scale 写 indoor_pos | 400 阻塞 | 放开 (scale 仅影响地图显示) |
+| 信道机/远端机/对讲机以外的产品类型 | 400 type enum 校验 | 放开 (信任产品库) |
+
+### 五、操作记录覆盖埋点
+- create_device → action=`create`, result=`success`
+- create_device 恢复路径 → action=`restore`
+- update_device → action=`update`
+- delete_device → action=`delete`
+- device_import 每行 → action=`import` (success / failed) 或 `import_skip` (conflict)
+- 操作人通过 JWT 推导, edge_gateway 标注为 `edge_gateway`
+
+### 六、产品类型库快照
+- 导出当前 84 行到 `exports/产品类型库_20260501_092624.xlsx` (本地同步副本)
+
+### 七、文件清单
+- 新增: `app/models/device_op_log.py`
+- 改动: `app/__init__.py` `app/models/device.py` `app/routes/devices.py` `frontend/src/api/index.js` `frontend/src/components/DeviceDrawer.vue` `frontend/src/components/DeviceDetailDrawer.vue` `frontend/src/components/NfSelect.vue` `frontend/src/components/ProductTypeDrawer.vue` `frontend/src/views/Devices.vue`
+
+### 验证方式
+- 浏览器: 编辑设备时 类型/型号/别名 三件灰底 + not-allowed 鼠标
+- DB: `\d+ devices` 含 `ble_uuid`; `\d device_op_logs` 表存在; `\di uq_proj_alias` partial index
+- API: `GET /api/device-op-logs` 返 200; `GET /api/devices/import-template` 多 sheet xlsx (每 product_type 一 sheet)
+- 前端 bundle hash 与 dist 一致 (curl + md5sum 对比)
+
+---
+
 ## 2026-04-28 23b3ef0 设备管理模块 Sprint A→D 全量上线
 
 **抓手**: 围绕"capability 标签系统"重构设备管理, 把后端字段、前端展示、设备生命周期 (待确认 → 转正) 拉通对齐.
