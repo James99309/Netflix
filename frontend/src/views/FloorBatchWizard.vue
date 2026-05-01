@@ -83,7 +83,7 @@
 
         <!-- 表格 (内部滚动) -->
         <div class="table-card scrollable">
-          <table class="data-table">
+          <table v-data-table="'floor-batch'" class="data-table">
             <colgroup>
               <col style="width:56px" />
               <col style="width:130px" />
@@ -3419,7 +3419,7 @@ async function onFinish() {
   flex: 1; min-height: 0;
   overflow: auto;
 }
-.data-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.data-table { width: max-content; min-width: 100%; border-collapse: collapse; table-layout: auto; }
 .data-table th, .data-table td {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 8px 12px; text-align: left; font-size: 13px;

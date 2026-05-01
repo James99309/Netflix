@@ -32,7 +32,7 @@
 
     <!-- Table -->
     <div class="table-card">
-      <table class="data-table">
+      <table v-data-table="'users'" class="data-table">
         <colgroup>
           <col style="width: 8%" />
           <col style="width: 16%" />
@@ -495,7 +495,7 @@ onMounted(async () => {
 }
 .data-table {
   width: 100%; border-collapse: collapse;
-  min-width: 960px; table-layout: fixed;
+  width: max-content; min-width: 100%; table-layout: auto;
 }
 .data-table thead th {
   padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 500;

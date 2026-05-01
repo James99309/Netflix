@@ -62,7 +62,7 @@
     </template>
 
     <div class="table-wrap">
-      <table class="t">
+      <table v-data-table="'gateways'" class="t">
         <thead>
           <tr>
             <th class="col-idx">#</th>
@@ -388,7 +388,7 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  table-layout: fixed;  /* 固定列宽:避免筛选后内容变化导致列宽跳动 */
+  table-layout: auto; /* H.7+ spec */
 }
 .t thead th {
   background: var(--surface);

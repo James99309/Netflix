@@ -1,17 +1,19 @@
-// H.7+ v2: 全局表格 directive — resize + tooltip + localStorage 持久化
+// H.7+ v3: 全局表格 directive — auto-wrap + resize + tooltip + localStorage 持久化
 //
 // 用法:
-//   <table v-data-table="'devices-whitelist'">  <!-- 传 key 启用持久化 -->
+//   <table v-data-table="'devices-whitelist'">  <!-- key 启用持久化 -->
 //   <table v-data-table>                        <!-- 不传 key 不持久化 -->
 //   <table v-data-table.no-resize>              <!-- 关闭 resize -->
 //   <table v-data-table.no-tip>                 <!-- 关闭 tip -->
+//   <table v-data-table.no-wrap>                <!-- 关闭自动包 .nf-table-wrap -->
 //
-// 持久化: localStorage[`nf-table-cols/${key}`] = { headerText: pixelWidth }
-// 列识别: 用 th.textContent.trim() 作为列名 (稳定可读)
+// 自动 wrap: directive mounted 时检测 parent 是否已有 .nf-table-wrap, 没有自动包一层
+// → 模板层 0 改动获得三层规范结构 (.nf-table-wrap > table)
 
 const RESIZER_CLASS = 'nf-col-resizer'
 const STATE_KEY = '__nfDataTable'
 const LS_PREFIX = 'nf-table-cols/'
+const WRAP_CLASS = 'nf-table-wrap'
 
 function loadWidths(key) {
   if (!key) return null
@@ -26,8 +28,17 @@ function saveWidths(key, map) {
 }
 
 function thLabel(th) {
-  // 优先用 data-col-key, 退化到 textContent
   return th.dataset.colKey || th.textContent.trim().slice(0, 32) || '_'
+}
+
+function autoWrap(el, state) {
+  // 已经在 .nf-table-wrap 内, 跳过
+  if (el.parentElement && el.parentElement.classList.contains(WRAP_CLASS)) return
+  const wrap = document.createElement('div')
+  wrap.className = WRAP_CLASS
+  el.parentNode.insertBefore(wrap, el)
+  wrap.appendChild(el)
+  state.autoWrap = wrap
 }
 
 function startResize(e, th, table, state) {
@@ -51,7 +62,6 @@ function startResize(e, th, table, state) {
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
     th.classList.remove('resizing')
-    // 持久化所有列宽
     if (state.key) {
       const map = {}
       table.querySelectorAll('thead th').forEach((t) => {
@@ -80,7 +90,7 @@ function injectResizers(table, state) {
   const ths = table.querySelectorAll('thead th')
   ths.forEach((th) => {
     if (th.querySelector('.' + RESIZER_CLASS)) return
-    if (th.offsetWidth > 0 && th.offsetWidth < 50) return  // 跳过 checkbox 列
+    if (th.offsetWidth > 0 && th.offsetWidth < 50) return
     const handle = document.createElement('div')
     handle.className = RESIZER_CLASS
     handle.addEventListener('mousedown', (e) => startResize(e, th, table, state))
@@ -113,6 +123,11 @@ function init(el, binding) {
   const state = { modifiers, key }
   el[STATE_KEY] = state
 
+  // 自动包 .nf-table-wrap
+  if (!modifiers.noWrap) {
+    autoWrap(el, state)
+  }
+
   if (!modifiers.noResize) {
     requestAnimationFrame(() => {
       applyStoredWidths(el, key)
@@ -139,6 +154,12 @@ function teardown(el) {
   if (!st) return
   if (st.observer) st.observer.disconnect()
   if (st.tipHandler) el.removeEventListener('mouseover', st.tipHandler)
+  // 解 wrap (如果是自动加的)
+  if (st.autoWrap && st.autoWrap.parentNode) {
+    const wrap = st.autoWrap
+    wrap.parentNode.insertBefore(el, wrap)
+    wrap.remove()
+  }
   el[STATE_KEY] = null
 }
 
