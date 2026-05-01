@@ -14,6 +14,220 @@
 
 ---
 
+## 2026-05-01 v4.3 操作列对齐 + 列宽合理化
+
+**抓手**: v4.2 上线后用户反馈设备管理两表"操作列内容/表头没有左对齐, 列宽太宽"。审计确认 `.dev-tbl .col-ops { width: 15%; text-align: right }` 是元凶, 列宽 234px 单纯放 4 个文字按钮浪费空间, 且 `text-align: right` 让表头/单元格都右对齐, 与全表 left-align 风格不一致。
+
+### 双表统一修法
+
+```css
+/* 之前 */
+.dev-tbl .col-ops { width: 15%; text-align: right; }
+
+/* 现在 */
+.dev-tbl .col-ops { width: 11%; }     /* text-align 继承默认 left */
+```
+
+### 释放出的 4% 重新分配 (各表均维持 100%)
+
+**白名单 12 列**:
+- 设备别名 12 → 14 (内容信息密度高的列加宽)
+- 能力 16 → 17 (chip 容器空间)
+- 状态 6 → 7 (badge 适度加宽)
+
+**陌生访问 9 列**:
+- 来源 23 → 25 (edge-gateway · channel_machine 类长字串)
+- 设备 IP 14 (微调)
+- 处理状态 10 → 11 (badge 适度加宽)
+
+### Playwright 实测验证
+
+| 表 | 操作列宽改前 | 改后 | 对齐 |
+|---|---|---|---|
+| 白名单 | 234px (右) | **172px (左)** | ✅ "详情 编辑 位置 删除" 4 按钮左对齐 |
+| 陌生访问 | 234px (右) | **172px (左)** | ✅ "转正 忽略 详情" 3 按钮左对齐 |
+
+`text-align` computed 验证:
+- `ops_th_align: "left"` ✓
+- `ops_th_w: 172` (vs 之前 234, 缩 62px) ✓
+- table_w: 1561 = 容器, 无横向滚动条 ✓
+
+### 部署校验
+
+`make build-fe` (1.17s) → `docker cp frontend/dist/. netflex-app:/app/frontend/dist/` → curl md5 vs disk md5 ✅ HASH MATCH。
+
+### 文件清单
+
+- `frontend/src/views/Devices.vue` (col-ops 删 text-align:right + 11%, 12/9 列 % 重分到 100)
+
+---
+
+## 2026-05-01 v4.2 显式 inline width — 解决拖列压缩兄弟列 + 子像素溢出
+
+**抓手**: v4 上线后用户实测 (1) 设备白名单/陌生访问初始仍出横向滚动条, (2) 陌生访问复选框前有空列, (3) 拖宽某列时兄弟列被压缩。审计三级根因, 一次性闭环。
+
+### 三个根因 + 三个修法
+
+#### 根因 1: 子像素累积溢出
+
+12 列 % 总和 100% 时, 浏览器 round 每列后总宽 = 1564px > 容器 1561px (溢出 3px), 触发 `overflow-x: auto` 出滚动条。
+
+**修法**: `.nf-table-wrap` 默认 `overflow-x: hidden`, 解锁后切 `overflow-x: auto`。directive `unlockTable()` 给父级 wrap 加 `.nf-wrap-unlocked` 类。
+
+```css
+.nf-table-wrap { overflow-x: hidden; }                       /* 锁定: 子像素溢出全 hide */
+.nf-table-wrap.nf-wrap-unlocked { overflow-x: auto; }        /* 解锁: 用户拖出滚动条 */
+```
+
+#### 根因 2: 陌生访问复选框前空列
+
+`<th class="col-unread"></th>` 是"未读小红点"指示列, 但 thead 无文字 + 当前数据无未读 → 视觉 100% 空白。
+
+**修法**: 删除 col-unread 列, 把 unread-dot 移到 col-ip-rej 单元格前缀:
+
+```html
+<!-- 之前 -->
+<td class="col-unread"><span v-if="isUnread(r)" class="unread-dot" /></td>
+<td class="col-ip-rej">{{ r.ip }}</td>
+
+<!-- 现在 -->
+<td class="col-ip-rej">
+  <span v-if="isUnread(r)" class="unread-dot" />{{ r.ip }}
+</td>
+```
+
+陌生访问从 10 列减为 9 列, 百分比重新分配到 100% (ip-rej 11→13, source-rej 22→23, count 6→7, rej-status 9→10)。`.unread-dot` 加 `margin-right: 6px + vertical-align: middle` 适应内联前缀。
+
+#### 根因 3: 拖列压缩兄弟列
+
+`.nf-table-wrap > table.nf-unlocked { width: auto }` 在浏览器 layout 时被算成 "fit-content of parent" (= 容器宽), 不是 "sum of children"。即使 ths 设了 inline px 宽, table 总宽仍被锁定 1561, 拖某列变宽 → 浏览器主动压缩兄弟列腾空间。
+
+**修法**: directive **显式给 table 设 inline `style.width = ∑ths`**, 绕开 `width: auto` 的 shrink-to-fit 行为。
+
+```js
+function unlockTable(table) {
+  let total = 0
+  table.querySelectorAll('thead th').forEach(th => {
+    if (!th.style.width) th.style.width = Math.max(40, Math.round(th.getBoundingClientRect().width)) + 'px'
+    total += parseInt(th.style.width, 10)
+  })
+  table.style.width = total + 'px'             // ← 关键: 显式总宽
+  table.classList.add(UNLOCK_CLASS)
+  table.parentElement?.classList.add('nf-wrap-unlocked')
+}
+function syncTableWidth(table) {
+  let total = 0
+  table.querySelectorAll('thead th').forEach(t => total += parseInt(t.style.width, 10) || 0)
+  if (total > 0) table.style.width = total + 'px'
+}
+// onMove 末尾调 syncTableWidth(table) 实时跟随
+```
+
+#### 附带修复: LS key 污染
+
+发现 Devices.vue 白名单和陌生访问表共用 `v-data-table="'devices-whitelist'"` 同一 key, LS 互相污染 (白名单解锁过, 陌生访问也命中同 LS 进解锁态)。分离为:
+- 白名单: `'devices-whitelist'`
+- 陌生访问: `'devices-stranger'`
+- 操作记录: `'devices-op-log'` (从 `'devices-aux'` 拆出)
+
+### Playwright 实测验证 (浏览器实景)
+
+```
+拖前 (锁定态):
+  table_w=1561, wrap_overflowX=hidden, wrap_scrollW-clientW=3 (子像素 hide ✓)
+  col-name w=187
+
+拖 col-name +200px (mousedown→mousemove→mouseup):
+  table_classes="dev-tbl nf-unlocked"
+  wrap_classes="nf-table-wrap nf-wrap-unlocked"
+  wrap_overflowX="auto"
+  table_inline_w="1761px"          ← 显式总宽 = ∑列宽
+  table_w=1761                     ← 真增长 200
+  col-name w=387                   ← target +200 ✓
+  兄弟列波动 ≤9px                  ← round 误差, 不再被强制压缩
+  wrap_scrollW=1764, clientW=1561  ← 容器出滚动条 (溢出 203px) ✓
+```
+
+### 部署校验
+
+`make build-fe` (1.16-1.22s) → `docker cp frontend/dist/. netflex-app:/app/frontend/dist/` → curl md5 vs disk md5 ✅ HASH MATCH。
+
+### 文件清单
+
+- `frontend/src/composables/nf-data-table.js` (v4.2 unlockTable + syncTableWidth + onMove)
+- `frontend/src/assets/nf-data-table.css` (overflow-x:hidden 默认 + nf-wrap-unlocked 解锁)
+- `frontend/src/views/Devices.vue` (col-unread 列删除 + unread-dot 前缀 + LS key 分离)
+- 文档同步: `docs/frontend-table-spec.md` + 本地 `D:\ETC_project\Netflex_claude_ni\`
+
+---
+
+## 2026-05-01 v4 双态架构 — 锁定态零滚动条 + 解锁态拖谁谁变
+
+**抓手**: 上一批次 (fa6d672) 落地后用户反馈"表格初始就有横向滚动条很丑, 而且拖列会压兄弟列"。审计根因 — `width: max-content` 让总宽 = ∑列宽, 内容总长一超容器就出滚动条, 与拖拽无关。这是策略层错误, 不是参数问题。
+
+### 顶层重构: 双态架构
+
+| 状态 | CSS | 触发 | 行为 |
+|---|---|---|---|
+| 🔒 **锁定态** (初始) | `width: 100%; table-layout: fixed` + cell ellipsis | 默认 | 表格 = 容器宽, 内容截断, **零横向滚动条** |
+| 🔓 **解锁态** | `width: auto; min-width: 100%; table-layout: auto` + th 显式 px | directive `unlockTable()` 在首次 startResize / LS 命中时触发 | 拖谁谁变, 兄弟列不动, 总宽超容器出滚动条 |
+
+### directive v4 关键改动
+
+`nf-data-table.js`:
+- 新增 `unlockTable(table)`: 快照所有 th 当前 `getBoundingClientRect().width` 成 px 内联, 加 `.nf-unlocked` 类
+- `startResize` 入口先调 `unlockTable(table)`, 之后该列拖动只影响自己
+- `applyStoredWidths` 命中持久化值时也调 `unlockTable(table)` (LS 恢复 ≈ 用户已拖过)
+
+### 视图层 layout 规则全部移交全局
+
+清理了 9 个视图共 10 处和全局规范冲突的局部 layout 规则:
+
+| 文件 | 清理内容 |
+|---|---|
+| Devices.vue | `.dev-tbl { table-layout: auto; width: max-content; min-width: 100%; }` 整行删 |
+| Drivers.vue | 同款 layout 行删 |
+| FloorBatchWizard.vue | `.data-table { width:max-content; ...; table-layout: auto; }` → 仅留 `border-collapse: collapse` |
+| Gateways.vue | `table-layout: auto;` 行删 |
+| OrgTreeTab.vue | `.data-table` + `.bind-table` 各一行 layout 清理 |
+| ProductTypes.vue | layout 行删 |
+| ProjectManagement.vue | `.data-table` layout 清理 |
+| SystemsGateways.vue | layout 部分剥离, 保留 `border-collapse / font-size / box-sizing` |
+| Users.vue | layout 行删 |
+
+清理后视图层 0 个 `width: max-content` / 0 个 `table-layout` 出现, 全局唯一权威。
+
+### 硬合规扫描 (CI / 审计可复制)
+
+```bash
+# 1. 视图层不得设置 width: max-content (这是锁定态被破坏的根因)
+grep -rn 'width:\s*max-content' frontend/src/views/ frontend/src/components/ | grep -v '.bak'
+# 期望: 0 行
+# 2. 视图层不得设置 table-layout (任何值, 全交全局接管)
+grep -rn 'table-layout:' frontend/src/views/ frontend/src/components/ | grep -v '.bak'
+# 期望: 0 行
+# 3. 所有 <table> 必有 v-data-table
+grep -rn '<table' frontend/src/views/ | grep -v 'v-data-table'
+# 期望: 0 行 (除注释/示例)
+```
+
+执行均为 **0 行**, 全合规。
+
+### 部署校验
+
+按 feedback_deploy_verify 流程:
+- `make build-fe` 构建 (1.18s, dist/index-SevtR0PP.css)
+- `docker cp frontend/dist/. netflex-app:/app/frontend/dist/` 同步 (零 downtime)
+- curl http://localhost:5003 vs disk md5 比对 → ✅ HASH MATCH (`bd36e316f06c961a4087d073a0da4eef`)
+- 上线 CSS 含 `.nf-table-wrap > table { table-layout: fixed; width: 100% }` + `.nf-unlocked { table-layout: auto; ... }`
+
+### 文件清单
+
+- 改动: `frontend/src/composables/nf-data-table.js` (v4 unlockTable), `frontend/src/assets/nf-data-table.css` (双态), 9 个视图 layout 清理
+- 文档大改: `docs/frontend-table-spec.md` 新增 §二 双态架构 + §三 CSS 契约 (含禁令), 并同步本地 `D:\ETC_project\Netflex_claude_ni\`
+
+---
+
 ## 2026-05-01 fa6d672 严格合规修复 — auto-wrap + 全局 fixed 清零
 
 **抓手**: 上一批次 (07a0209) 落地后审计发现两类合规漏洞: (1) 9 张表 0 个 `.nf-table-wrap` 容器 (只改了 CSS, HTML 结构层未改), (2) 4 个视图仍有 `table-layout: fixed` 残留 (OrgTreeTab/Gateways/Users/FloorBatchWizard).

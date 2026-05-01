@@ -1216,7 +1216,7 @@ onMounted(async () => {
   flex: 1; min-height: 0;
   overflow: auto;
 }
-.data-table { width: max-content; min-width: 100%; border-collapse: collapse; table-layout: auto; }
+.data-table { border-collapse: collapse; }
 .data-table th, .data-table td {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 10px 12px; text-align: left; font-size: 13px;
@@ -1400,7 +1400,7 @@ onMounted(async () => {
   max-height: none;
 }
 .bind-table {
-  width: max-content; min-width: 100%; border-collapse: collapse; table-layout: auto;
+  border-collapse: collapse;
 }
 .bind-table th, .bind-table td {
   padding: 8px 10px; text-align: left; font-size: 12px;

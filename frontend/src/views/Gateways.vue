@@ -388,7 +388,6 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
-  table-layout: auto; /* H.7+ spec */
 }
 .t thead th {
   background: var(--surface);

@@ -454,7 +454,6 @@ onBeforeUnmount(() => {
   border-collapse: separate;
   border-spacing: 0;
   font-size: 13px;
-  table-layout: auto; width: max-content; min-width: 100%;
 }
 .pt-tbl thead th {
   position: sticky;

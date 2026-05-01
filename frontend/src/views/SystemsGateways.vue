@@ -709,7 +709,7 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 }
 .gw-tbl-wrap { border: 1px solid var(--border-light); border-radius: var(--radius-sm); overflow: auto; }
 .gw-tbl {
-  width: max-content; min-width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; box-sizing: border-box;
+  border-collapse: collapse; font-size: 13px; box-sizing: border-box;
 }
 .gw-tbl th, .gw-tbl td {
   padding: 8px 12px; border-bottom: 1px solid var(--border-light); text-align: left;

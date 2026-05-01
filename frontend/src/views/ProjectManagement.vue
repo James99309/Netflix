@@ -557,7 +557,7 @@ onMounted(async () => {
   overflow: hidden;
   overflow-x: auto;
 }
-.data-table { width: max-content; min-width: 100%; border-collapse: collapse; table-layout: auto; }
+.data-table { border-collapse: collapse; }
 .data-table th {
   text-align: left; padding: 12px 16px;
   font-size: 13px; font-weight: 500;

@@ -1,4 +1,4 @@
-// H.7+ v3: 全局表格 directive — auto-wrap + resize + tooltip + localStorage 持久化
+// H.7+ v4: 全局表格 directive — 双态架构 (锁定 / 解锁) + auto-wrap + resize + tooltip + 持久化
 //
 // 用法:
 //   <table v-data-table="'devices-whitelist'">  <!-- key 启用持久化 -->
@@ -7,13 +7,14 @@
 //   <table v-data-table.no-tip>                 <!-- 关闭 tip -->
 //   <table v-data-table.no-wrap>                <!-- 关闭自动包 .nf-table-wrap -->
 //
-// 自动 wrap: directive mounted 时检测 parent 是否已有 .nf-table-wrap, 没有自动包一层
-// → 模板层 0 改动获得三层规范结构 (.nf-table-wrap > table)
+// 锁定态 (初始): table-layout: fixed + width: 100%, 单元格 ellipsis 截断, 无横向滚动条
+// 解锁态 (首拖): 快照所有 th 当前 px 宽 → 加 .nf-unlocked → 切 auto-layout, 拖谁谁变, 兄弟不动
 
 const RESIZER_CLASS = 'nf-col-resizer'
 const STATE_KEY = '__nfDataTable'
 const LS_PREFIX = 'nf-table-cols/'
 const WRAP_CLASS = 'nf-table-wrap'
+const UNLOCK_CLASS = 'nf-unlocked'
 
 function loadWidths(key) {
   if (!key) return null
@@ -32,7 +33,6 @@ function thLabel(th) {
 }
 
 function autoWrap(el, state) {
-  // 已经在 .nf-table-wrap 内, 跳过
   if (el.parentElement && el.parentElement.classList.contains(WRAP_CLASS)) return
   const wrap = document.createElement('div')
   wrap.className = WRAP_CLASS
@@ -41,8 +41,41 @@ function autoWrap(el, state) {
   state.autoWrap = wrap
 }
 
+// 把表格从锁定态切到解锁态: 快照所有 th 的当前实际渲染宽度成 px 内联宽
+// 之后 table-layout: auto 接管, 拖某列只影响该列, 总宽自然增长 → 容器出滚动条
+function unlockTable(table) {
+  if (table.classList.contains(UNLOCK_CLASS)) return
+  const ths = table.querySelectorAll('thead th')
+  let total = 0
+  ths.forEach((th) => {
+    if (!th.style.width) {
+      const w = Math.max(40, Math.round(th.getBoundingClientRect().width))
+      th.style.width = w + 'px'
+    }
+    total += parseInt(th.style.width, 10) || 0
+  })
+  // 显式 inline table 宽 = ∑列宽, 绕开 width:auto 的 shrink-to-fit 行为
+  // 这样兄弟列不会被压缩, 拖宽某列总宽自然增长 → 容器出滚动条
+  table.style.width = total + 'px'
+  table.classList.add(UNLOCK_CLASS)
+  const wrap = table.parentElement
+  if (wrap && wrap.classList.contains(WRAP_CLASS)) {
+    wrap.classList.add('nf-wrap-unlocked')
+  }
+}
+
+// 重算 table 总宽 (拖完一列后调) — 保证总宽 = ∑th, 兄弟列纹丝不动
+function syncTableWidth(table) {
+  let total = 0
+  table.querySelectorAll('thead th').forEach((t) => {
+    total += parseInt(t.style.width, 10) || 0
+  })
+  if (total > 0) table.style.width = total + 'px'
+}
+
 function startResize(e, th, table, state) {
   e.preventDefault(); e.stopPropagation()
+  unlockTable(table)                           // ← 首次拖之前快照所有 th 宽度
   const startX = e.pageX
   const startW = th.offsetWidth
 
@@ -55,6 +88,7 @@ function startResize(e, th, table, state) {
     const newW = Math.max(40, startW + dx)
     th.style.width = newW + 'px'
     th.style.minWidth = newW + 'px'
+    syncTableWidth(table)              // ← 重算 table 总宽, 保证兄弟列不被挤压
   }
   function onUp() {
     document.removeEventListener('mousemove', onMove)
@@ -77,13 +111,19 @@ function startResize(e, th, table, state) {
 function applyStoredWidths(table, key) {
   const map = loadWidths(key)
   if (!map) return
+  let applied = false
   table.querySelectorAll('thead th').forEach((th) => {
     const label = thLabel(th)
     if (map[label]) {
       th.style.width = map[label] + 'px'
       th.style.minWidth = map[label] + 'px'
+      applied = true
     }
   })
+  if (applied) {
+    unlockTable(table)
+    syncTableWidth(table)                       // ← 持久化恢复后同步 table 总宽
+  }
 }
 
 function injectResizers(table, state) {
@@ -123,7 +163,6 @@ function init(el, binding) {
   const state = { modifiers, key }
   el[STATE_KEY] = state
 
-  // 自动包 .nf-table-wrap
   if (!modifiers.noWrap) {
     autoWrap(el, state)
   }
@@ -154,7 +193,6 @@ function teardown(el) {
   if (!st) return
   if (st.observer) st.observer.disconnect()
   if (st.tipHandler) el.removeEventListener('mouseover', st.tipHandler)
-  // 解 wrap (如果是自动加的)
   if (st.autoWrap && st.autoWrap.parentNode) {
     const wrap = st.autoWrap
     wrap.parentNode.insertBefore(el, wrap)

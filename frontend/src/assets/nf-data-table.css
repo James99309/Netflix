@@ -1,17 +1,31 @@
-/* H.7+ v2: 全局表格规范样式 */
+/* H.7+ v4.1: 全局表格规范 — 双态架构 (锁定 / 解锁) + 子像素溢出免疫 */
+/* 锁定态 (默认): 表格 = 容器宽, 内容截断零溢出, overflow-x:hidden 吃掉子像素溢出 */
+/* 解锁态 (首次拖列后): th 显式 px, table-layout 切 auto, 容器 overflow-x:auto 出滚动条 */
 
-/* 容器: 横向滚动接住列宽溢出 */
 .nf-table-wrap {
   width: 100%;
-  overflow-x: auto;
+  overflow-x: hidden;          /* 锁定态: 子像素 1-3px 溢出全部 hide, 零滚动条 */
   overflow-y: visible;
   box-sizing: border-box;
 }
+
+/* 🔓 wrap 解锁: directive unlockTable 时同步加上, 切回 auto 让用户拖出滚动条 */
+.nf-table-wrap.nf-wrap-unlocked {
+  overflow-x: auto;
+}
+
+/* 🔒 锁定态: 铺满容器, fixed layout, cell ellipsis 兜底截断 */
 .nf-table-wrap > table {
-  width: max-content;
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+/* 🔓 解锁态: directive 在首次 startResize 时加 .nf-unlocked, 切到 auto-layout */
+.nf-table-wrap > table.nf-unlocked {
+  width: auto;
   min-width: 100%;
   table-layout: auto;
-  border-collapse: collapse;
 }
 
 /* 列宽拖拽手柄 */
@@ -36,13 +50,18 @@ thead th.resizing .nf-col-resizer {
   background: linear-gradient(to right, transparent 0%, transparent 40%, #2563eb 40%, #2563eb 60%, transparent 60%);
 }
 
-/* 单元格默认 nowrap 配合 ellipsis */
+/* 单元格默认 nowrap + ellipsis (锁定态依赖此截断) */
 .nf-table-wrap td,
 .nf-table-wrap th {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.nf-table-wrap td.cell-wrap {
+.nf-table-wrap td.cell-wrap,
+.nf-table-wrap th.cell-wrap {
   white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 .cell-ellipsis {
   display: inline-block;

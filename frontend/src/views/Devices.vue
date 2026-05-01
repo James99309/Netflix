@@ -218,10 +218,9 @@
 
     <!-- 陌生访问表格 -->
     <div v-show="activeTab === 'stranger'" class="table-wrap">
-      <table v-data-table="'devices-whitelist'" class="dev-tbl">
+      <table v-data-table="'devices-stranger'" class="dev-tbl">
         <thead>
           <tr>
-            <th class="col-unread"></th>
             <th class="col-check">
               <input type="checkbox" :checked="allRejectedSelected"
                      @change="toggleSelectAllRejected" />
@@ -238,25 +237,24 @@
         </thead>
         <tbody>
           <template v-if="rejectedLoading">
-            <tr><td colspan="10" class="state-cell">加载中…</td></tr>
+            <tr><td colspan="9" class="state-cell">加载中…</td></tr>
           </template>
           <template v-else-if="!filteredRejected.length">
-            <tr><td colspan="10" class="state-cell">
+            <tr><td colspan="9" class="state-cell">
               <ShieldCheck :size="32" style="opacity:0.4" />
               <p style="margin-top:8px">暂无陌生访问记录</p>
             </td></tr>
           </template>
           <template v-else>
             <tr v-for="(r, i) in pagedRejected" :key="r.id" class="row-main">
-              <td class="col-unread">
-                <span v-if="isUnread(r)" class="unread-dot" title="未查看详情" />
-              </td>
               <td class="col-check">
                 <input type="checkbox" v-model="selectedRejectedIds" :value="r.id"
                        :disabled="r.status !== 'pending'" />
               </td>
               <td class="col-seq num muted">{{ (rejectedPage - 1) * rejectedPageSize + i + 1 }}</td>
-              <td class="col-ip-rej mono">{{ r.ip }}</td>
+              <td class="col-ip-rej mono">
+                <span v-if="isUnread(r)" class="unread-dot" title="未查看详情" />{{ r.ip }}
+              </td>
               <td class="col-source-rej">{{ sourceLabel(r) }}</td>
               <td class="col-time">{{ formatTime(r.first_attempt_at) }}</td>
               <td class="col-time">{{ formatTime(r.last_attempt_at) }}</td>
@@ -353,7 +351,7 @@
         </header>
         <div class="dlg-body">
           <div v-if="opLogLoading" class="dlg-loading">加载中…</div>
-          <table v-data-table="'devices-aux'" v-else-if="opLogList.length" class="ir-table">
+          <table v-data-table="'devices-op-log'" v-else-if="opLogList.length" class="ir-table">
             <thead>
               <tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th><th>详情</th><th>操作人</th></tr>
             </thead>
@@ -1741,27 +1739,25 @@ onMounted(async () => {
   background: var(--white);
 }
 .dev-tbl tbody tr.row-main:hover td { background: var(--surface-hover); }
-.dev-tbl { table-layout: auto; width: max-content; min-width: 100%; }
 /* 白名单 12 列百分比 (合计 100%) */
 .dev-tbl .col-check     { width: 3%;  }
 .dev-tbl .col-seq       { width: 3%;  }
-.dev-tbl .col-name      { width: 12%; }
+.dev-tbl .col-name      { width: 14%; }
 .dev-tbl .col-type      { width: 6%;  }
 .dev-tbl .col-model     { width: 8%;  }
 .dev-tbl .col-brand     { width: 6%;  }
 .dev-tbl .col-ip        { width: 9%;  }
 .dev-tbl .col-source    { width: 6%;  }
-.dev-tbl .col-cap       { width: 16%; }
-.dev-tbl .col-status    { width: 6%;  }
+.dev-tbl .col-cap       { width: 17%; }
+.dev-tbl .col-status    { width: 7%;  }
 .dev-tbl .col-last-seen { width: 10%; }
-.dev-tbl .col-ops       { width: 15%; text-align: right; }
-/* 陌生访问 10 列百分比 (合计 100%) */
-.dev-tbl .col-unread       { width: 3%;  }
-.dev-tbl .col-ip-rej       { width: 11%; }
-.dev-tbl .col-source-rej   { width: 22%; }
+.dev-tbl .col-ops       { width: 11%; }
+/* 陌生访问 9 列百分比 (合计 100%) */
+.dev-tbl .col-ip-rej       { width: 14%; }
+.dev-tbl .col-source-rej   { width: 25%; }
 .dev-tbl .col-time         { width: 13%; }
-.dev-tbl .col-count        { width: 6%;  }
-.dev-tbl .col-rej-status   { width: 9%;  }
+.dev-tbl .col-count        { width: 7%;  }
+.dev-tbl .col-rej-status   { width: 11%; }
 /* 默认 td: nowrap + ellipsis 防换行 */
 .dev-tbl tbody td {
   white-space: nowrap;
@@ -1855,6 +1851,8 @@ onMounted(async () => {
   display: inline-block;
   width: 8px; height: 8px; border-radius: 50%;
   background: #ef4444;
+  margin-right: 6px;
+  vertical-align: middle;
   box-shadow: 0 0 0 0 rgba(239,68,68,0.4);
   animation: dot-pulse 1.6s ease-in-out infinite;
 }

@@ -495,7 +495,6 @@ onMounted(async () => {
 }
 .data-table {
   width: 100%; border-collapse: collapse;
-  width: max-content; min-width: 100%; table-layout: auto;
 }
 .data-table thead th {
   padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 500;
