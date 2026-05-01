@@ -14,7 +14,7 @@
 
 ---
 
-## 2026-05-01 (pending) Sprint H.7+ — 全局表格规范统一
+## 2026-05-01 07a0209 Sprint H.7+ — 全局表格规范统一
 
 **抓手**: 把 6 个表格各自为政的样式碎片化拉通到一份规范, 所有数据表底层共用同一套 directive + CSS 契约. 列宽手动调整 + 溢出 tooltip + localStorage 持久化, 规范文件 `docs/frontend-table-spec.md` 沉淀.
 
