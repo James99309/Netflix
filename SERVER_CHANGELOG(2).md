@@ -14,6 +14,56 @@
 
 ---
 
+## 2026-05-01 fa6d672 严格合规修复 — auto-wrap + 全局 fixed 清零
+
+**抓手**: 上一批次 (07a0209) 落地后审计发现两类合规漏洞: (1) 9 张表 0 个 `.nf-table-wrap` 容器 (只改了 CSS, HTML 结构层未改), (2) 4 个视图仍有 `table-layout: fixed` 残留 (OrgTreeTab/Gateways/Users/FloorBatchWizard).
+
+### 底层修法升级
+
+- **directive v3 auto-wrap**: `nf-data-table.js` 在 mounted 时检测 parent 是否 `.nf-table-wrap`, 没有则插入 div 包裹; unmounted 时还原。模板层 0 改动, 16 张表自动获得三层规范结构。
+- **新增 `.no-wrap` 修饰符** 给已手写容器的场景留口子。
+
+### 合规清单二次扩展 (从 9 张 → 16 张)
+
+| 新加入 | 文件 | key |
+|---|---|---|
+| 网关 (独立) | Gateways.vue | `gateways` |
+| 用户管理 | Users.vue | `users` |
+| 楼层批量向导 | FloorBatchWizard.vue | `floor-batch` |
+| OrgTreeTab `.bind-table` 第 3 张 | OrgTreeTab.vue | `org-bind` |
+
+### 残留 fixed 全部清零
+
+- OrgTreeTab.vue `.data-table` (line 1219) → auto + max-content
+- OrgTreeTab.vue `.bind-table` (line 1403) → 同上
+- Gateways.vue → 同上
+- Users.vue → 同上
+- FloorBatchWizard.vue → 同上
+
+### 硬合规扫描 (供 CI / 审计直接 copy)
+
+```bash
+# 1. 全局禁 fixed
+grep -rn 'table-layout:\s*fixed' frontend/src/views/ frontend/src/components/ | grep -v '.bak'
+# 期望: 0 行
+# 2. 所有 <table> 必有 v-data-table
+grep -rn '<table' frontend/src/views/ | grep -v 'v-data-table'
+# 期望: 0 行 (除注释/示例)
+```
+
+执行后均为 **0 行**, 全合规。
+
+### 文档同步本地
+
+将 `docs/frontend-table-spec.md` 与 `SERVER_CHANGELOG(2).md` 同步到本地 `D:\ETC_project\Netflex_claude_ni\` 路径供查阅。
+
+### 文件清单
+
+- 改动: `frontend/src/composables/nf-data-table.js` (v3 auto-wrap), `frontend/src/views/OrgTreeTab.vue` `Gateways.vue` `Users.vue` `FloorBatchWizard.vue`
+- 文档: `docs/frontend-table-spec.md` 大改 §九 覆盖清单 + 新增 §十一 工程文件位置
+
+---
+
 ## 2026-05-01 07a0209 Sprint H.7+ — 全局表格规范统一
 
 **抓手**: 把 6 个表格各自为政的样式碎片化拉通到一份规范, 所有数据表底层共用同一套 directive + CSS 契约. 列宽手动调整 + 溢出 tooltip + localStorage 持久化, 规范文件 `docs/frontend-table-spec.md` 沉淀.
