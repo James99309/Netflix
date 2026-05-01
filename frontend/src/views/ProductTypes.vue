@@ -78,7 +78,7 @@
 
     <!-- scrollable table area -->
     <div class="table-wrap">
-      <table class="pt-tbl">
+      <table v-data-table="'product-types'" class="pt-tbl">
         <thead>
           <tr>
             <th class="col-seq">#</th>
@@ -239,7 +239,7 @@ import ProductTypeDrawer from '../components/ProductTypeDrawer.vue'
 const allItems = ref([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(20)
+const pageSize = ref(15)
 const loading = ref(false)
 const capDict = ref([])
 const typeOptions = ref(['信道机', '近端机', '远端机', '对讲机', '智能座充'])
@@ -454,7 +454,7 @@ onBeforeUnmount(() => {
   border-collapse: separate;
   border-spacing: 0;
   font-size: 13px;
-  table-layout: fixed;
+  table-layout: auto; width: max-content; min-width: 100%;
 }
 .pt-tbl thead th {
   position: sticky;

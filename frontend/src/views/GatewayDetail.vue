@@ -184,7 +184,7 @@
       <div v-if="gateway.targets.length === 0" class="center muted" style="padding: 40px">
         该网关暂无指派驱动，点击右上角「指派新驱动」开始
       </div>
-      <table v-else class="t">
+      <table v-data-table="'gateway-detail'" v-else class="t">
         <thead>
           <tr>
             <th class="col-idx">#</th>

@@ -1,0 +1,54 @@
+/* H.7+ v2: 全局表格规范样式 */
+
+/* 容器: 横向滚动接住列宽溢出 */
+.nf-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: visible;
+  box-sizing: border-box;
+}
+.nf-table-wrap > table {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+}
+
+/* 列宽拖拽手柄 */
+.nf-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+  z-index: 5;
+  background: transparent;
+}
+.nf-col-resizer:hover {
+  background: linear-gradient(to right, transparent 0%, transparent 40%, #93c5fd 40%, #93c5fd 60%, transparent 60%);
+}
+thead th.resizing {
+  background: #eff6ff !important;
+}
+thead th.resizing .nf-col-resizer {
+  background: linear-gradient(to right, transparent 0%, transparent 40%, #2563eb 40%, #2563eb 60%, transparent 60%);
+}
+
+/* 单元格默认 nowrap 配合 ellipsis */
+.nf-table-wrap td,
+.nf-table-wrap th {
+  white-space: nowrap;
+}
+.nf-table-wrap td.cell-wrap {
+  white-space: normal;
+}
+.cell-ellipsis {
+  display: inline-block;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}

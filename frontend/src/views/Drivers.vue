@@ -107,7 +107,7 @@
 
     <!-- ═══ 滚动区: table ═══ -->
     <div class="table-wrap">
-      <table class="drv-tbl">
+      <table v-data-table="'drivers'" class="drv-tbl">
         <thead>
           <tr>
             <th class="col-toggle"></th>
@@ -354,7 +354,7 @@ import DriverDetailDrawer from '../components/DriverDetailDrawer.vue'
 const items = ref([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(20)
+const pageSize = ref(15)
 const loading = ref(false)
 
 const moreOpen = ref(false)
@@ -628,7 +628,7 @@ onMounted(() => {
   border-collapse: separate;
   border-spacing: 0;
   font-size: 13px;
-  table-layout: fixed;
+  table-layout: auto; width: max-content; min-width: 100%;
 }
 .drv-tbl thead th {
   position: sticky;

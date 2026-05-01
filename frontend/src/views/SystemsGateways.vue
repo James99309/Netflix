@@ -131,7 +131,7 @@
           </div>
         </div>
         <div class="gw-tbl-wrap">
-          <table class="gw-tbl">
+          <table v-data-table="'systems-gateways'" class="gw-tbl">
             <thead>
               <tr>
                 <th>#</th>
@@ -709,7 +709,7 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 }
 .gw-tbl-wrap { border: 1px solid var(--border-light); border-radius: var(--radius-sm); overflow: auto; }
 .gw-tbl {
-  width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto;
+  width: max-content; min-width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; box-sizing: border-box;
 }
 .gw-tbl th, .gw-tbl td {
   padding: 8px 12px; border-bottom: 1px solid var(--border-light); text-align: left;

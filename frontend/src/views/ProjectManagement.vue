@@ -32,7 +32,7 @@
 
     <!-- Table -->
     <div class="table-wrapper">
-      <table class="data-table">
+      <table v-data-table="'project-management'" class="data-table">
         <thead>
           <tr>
             <th>项目编码</th>
@@ -557,7 +557,7 @@ onMounted(async () => {
   overflow: hidden;
   overflow-x: auto;
 }
-.data-table { width: 100%; border-collapse: collapse; min-width: 1100px; }
+.data-table { width: max-content; min-width: 100%; border-collapse: collapse; table-layout: auto; }
 .data-table th {
   text-align: left; padding: 12px 16px;
   font-size: 13px; font-weight: 500;

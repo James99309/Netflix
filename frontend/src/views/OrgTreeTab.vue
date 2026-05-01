@@ -71,7 +71,7 @@
 
           <!-- 人员表格 (滚动) -->
           <div class="table-card">
-            <table class="data-table">
+            <table v-data-table="'org-personnel'" class="data-table">
               <colgroup>
                 <col style="width:56px" /><col style="width:11%" /><col style="width:7%" />
                 <col style="width:13%" /><col style="width:12%" /><col style="width:14%" />
@@ -257,7 +257,7 @@
             <div v-if="bind.loading && !bind.current.length" class="muted sm bind-empty">加载中…</div>
             <div v-else-if="!bind.current.length" class="muted sm bind-empty">此人员暂未绑定任何对讲机</div>
             <div v-else class="bind-table-card">
-              <table class="bind-table">
+              <table v-data-table="'org-bind'" class="bind-table">
                 <colgroup>
                   <col style="width:48px" /><col style="width:28%" /><col style="width:22%" />
                   <col style="width:24%" /><col style="width:80px" />
@@ -296,7 +296,7 @@
                         placeholder="全部型号" compact />
             </div>
             <div class="bind-table-card scrollable">
-              <table class="bind-table">
+              <table v-data-table="'org-bind'" class="bind-table">
                 <colgroup>
                   <col style="width:48px" /><col style="width:28%" /><col style="width:22%" />
                   <col style="width:24%" /><col style="width:80px" />

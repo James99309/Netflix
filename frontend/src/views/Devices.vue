@@ -135,7 +135,7 @@
 
     <!-- 主体表格 -->
     <div v-show="activeTab === 'whitelist'" class="table-wrap">
-      <table class="dev-tbl">
+      <table v-data-table="'devices-whitelist'" class="dev-tbl">
         <thead>
           <tr>
             <th class="col-check">
@@ -218,7 +218,7 @@
 
     <!-- 陌生访问表格 -->
     <div v-show="activeTab === 'stranger'" class="table-wrap">
-      <table class="dev-tbl">
+      <table v-data-table="'devices-whitelist'" class="dev-tbl">
         <thead>
           <tr>
             <th class="col-unread"></th>
@@ -317,7 +317,7 @@
           </div>
           <div v-if="importResult.errors && importResult.errors.length" class="ir-errors">
             <div class="ir-errors-title">跳过明细</div>
-            <table class="ir-table">
+            <table v-data-table="'devices-aux'" class="ir-table">
               <thead>
                 <tr><th>Sheet</th><th>行</th><th>别名</th><th>IP</th><th>原因</th></tr>
               </thead>
@@ -353,7 +353,7 @@
         </header>
         <div class="dlg-body">
           <div v-if="opLogLoading" class="dlg-loading">加载中…</div>
-          <table v-else-if="opLogList.length" class="ir-table">
+          <table v-data-table="'devices-aux'" v-else-if="opLogList.length" class="ir-table">
             <thead>
               <tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th><th>详情</th><th>操作人</th></tr>
             </thead>
@@ -572,7 +572,7 @@ const filters = reactive({
   capabilities: [],
 })
 const page = ref(1)
-const pageSize = ref(20)
+const pageSize = ref(15)
 
 function resetPage() { page.value = 1 }
 function resetFilters() {
@@ -802,7 +802,7 @@ async function doDelete() {
 const rejected = ref([])
 const rejectedLoading = ref(false)
 const rejectedPage = ref(1)
-const rejectedPageSize = ref(20)
+const rejectedPageSize = ref(15)
 const strangerFilters = reactive({
   search:      '',
   statusGroup: '',   // '' | 'unread' | 'promoted' | 'dismissed'
@@ -1741,7 +1741,7 @@ onMounted(async () => {
   background: var(--white);
 }
 .dev-tbl tbody tr.row-main:hover td { background: var(--surface-hover); }
-.dev-tbl { table-layout: fixed; }
+.dev-tbl { table-layout: auto; width: max-content; min-width: 100%; }
 /* 白名单 12 列百分比 (合计 100%) */
 .dev-tbl .col-check     { width: 3%;  }
 .dev-tbl .col-seq       { width: 3%;  }

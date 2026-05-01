@@ -2,7 +2,7 @@
   NfPagination — 分页条（吸底用）
   props:
     total, page, pageSize
-    pageSizes: [20,30,50,100]
+    pageSizes: [15,30,50,100]
   emits:
     update:page, update:pageSize
 -->
@@ -41,8 +41,8 @@ import { computed } from 'vue'
 const props = defineProps({
   total: { type: Number, default: 0 },
   page: { type: Number, default: 1 },
-  pageSize: { type: Number, default: 20 },
-  pageSizes: { type: Array, default: () => [20, 30, 50, 100] },
+  pageSize: { type: Number, default: 15 },
+  pageSizes: { type: Array, default: () => [15, 30, 50, 100] },
 })
 const emit = defineEmits(['update:page', 'update:pageSize'])
 
