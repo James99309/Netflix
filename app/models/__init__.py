@@ -24,21 +24,25 @@ from app.models.comm_log import CommLog
 from app.models.pairing_code import PairingCode
 from app.models.gateway_status_config import GatewayStatusConfig
 from app.models.role import Role, Permission, RolePermission, UserRole
+from app.models.icon_category import IconCategory
+from app.models.icon_asset import IconAsset
+from app.models.building_marker import BuildingMarker
 
 __all__ = [
-    'Area', 'Floor', 'WorkUnit', 'Project', 'System', 'Department',
-    'Personnel', 'ProductType', 'Device',
-    'DeviceBinding', 'DeviceParamValue', 'PatrolCheckpoint', 'PatrolRoute',
-    'PatrolRoutePoint', 'PatrolPlan', 'PatrolTask', 'PatrolCheckin', 'PatrolException',
-    'User', 'ServiceAccount', 'AlarmCode', 'Alarm', 'AlarmRule',
-    'AlarmRuleTemplate', 'AlarmRuleTemplateItem',
-    'WorkOrder', 'WorkOrderAlarmItem', 'WorkOrderMaintenanceItem', 'WorkOrderHistory',
-    'Notification', 'Recording', 'TalkieReport',
-    'DriverType', 'Driver', 'DriverVersion',
-    'DriverAlarmCode', 'DriverParam', 'DriverTarget',
-    'LoginLog', 'OperationLog',
-    'CommLog',
-    'PairingCode',
-    'GatewayStatusConfig',
-    'Role', 'Permission', 'RolePermission', 'UserRole',
+    "Area", "Floor", "WorkUnit", "Project", "System", "Department",
+    "Personnel", "ProductType", "Device",
+    "DeviceBinding", "DeviceParamValue", "PatrolCheckpoint", "PatrolRoute",
+    "PatrolRoutePoint", "PatrolPlan", "PatrolTask", "PatrolCheckin", "PatrolException",
+    "User", "ServiceAccount", "AlarmCode", "Alarm", "AlarmRule",
+    "AlarmRuleTemplate", "AlarmRuleTemplateItem",
+    "WorkOrder", "WorkOrderAlarmItem", "WorkOrderMaintenanceItem", "WorkOrderHistory",
+    "Notification", "Recording", "TalkieReport",
+    "DriverType", "Driver", "DriverVersion",
+    "DriverAlarmCode", "DriverParam", "DriverTarget",
+    "LoginLog", "OperationLog",
+    "CommLog",
+    "PairingCode",
+    "GatewayStatusConfig",
+    "Role", "Permission", "RolePermission", "UserRole",
+    "IconCategory", "IconAsset", "BuildingMarker",
 ]

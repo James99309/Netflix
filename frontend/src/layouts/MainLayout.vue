@@ -119,6 +119,7 @@ import {
   LayoutDashboard, Users, MapPin, Shield, Radio as RadioIcon,
   ClipboardList, UserCog, Link, Package, CalendarClock, Route,
   Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
+  LocateFixed,
   HardDrive, Server, ShieldCheck, Network
 } from 'lucide-vue-next'
 
@@ -248,6 +249,7 @@ const menuSections = computed(() => {
         { path: '/product-types', label: '产品类型库', icon: Package },
         { path: '/drivers', label: '驱动仓库', icon: HardDrive },
         { path: '/devices', label: '设备管理', icon: RadioIcon },
+        { path: '/device-map', label: '设备地图', icon: LocateFixed },
         { groupLabel: '场地与组织' },
         { path: '/map-management', label: '地图管理', icon: Building },
         { path: '/trajectory', label: '历史轨迹', icon: Route },

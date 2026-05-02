@@ -17,6 +17,12 @@ class ProductType(db.Model):
     capabilities = db.Column(db.JSON, default=list)               # [契约] 能力标签数组
     frequency_range = db.Column(db.String(100))                  # 频率范围, 如 '150-160 MHz'
     transmit_power = db.Column(db.String(50))                    # 发射功率, 如 '10W'
+    # Sprint 1 落图相关字段
+    positionable = db.Column(db.Boolean, default=False, nullable=False)
+    device_category = db.Column(db.String(32))                   # bluetooth_node/rf_communication/...
+    icon_asset_id = db.Column(db.Integer, db.ForeignKey('icon_assets.id', ondelete='SET NULL'))
+    display_color = db.Column(db.String(7))                      # marker 主色 #RRGGBB, null=用 IconCategory 默认
+    icon_asset = db.relationship('IconAsset', foreign_keys=[icon_asset_id], lazy='joined')
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -35,6 +41,11 @@ class ProductType(db.Model):
             'capabilities': self.capabilities or [],
             'frequency_range': self.frequency_range,
             'transmit_power': self.transmit_power,
+            'positionable': self.positionable,
+            'device_category': self.device_category,
+            'icon_asset_id': self.icon_asset_id,
+            'display_color': self.display_color,
+            'icon_asset': (self.icon_asset.to_dict() if getattr(self, 'icon_asset', None) else None),
         }
 
 

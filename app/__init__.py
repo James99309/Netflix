@@ -156,7 +156,7 @@ def _auto_migrate():
                 "WHERE deleted_at IS NULL AND device_ip IS NOT NULL"
             ))
             db.session.commit()
-            app.logger.info('[migrate] devices uq_proj_ip partial index (soft-delete aware)')
+            print('[migrate] devices uq_proj_ip partial index (soft-delete aware)')
         except Exception:
             db.session.rollback()
 
@@ -166,7 +166,7 @@ def _auto_migrate():
                 "ALTER TABLE devices ADD COLUMN IF NOT EXISTS ble_uuid VARCHAR(36)"
             ))
             db.session.commit()
-            app.logger.info('[migrate] devices.ble_uuid added')
+            print('[migrate] devices.ble_uuid added')
         except Exception:
             db.session.rollback()
         try:
@@ -175,7 +175,7 @@ def _auto_migrate():
                 "WHERE deleted_at IS NULL"
             ))
             db.session.commit()
-            app.logger.info('[migrate] devices uq_proj_alias partial index')
+            print('[migrate] devices uq_proj_alias partial index')
         except Exception:
             db.session.rollback()
 
@@ -184,7 +184,7 @@ def _auto_migrate():
             db.session.execute(text('CREATE TABLE IF NOT EXISTS device_op_logs (id SERIAL PRIMARY KEY, project_id INT, device_id INT, device_alias VARCHAR(100), device_ip VARCHAR(64), action VARCHAR(20) NOT NULL, result VARCHAR(20) NOT NULL, detail TEXT, operator VARCHAR(64), created_at TIMESTAMP DEFAULT now())'))
             db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_dolog_proj_created ON device_op_logs(project_id, created_at DESC)'))
             db.session.commit()
-            app.logger.info('[migrate] device_op_logs table ready')
+            print('[migrate] device_op_logs table ready')
         except Exception:
             db.session.rollback()
 
@@ -1070,3 +1070,122 @@ def _auto_migrate():
         ))
         db.session.commit()
         print(f'[migrate] devices added cols: {added_dev}')
+
+    # ── Sprint 1: IconCategory + IconAsset + BuildingMarker + ProductType.icon fields ──
+    # Sprint 1: IconCategory + IconAsset + BuildingMarker + ProductType.icon fields
+    from app.models.icon_category import IconCategory
+    from app.models.icon_asset import IconAsset
+    from app.models.building_marker import BuildingMarker
+
+    if not insp.has_table('icon_categories'):
+        IconCategory.__table__.create(db.engine)
+        print('[migrate] icon_categories table created')
+
+    if not insp.has_table('icon_assets'):
+        IconAsset.__table__.create(db.engine)
+        print('[migrate] icon_assets table created')
+
+    if insp.has_table('icon_assets'):
+        ia_cols = {c['name'] for c in insp.get_columns('icon_assets')}
+        if 'bg_opacity' not in ia_cols:
+            db.session.execute(text('ALTER TABLE icon_assets ADD COLUMN bg_opacity INTEGER DEFAULT 20'))
+            db.session.commit()
+            print('[migrate] icon_assets.bg_opacity added')
+
+    if not insp.has_table('building_markers'):
+        BuildingMarker.__table__.create(db.engine)
+        print('[migrate] building_markers table created')
+
+    # ProductType: add positionable / device_category / icon_asset_id / display_color
+    pt_cols_s1 = {c['name'] for c in insp.get_columns('product_types')}
+    if 'positionable' not in pt_cols_s1:
+        db.session.execute(text('ALTER TABLE product_types ADD COLUMN positionable BOOLEAN DEFAULT FALSE NOT NULL'))
+        db.session.commit()
+        print('[migrate] product_types.positionable added')
+    if 'device_category' not in pt_cols_s1:
+        db.session.execute(text('ALTER TABLE product_types ADD COLUMN device_category VARCHAR(32)'))
+        db.session.commit()
+        print('[migrate] product_types.device_category added')
+    if 'icon_asset_id' not in pt_cols_s1:
+        db.session.execute(text(
+            'ALTER TABLE product_types ADD COLUMN icon_asset_id INTEGER '
+            'REFERENCES icon_assets(id) ON DELETE SET NULL'
+        ))
+        db.session.commit()
+        print('[migrate] product_types.icon_asset_id added')
+    if 'display_color' not in pt_cols_s1:
+        db.session.execute(text('ALTER TABLE product_types ADD COLUMN display_color VARCHAR(7)'))
+        db.session.commit()
+        print('[migrate] product_types.display_color added')
+
+    # ── 默认 IconCategory 种子 (11 条预置子类) ──
+    if IconCategory.query.count() == 0:
+        seed_categories = [
+            # 设备类
+            ('device', 'bluetooth_node', '蓝牙定位节点', '#1976D2', 10),
+            ('device', 'rf_communication', '通信射频', '#43A047', 20),
+            ('device', 'signal_amplifier', '信号增强', '#FB8C00', 30),
+            ('device', 'video_surveillance', '视频监控', '#8E24AA', 40),
+            ('device', 'access_control', '出入口控制', '#757575', 50),
+            ('device', 'patrol', '巡检设备', '#6D4C41', 60),
+            # 建筑标识物类
+            ('building_marker', 'vertical_traffic', '垂直交通', '#1565C0', 110),
+            ('building_marker', 'exit_evacuation', '出入口/疏散', '#388E3C', 120),
+            ('building_marker', 'fire_safety', '消防安全', '#D32F2F', 130),
+            ('building_marker', 'service_facility', '服务设施', '#616161', 140),
+            # 系统通用
+            ('system', 'misc', '系统通用', '#9E9E9E', 200),
+        ]
+        for cat, sub, name, color, order in seed_categories:
+            db.session.add(IconCategory(
+                category=cat, sub_category=sub, name=name,
+                icon_color=color, sort_order=order,
+                is_system=True, is_active=True,
+            ))
+        db.session.commit()
+        print('[migrate] icon_categories seeded with 11 system rows')
+
+    # ── 默认 IconAsset 种子 (emoji 占位, 后期可换 PNG) ──
+    if IconAsset.query.count() == 0:
+        # 按 sub_category 取 IconCategory.id
+        cat_map = {(c.category, c.sub_category): c.id for c in IconCategory.query.all()}
+        seed_assets = [
+            # 设备类 (emoji 占位)
+            ('iBeacon 信标', ('device', 'bluetooth_node'), '📡', '#1976D2'),  # 📡
+            ('蓝牙天线', ('device', 'bluetooth_node'), '📶', '#1976D2'),       # 📶
+            ('BLE Gateway', ('device', 'bluetooth_node'), '🛜', '#1976D2'),    # 🛜
+            ('信道机', ('device', 'rf_communication'), '📻', '#43A047'),       # 📻
+            ('合路器', ('device', 'rf_communication'), '🔀', '#43A047'),       # 🔀
+            ('分路器', ('device', 'rf_communication'), '🔁', '#43A047'),       # 🔁
+            ('直放站', ('device', 'signal_amplifier'), '📶', '#FB8C00'),       # 📶
+            ('摄像头', ('device', 'video_surveillance'), '📷', '#8E24AA'),     # 📷
+            ('NVR', ('device', 'video_surveillance'), '📹', '#8E24AA'),        # 📹
+            ('闸机', ('device', 'access_control'), '🚧', '#757575'),           # 🚧
+            ('读卡器', ('device', 'access_control'), '💳', '#757575'),         # 💳
+            ('巡检节点', ('device', 'patrol'), '🔍', '#6D4C41'),               # 🔍
+            # 建筑标识物 (emoji 占位)
+            ('楼梯', ('building_marker', 'vertical_traffic'), '🪜', '#1565C0'), # 🪜
+            ('电梯', ('building_marker', 'vertical_traffic'), '🛗', '#1565C0'), # 🛗
+            ('扶梯', ('building_marker', 'vertical_traffic'), '⬆', '#1565C0'), # ⬆
+            ('大门', ('building_marker', 'exit_evacuation'), '🚪', '#388E3C'),  # 🚪
+            ('安全出口', ('building_marker', 'exit_evacuation'), '🚪', '#388E3C'),
+            ('紧急出口', ('building_marker', 'exit_evacuation'), '🚨', '#F57C00'),
+            ('消防楼梯', ('building_marker', 'fire_safety'), '🔥', '#D32F2F'),  # 🔥
+            ('卫生间', ('building_marker', 'service_facility'), '🚻', '#616161'),# 🚻
+        ]
+        for name, (cat, sub), emoji, color in seed_assets:
+            cat_id = cat_map.get((cat, sub))
+            if not cat_id:
+                continue
+            db.session.add(IconAsset(
+                name=name, category_id=cat_id,
+                file_path=None,
+                file_url=f'emoji:{emoji}',  # 前端识别 emoji: 前缀做 emoji 渲染
+                file_format='emoji',
+                file_size=0,
+                display_color=color,
+                is_system=True, is_active=True,
+            ))
+        db.session.commit()
+        print(f'[migrate] icon_assets seeded with {len(seed_assets)} emoji-placeholder rows')
+

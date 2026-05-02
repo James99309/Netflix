@@ -154,6 +154,216 @@ def list_devices():
     return jsonify(items)
 
 
+@bp.route('/api/devices/positionable', methods=['GET'])
+def list_positionable_devices():
+    """应落图设备 = product_type.positionable=true 的全部设备.
+
+    Query 参数:
+      floor_id        指定楼层 (None=全部)
+      floor_id=null   filter floor_id IS NULL (未分配楼层)
+      project_id      项目过滤
+      area_id         区域过滤
+      device_type     设备类型 (DeviceTypeDict.code)
+      status          calibration_status: untagged|indoor|outdoor|both
+      keyword         模糊搜索 name / location_desc
+    """
+    from app.models.device import ProductType
+    from app.utils.data_scope import apply_project_scope
+
+    # JOIN ProductType, 过滤 capabilities 包含 'fixed_position'
+    # (产品能力字段已经表达"落图", 不需要再单独勾 positionable)
+    q = Device.query.join(
+        ProductType, Device.device_type_id == ProductType.id
+    ).filter(
+        Device.deleted_at.is_(None),
+        ProductType.deleted_at.is_(None),
+    )
+    q = apply_project_scope(q, Device.project_id)
+
+    # floor_id 过滤
+    floor_arg = request.args.get('floor_id')
+    if floor_arg == 'null':
+        q = q.filter(Device.floor_id.is_(None))
+    elif floor_arg:
+        try:
+            q = q.filter(Device.floor_id == int(floor_arg))
+        except ValueError:
+            pass
+
+    if request.args.get('project_id'):
+        q = q.filter(Device.project_id == int(request.args['project_id']))
+    if request.args.get('area_id'):
+        q = q.filter(Device.area_id == int(request.args['area_id']))
+    if request.args.get('device_type'):
+        q = q.filter(Device.device_type == request.args['device_type'])
+
+    # Pre-load ProductType map (避免 d.product_type relationship 缺失)
+    pt_ids = list({d.device_type_id for d in q.all() if d.device_type_id})
+    pt_map = {pt.id: pt for pt in ProductType.query.filter(
+        ProductType.id.in_(pt_ids) if pt_ids else False,
+        ProductType.deleted_at.is_(None)
+    ).all()} if pt_ids else {}
+
+    # 预加载 Project / Floor / Area name (用于列表展示)
+    from app.models import Project, Floor, Area
+    project_ids = list({d.project_id for d in q.all() if d.project_id})
+    floor_ids = list({d.floor_id for d in q.all() if d.floor_id})
+    project_map = {p.id: p.name for p in Project.query.filter(
+        Project.id.in_(project_ids) if project_ids else False,
+        Project.deleted_at.is_(None)
+    ).all()} if project_ids else {}
+    floors_obj = {f.id: f for f in Floor.query.filter(
+        Floor.id.in_(floor_ids) if floor_ids else False,
+        Floor.deleted_at.is_(None)
+    ).all()} if floor_ids else {}
+    # 通过 floor 反查 area name (因为 device.area_id 可能为空, 楼层归属反推区域)
+    area_ids_via_floor = list({f.area_id for f in floors_obj.values() if f.area_id})
+    direct_area_ids = list({d.area_id for d in q.all() if d.area_id})
+    all_area_ids = list(set(area_ids_via_floor + direct_area_ids))
+    area_map = {a.id: a.name for a in Area.query.filter(
+        Area.id.in_(all_area_ids) if all_area_ids else False,
+        Area.deleted_at.is_(None)
+    ).all()} if all_area_ids else {}
+
+    items = []
+    for d in q.all():
+        pt = pt_map.get(d.device_type_id)
+        if not pt:
+            continue
+        caps = pt.capabilities or []
+        if 'fixed_position' not in caps:
+            continue
+
+        info = d.to_dict()
+        # 派生 calibration_status
+        has_indoor = d.floor_id is not None and d.indoor_pos_x is not None and d.indoor_pos_y is not None
+        has_outdoor = d.position_lng is not None and d.position_lat is not None
+        if has_indoor and has_outdoor:
+            cs = 'both'
+        elif has_indoor:
+            cs = 'indoor'
+        elif has_outdoor:
+            cs = 'outdoor'
+        else:
+            cs = 'untagged'
+        info['calibration_status'] = cs
+
+        # 派生 device_category: 优先 icon_asset.category.sub_category, 否则用 product_type.device_category
+        if pt.icon_asset:
+            info['icon_asset'] = pt.icon_asset.to_dict()
+            if pt.icon_asset.category:
+                info['device_category'] = pt.icon_asset.category.sub_category
+            else:
+                info['device_category'] = pt.device_category
+        else:
+            info['icon_asset'] = None
+            info['device_category'] = pt.device_category
+        info['display_color'] = pt.display_color
+
+        # 列表展示用的 name 字段 (替代 ID)
+        info['project_name'] = project_map.get(d.project_id) or ''
+        floor_obj = floors_obj.get(d.floor_id)
+        info['floor_name'] = floor_obj.name if floor_obj else ''
+        # area_name 优先用 device.area_id, 否则通过 floor 反查
+        derived_area_id = d.area_id or (floor_obj.area_id if floor_obj else None)
+        info['area_name'] = area_map.get(derived_area_id) or '' if derived_area_id else ''
+        info['derived_area_id'] = derived_area_id
+        items.append(info)
+
+    # 状态后过滤 (calibration_status)
+    status = request.args.get('status')
+    if status:
+        items = [it for it in items if it.get('calibration_status') == status]
+
+    # keyword 模糊搜索
+    kw = request.args.get('keyword', '').strip().lower()
+    if kw:
+        items = [it for it in items if
+                 kw in (it.get('name') or '').lower() or
+                 kw in (it.get('location_desc') or '').lower()]
+
+    return jsonify({'items': items, 'total': len(items)})
+
+
+@bp.route('/api/devices/positionable/stats', methods=['GET'])
+def positionable_stats():
+    """应/已/未/标定率统计 (含按项目下钻)"""
+    from app.models.device import ProductType
+    from app.utils.data_scope import apply_project_scope
+
+    q = Device.query.join(
+        ProductType, Device.device_type_id == ProductType.id
+    ).filter(
+        Device.deleted_at.is_(None),
+        ProductType.deleted_at.is_(None),
+    )
+    q = apply_project_scope(q, Device.project_id)
+
+    total = 0
+    tagged = 0
+    indoor_only = 0
+    outdoor_only = 0
+    both = 0
+    by_project = {}
+
+    pt_ids2 = list({d.device_type_id for d in q.all() if d.device_type_id})
+    pt_map2 = {pt.id: pt for pt in ProductType.query.filter(
+        ProductType.id.in_(pt_ids2) if pt_ids2 else False,
+        ProductType.deleted_at.is_(None)
+    ).all()} if pt_ids2 else {}
+
+    for d in q.all():
+        pt = pt_map2.get(d.device_type_id)
+        if not pt or 'fixed_position' not in (pt.capabilities or []):
+            continue
+        total += 1
+        has_indoor = d.floor_id is not None and d.indoor_pos_x is not None and d.indoor_pos_y is not None
+        has_outdoor = d.position_lng is not None and d.position_lat is not None
+        if has_indoor and has_outdoor:
+            both += 1
+            tagged += 1
+        elif has_indoor:
+            indoor_only += 1
+            tagged += 1
+        elif has_outdoor:
+            outdoor_only += 1
+            tagged += 1
+
+        # 按项目分组统计
+        pid = d.project_id
+        if pid:
+            if pid not in by_project:
+                by_project[pid] = {'project_id': pid, 'total': 0, 'tagged': 0}
+            by_project[pid]['total'] += 1
+            if has_indoor or has_outdoor:
+                by_project[pid]['tagged'] += 1
+
+    untagged = total - tagged
+    rate = round(tagged / total, 4) if total > 0 else 0.0
+
+    # 项目名补全
+    if by_project:
+        from app.models import Project
+        proj_ids = list(by_project.keys())
+        projects = {p.id: p.name for p in Project.query.filter(
+            Project.id.in_(proj_ids)
+        ).filter(Project.deleted_at.is_(None)).all()}
+        for pid, stat in by_project.items():
+            stat['name'] = projects.get(pid, f'项目#{pid}')
+            stat['rate'] = round(stat['tagged'] / stat['total'], 4) if stat['total'] > 0 else 0.0
+
+    return jsonify({
+        'total': total,
+        'tagged': tagged,
+        'untagged': untagged,
+        'indoor_only': indoor_only,
+        'outdoor_only': outdoor_only,
+        'both': both,
+        'rate': rate,
+        'by_project': sorted(by_project.values(), key=lambda x: -x.get('rate', 0)),
+    })
+
+
 from app.models.device_op_log import DeviceOpLog
 
 
@@ -910,6 +1120,10 @@ def create_product_type():
         capabilities=data.get('capabilities') or [],
         frequency_range=data.get('frequency_range'),
         transmit_power=data.get('transmit_power'),
+        positionable=bool(data.get('positionable', False)),
+        device_category=data.get('device_category'),
+        icon_asset_id=data.get('icon_asset_id'),
+        display_color=data.get('display_color'),
     )
     db.session.add(pt)
     db.session.commit()
@@ -923,7 +1137,7 @@ def update_product_type(pt_id):
         ProductType.deleted_at.is_(None)
     ).first_or_404()
     data = request.get_json()
-    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power'):
+    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power', 'positionable', 'device_category', 'icon_asset_id', 'display_color'):
         if key in data:
             setattr(pt, key, data[key])
     db.session.commit()

@@ -26,6 +26,9 @@ def register_blueprints(app):
     from app.routes.northbound import bp as northbound_bp
     from app.routes.departments import bp as departments_bp
     from app.routes.beacons import bp as beacons_bp
+    from app.routes.icon_categories import bp as icon_categories_bp
+    from app.routes.icon_assets import bp as icon_assets_bp
+    from app.routes.building_markers import bp as building_markers_bp
 
     app.register_blueprint(areas_bp)
     app.register_blueprint(devices_bp)
@@ -54,3 +57,6 @@ def register_blueprints(app):
     app.register_blueprint(northbound_bp)
     app.register_blueprint(departments_bp)
     app.register_blueprint(beacons_bp)
+    app.register_blueprint(icon_categories_bp)
+    app.register_blueprint(icon_assets_bp)
+    app.register_blueprint(building_markers_bp)

@@ -64,6 +64,19 @@
             </div>
           </div>
 
+          <!-- 落图能力 + 图标 (自动识别, 无需用户操作) -->
+          <div class="form-row" v-if="hasFixedPositionCap">
+            <label>关联图标</label>
+            <div class="icon-readonly">
+              <IconAssetThumb v-if="editing && editing.icon_asset" :asset="editing.icon_asset" :size="28" />
+              <span v-else class="icon-readonly-empty">无</span>
+              <span class="icon-readonly-name">
+                {{ editing && editing.icon_asset ? editing.icon_asset.name : '未关联' }}
+              </span>
+              <span class="icon-readonly-hint">→ 自动识别能力含"固定位置(落地图)" → 进入设备地图模块。图标在"设备地图 → 图标资源管理"中配置</span>
+            </div>
+          </div>
+
           <!-- 能力 multi-select chips -->
           <div class="form-row" v-if="capDict && capDict.length">
             <label>能力 (capabilities)</label>
@@ -118,6 +131,7 @@ import { ref, computed, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import { api } from '../api'
 import NfSelect from './NfSelect.vue'
+import IconAssetThumb from './IconAssetThumb.vue'
 
 const CAP_GROUP_LABELS = {
   source: '数据来源',
@@ -153,6 +167,10 @@ function emptyForm() {
     spec:            '',
     description:     '',
     capabilities:    [],
+    positionable:    false,
+    device_category: '',
+    icon_asset_id:   null,
+    display_color:   '',
   }
 }
 
@@ -173,6 +191,10 @@ watch(() => props.visible, (v) => {
         spec:            p.spec || '',
         description:     p.description || '',
         capabilities:    Array.isArray(p.capabilities) ? [...p.capabilities] : [],
+        positionable:    !!p.positionable,
+        device_category: p.device_category || '',
+        icon_asset_id:   p.icon_asset_id || null,
+        display_color:   p.display_color || '',
       }
     } else {
       form.value = emptyForm()
@@ -184,6 +206,24 @@ watch(() => props.visible, (v) => {
 const typeSelectOptions = computed(() =>
   props.typeOptions.map(t => ({ value: t, label: t }))
 )
+
+// 落图能力检测: capabilities 含 'fixed_position'
+const hasFixedPositionCap = computed(() => {
+  const caps = form.value.capabilities || []
+  return caps.includes('fixed_position')
+})
+
+// 业务大类选项 (与 IconCategory.sub_category for category=device 对齐, 已弃用 UI)
+const deviceCategoryOptions = computed(() => [
+  { value: '',                    label: '— 未指定 —' },
+  { value: 'bluetooth_node',      label: '蓝牙定位节点' },
+  { value: 'rf_communication',    label: '通信射频' },
+  { value: 'signal_amplifier',    label: '信号增强' },
+  { value: 'video_surveillance',  label: '视频监控' },
+  { value: 'access_control',      label: '出入口控制' },
+  { value: 'patrol',              label: '巡检设备' },
+  { value: 'other',               label: '其他' },
+])
 
 // cap groups
 const capGroups = computed(() => {
@@ -228,6 +268,10 @@ async function handleSave() {
       spec:            form.value.spec.trim()            || null,
       description:     form.value.description.trim()     || null,
       capabilities:    form.value.capabilities,
+      positionable:    form.value.positionable,
+      device_category: form.value.device_category || null,
+      icon_asset_id:   form.value.icon_asset_id || null,
+      display_color:   form.value.display_color || null,
     }
 
     if (props.editing) {
@@ -356,4 +400,34 @@ async function handleSave() {
 .drawer-fade-enter-from, .drawer-fade-leave-to { opacity: 0; }
 .drawer-slide-enter-active, .drawer-slide-leave-active { transition: transform .22s cubic-bezier(.22,.61,.36,1); }
 .drawer-slide-enter-from, .drawer-slide-leave-to { transform: translateX(100%); }
+
+.checkbox-row {
+  display: flex; align-items: center; gap: 8px; cursor: pointer;
+  padding: 4px 0;
+}
+.checkbox-row input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
+.checkbox-row span:not(.hint) { font-size: 13px; color: var(--text, #333); }
+.checkbox-row .hint { font-size: 11px; color: var(--text-3, #999); margin-left: 8px; }
+.color-picker-row {
+  display: flex; gap: 6px; align-items: center;
+}
+.color-swatch {
+  width: 36px; height: 28px; border: 1px solid var(--border-light, #ddd);
+  border-radius: 4px; padding: 0; cursor: pointer; flex-shrink: 0;
+}
+
+.icon-readonly {
+  display: flex; align-items: center; gap: 8px; flex: 1;
+  padding: 6px 10px; background: var(--surface, #f8f8f8);
+  border: 1px solid var(--border-light, #e0e0e0); border-radius: 4px;
+}
+.icon-readonly-empty {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border: 1px dashed var(--border-light, #ccc);
+  border-radius: 4px; color: var(--text-3, #999); font-size: 11px;
+}
+.icon-readonly-name { font-size: 13px; color: var(--text, #333); }
+.icon-readonly-hint {
+  margin-left: auto; font-size: 11px; color: var(--text-3, #999);
+}
 </style>

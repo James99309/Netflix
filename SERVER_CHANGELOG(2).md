@@ -14,6 +14,315 @@
 
 ---
 
+## 2026-05-02 设备地图 Sprint 1 Phase 2+3 — UI 骨架 + 关联系统 + 8 轮迭代调优
+
+**抓手**: Phase 1 数据底盘已就绪, 接续完成 UI 骨架 + 图标↔产品反向关联 + 设备视角兜底 + 顶部统计 + 大量产品/UX 修复迭代。Sprint 1 完成度从 6/16 推到 11/16 (~69%)。
+
+### 完成 task 清单
+
+| ID | 任务 | 派单 | 状态 |
+|----|------|------|------|
+| T9  | IconManagerDrawer 抽屉 (3 Tab + 上传 + 反向关联) | Sonnet+主线 | ✅ |
+| T10 | IconAssetThumb 通用展示组件 (圆形 + 透明度) | Sonnet | ✅ |
+| T7  | GET /api/devices/positionable + /stats 端点 | 主线 | ✅ |
+| T15 | DeviceMapStats 统计卡接入真实数据 + 可点击 | Sonnet | ✅ |
+| T14 | 模式 B 设备视角兜底 (5 筛选 + 分页) | Sonnet | ✅ |
+
+### 8 轮 UX 迭代 (用户反馈驱动)
+
+```
+迭代 1: 抽屉加载失败 (cr.data.items)
+  根因: api wrapper 是 fetch 风格, 不是 axios. cr 直接是 data
+  修: r.items 替代 r.data.items, multipart 用 api.upload()
+  附带: 抽屉样式对齐 ProductTypeDrawer 模板 (drawer-mask + design tokens)
+
+迭代 2: 修改图标缺替换文件 + 使用情况惰性加载 + 文案歧义
+  修 1: 编辑模式加 "替换文件 (可选)" + 调 PUT /replace-file
+  修 2: Tab 3 进入自动 Promise.all 批量预加载 usage
+  修 3: "产品/标识" 简称 → "产品类型 / 标识物实例" + 顶部 3 行说明
+
+迭代 3: 反向关联 + 单选 (从产品库改图标侧, 一对一)
+  根因: 用户反馈 "在产品库逐个勾图标 = 反人类"
+  修: IconAsset 编辑表单加 "关联产品" 单选 popover
+       后端 POST/PUT 接收 product_type_id (单值), 解绑+绑定
+       新增 GET /api/icon-assets/{id}/product-types
+       ProductTypeDrawer 去掉 IconAssetPicker, 改为只读展示
+  原则: 一个图标只能关联一个产品类型 (UI 强制 + 后端解绑保证)
+
+迭代 4: 分类字典 tag 内外不一致 + 使用情况冗余
+  修 1: 列表 tag 拆为两维 — 大类 [设备/标识/系统] (3 色) + 锁图标 🔒
+        删除歧义 "系统" 单 tag, 与编辑下拉 100% 对齐
+  修 2: Tab 3 卡片删除产品类型行 (单选下永远 0/1 无意义)
+        改为右上角蓝色 badge (仅 ≥1 时显示)
+
+迭代 5: 形状圆角方形 → 圆形 + 透明度可配置
+  修: IconAssetThumb borderRadius 6px → 50%
+       IconAsset 加 bg_opacity 字段 (0-100, 默认 20)
+       编辑表单加 range 滑块 + 实时圆形预览
+       后端 _auto_migrate ALTER + POST/PUT 接收
+
+迭代 6: 反向关联 vs 自动识别 (capabilities 替代 positionable)
+  根因: 用户洞察 — capabilities 已含 fixed_position, 不需要再加字段
+  修: 后端 /positionable + /stats 改用 capabilities 含 fixed_position 过滤
+       ProductTypeDrawer 删除 positionable 勾选 + device_category 下拉
+       + display_color 输入, 仅保留"关联图标 只读展示"
+       device_category 自动从 icon_asset.category.sub_category 派生
+  效果: 用户在产品库定义 capabilities 一次, 自动识别落图能力
+
+迭代 7: 状态 select 空白 bug
+  根因: __tagged__ 特殊值不在 options 中 → 触发空白渲染
+  修: <option value="__tagged__">已标定 (任意)</option>
+
+迭代 8: 列表显示 ID 而非 name
+  根因: 后端没 JOIN Project/Floor/Area, 前端拿不到 name
+  修: 后端 pre-load project_map / floor_map / area_map
+       items 加 project_name / floor_name / area_name
+       (area_name 从 floor.area_id 反查, 兼容 device.area_id 为空)
+       前端列改名 "楼层" → "区域 · 楼层", 显示 "测试区域 · Default1"
+       字段名修复: d.device_type → d.type || d.device_type
+       楼层兜底: "室外 GPS" / "—"
+       doCalibrate alert 改详细占位说明 (T13 真正实现)
+```
+
+### 数据库变更
+
+**新增字段**:
+- `icon_assets.bg_opacity INT DEFAULT 20` (背景透明度 0-100)
+
+**累计 Phase 1+2 数据库改动**:
+- 3 张新表: icon_categories / icon_assets / building_markers
+- product_types 新增 4 列: positionable / device_category / icon_asset_id / display_color
+- icon_assets 新增 1 列: bg_opacity
+
+### API 端点 (Phase 2/3 新增 4 个)
+
+```
+GET  /api/devices/positionable                # 应落图设备列表
+GET  /api/devices/positionable/stats          # 应/已/未/标定率统计
+GET  /api/icon-assets/{id}/product-types      # 关联的产品类型
+PUT  /api/icon-assets/{id}                    # +product_type_id 接收
+```
+
+### 前端组件清单 (累计 Sprint 1)
+
+```
+新建:
+  frontend/src/components/IconAssetThumb.vue       通用图标展示 (圆形+透明度)
+  frontend/src/components/IconManagerDrawer.vue    抽屉 (3 Tab + 关联产品)
+  frontend/src/components/IconAssetPicker.vue      [v1.3 撤掉 UI, 文件保留以备复用]
+  frontend/src/views/DeviceMapView.vue             主视图 (统计 + 5 Tab)
+
+修改:
+  frontend/src/components/ProductTypeDrawer.vue    去掉 4 字段, 只读图标展示
+  frontend/src/router/index.js                     +/device-map
+  frontend/src/layouts/MainLayout.vue              +菜单 (LocateFixed 图标)
+```
+
+### Sprint 1 进度全景
+
+```
+✅ Phase 1 (T0-T4 + T8) 6 task: 数据底盘 + 路由
+✅ Phase 2 (T9 + T10) 2 task: UI 骨架 + 通用组件
+✅ Phase 3-A (T7 + T15 + T14) 3 task: 后端端点 + 统计卡 + 兜底视图
+─────────────────────────────────────────
+完成: 11/16 = 68.75%
+
+⏳ Phase 3-B (留下次会话):
+  T5  Devices.vue 新增/转正 modal +area/floor
+  T6  Excel 导入/导出/模板 三接口
+  T11 模式 A 楼层标定 + 拖拽 ★ 重头戏
+  T12 模式 A 建筑标识物切换 + 模板池
+  T13 抽 DeviceLocateDialog (注: DeviceLocationDialog 已被占用为只读)
+```
+
+### 部署校验
+
+每轮迭代均 `make build-fe (1.16-1.25s)` + `docker cp app/. + frontend/dist/.`,
+最后部署 hash: `875b10b0825f3b90d4f16629081610e9`
+
+### 派单复盘 (delegation_policy.md)
+
+- Sonnet 200K Agents: 3 次 (后端基础设施 9 文件 / 抽屉 525 行 / T14+T15 426 行)
+- 主线 Opus: 复杂跨组件改造 + _auto_migrate + 大量 patch 脚本
+
+### 文件清单 (Phase 2+3 增量)
+
+**后端** (5 改 + 4 新):
+- M `app/models/device.py` (ProductType +relationship + to_dict)
+- M `app/__init__.py` (_auto_migrate +bg_opacity ALTER)
+- M `app/routes/devices.py` (POST/PUT +字段 + /positionable + /stats + name JOIN)
+- M `app/routes/icon_assets.py` (POST/PUT 接收 product_type_id + bg_opacity + GET /product-types)
+- M `app/models/icon_asset.py` (+bg_opacity 字段)
+
+**前端** (3 改 + 4 新):
+- M `frontend/src/components/ProductTypeDrawer.vue` (移除 4 字段输入, 改只读图标)
+- M `frontend/src/views/DeviceMapView.vue` (统计卡 + 模式 B + name 显示)
+- + 新组件: IconAssetThumb, IconManagerDrawer, IconAssetPicker (deprecated)
+
+### 顶层逻辑闭环
+
+```
+用户在产品库定义 capabilities (一次)
+   ↓ 含 'fixed_position' 自动识别
+   ↓
+设备地图 顶部统计 + 设备视角列表自动汇集
+   ↓
+管理员在 IconManagerDrawer 上传 PNG 图标 → 关联到产品类型
+   ↓
+设备地图 marker 自动渲染对应图标 (Sprint 1 Phase 3-B 拖拽时生效)
+```
+
+---
+
+## 2026-05-02 设备地图 Sprint 1 Phase 1 — 数据底盘 (IconCategory/IconAsset/BuildingMarker + ProductType 字段)
+
+**抓手**: 设备地图与定位规则模块顶层设计 (v1.3) GO 信号收到, 启动 Sprint 1 第一阶段 — 后端数据底盘搭建。本阶段完成 16 task 中的 6 个 (T0-T4 + T8), 前端只做路由/菜单/占位 view, 复杂 UI 留下一阶段。
+
+### 完成 task 清单
+
+| ID | 任务 | 派单 | 状态 |
+|----|------|------|------|
+| T0 | IconCategory 模型 + 11 条预置子类种子 | Sonnet+主线协作 | ✅ |
+| T1 | IconAsset 模型 + 文件上传 API | Sonnet | ✅ |
+| T2 | 默认 IconAsset 种子 (20 条 emoji 占位) | 主线 | ✅ |
+| T3 | BuildingMarker 模型 + CRUD API | Sonnet | ✅ |
+| T4 | ProductType 字段补全 (positionable/icon_asset_id/device_category/display_color) | 主线 | ✅ |
+| T8 | 路由 + 菜单 + DeviceMapView 占位 | 主线 | ✅ |
+
+### 三层引用模型 (v1.3 顶层设计)
+
+```
+IconCategory (字典, 用户可增减子类)
+     ▲ FK: category_id
+IconAsset (PNG/SVG, 用户可上传)
+     ▲ FK              ▲ FK
+ProductType        BuildingMarker
+(产品库)            (大门/楼梯直挂图标, 不需 ProductType)
+```
+
+### 数据库变更
+
+**3 张新表**:
+- `icon_categories` (id/category/sub_category/name/icon_color/sort_order/is_system/is_active/...)
+- `icon_assets` (id/name/category_id FK/file_path/file_url/file_format/file_size/display_color/w/h/...)
+- `building_markers` (id/floor_id FK/icon_asset_id FK/name/indoor_pos_x/y/rotation_deg/direction/capacity/...)
+
+**product_types 新增 4 列**:
+- `positionable BOOLEAN DEFAULT FALSE NOT NULL`
+- `device_category VARCHAR(32)`
+- `icon_asset_id INTEGER REFERENCES icon_assets(id) ON DELETE SET NULL`
+- `display_color VARCHAR(7)`
+
+### 预置种子数据 (启动时 _auto_migrate 自动写入)
+
+**11 条 IconCategory** (系统预置):
+- 设备类 6: bluetooth_node / rf_communication / signal_amplifier / video_surveillance / access_control / patrol
+- 建筑标识物类 4: vertical_traffic / exit_evacuation / fire_safety / service_facility
+- 系统类 1: misc
+
+**20 条 IconAsset** (emoji 占位, file_url='emoji:📡' 形式, 后期可换 PNG):
+- iBeacon 信标/蓝牙天线/BLE Gateway (📡📶🛜)
+- 信道机/合路器/分路器 (📻🔀🔁)
+- 直放站 (📶)
+- 摄像头/NVR (📷📹)
+- 闸机/读卡器 (🚧💳)
+- 巡检节点 (🔍)
+- 楼梯/电梯/扶梯 (🪜🛗⬆)
+- 大门/安全出口/紧急出口 (🚪🚪🚨)
+- 消防楼梯 (🔥)
+- 卫生间 (🚻)
+
+### API 端点 (16 个新)
+
+**IconCategory** (5):
+- GET /api/icon-categories?category=device|building_marker
+- POST /api/icon-categories (用户新增子类)
+- PUT /api/icon-categories/{id}
+- DELETE /api/icon-categories/{id} (系统预置禁删)
+- GET /api/icon-categories/{id}/usage
+
+**IconAsset** (6):
+- GET /api/icon-assets?category=...&category_id=...
+- POST /api/icon-assets (multipart 上传, ≤200KB, png/svg/jpg)
+- PUT /api/icon-assets/{id}
+- PUT /api/icon-assets/{id}/replace-file
+- DELETE /api/icon-assets/{id}
+- GET /api/icon-assets/{id}/usage (查 ProductType + BuildingMarker 引用数)
+
+**BuildingMarker** (4):
+- GET /api/floors/{id}/building-markers
+- POST /api/building-markers
+- PUT /api/building-markers/{id}
+- DELETE /api/building-markers/{id}
+
+### 前端
+
+- `frontend/src/views/DeviceMapView.vue` 占位 view (Tab 切换 + 抽屉占位 + API 探测按钮)
+- `frontend/src/router/index.js` 加 `/device-map` 路由
+- `frontend/src/layouts/MainLayout.vue` 加菜单 "设备地图" (LocateFixed 图标), 紧邻 "设备管理", 在 "系统构建" 分组下
+
+### 派单复盘 (按 delegation_policy.md)
+
+- ✅ Sonnet 200K Agent 一次性完成 9 文件 (3 model + 3 route + 1 utils + 2 init.py)
+- ✅ 主线 Opus 处理 ProductType 字段补全 + _auto_migrate (跨已有逻辑) + 前端
+- 派单率: Sonnet 9 file / Opus 4 file = 2.25:1
+
+### 踩坑记录
+
+1. **app.logger.info NameError**: 在 _auto_migrate() 内 `app` 不在作用域, 改用 `print()` 风格 (与现有迁移块一致)
+2. **api 导入路径**: DeviceMapView 初版用 `'../utils/api.js'` 错, 项目实际是 `'../api'` 命名导出 `import { api } from '../api'`
+3. **prod 模式镜像 baked-in**: docker cp app/ 必做, 否则改源代码不生效
+4. **顺序问题**: ProductType 模型已声明新列后, 老的 freq/power backfill SELECT 会带上新列报错。现状: 这些 backfill 走 try/except 跳过, 不阻断启动。下次启动后列已 ALTER, 自动恢复。
+
+### 部署校验
+
+- `make build-fe` (1.16s) ✅
+- `docker cp app/. netflex-app:/app/app/` ✅
+- `docker cp frontend/dist/. netflex-app:/app/frontend/dist/` ✅
+- 宿主机 dist md5 = 容器内 dist md5 = `119dbffb22d0ccd86e077afa336adc75` ✅
+- API curl: `/api/icon-categories?category=device` 返回 6 条 ✅
+- DB 验证: 3 张新表存在 ✅, product_types 4 新列存在 ✅, 11+20 种子写入 ✅
+
+### Sprint 1 剩余 Task (Phase 2/3, 下一阶段)
+
+- T5 Devices.vue 新增/转正 modal +area/floor 字段
+- T6 import/export/template 三接口 + Excel
+- T7 GET /api/devices/positionable + stats
+- T9 IconManagerDrawer 抽屉 UI (3 Tab + 上传表单)
+- T10 IconAssetThumb 通用展示组件
+- T11 模式 A 楼层标定 (设备模式 + 拖拽)
+- T12 模式 A 建筑标识物切换 + 模板池
+- T13 抽 DeviceLocationDialog + Devices.vue 替换
+- T14 模式 B 设备视角兜底
+- T15 DeviceMapStats 统计卡
+
+### 文件清单
+
+**后端**:
+- `app/models/icon_category.py` (新建)
+- `app/models/icon_asset.py` (新建)
+- `app/models/building_marker.py` (新建)
+- `app/models/__init__.py` (+3 import + __all__)
+- `app/models/device.py` (ProductType +4 字段 + to_dict)
+- `app/utils/icon_storage.py` (新建, 文件上传工具)
+- `app/routes/icon_categories.py` (新建, 5 端点)
+- `app/routes/icon_assets.py` (新建, 6 端点)
+- `app/routes/building_markers.py` (新建, 4 端点)
+- `app/routes/__init__.py` (+3 register_blueprint)
+- `app/__init__.py` (_auto_migrate 加 Sprint 1 块: 3 表创建 + 4 列 ALTER + 11+20 种子)
+
+**前端**:
+- `frontend/src/views/DeviceMapView.vue` (新建占位)
+- `frontend/src/router/index.js` (+1 路由)
+- `frontend/src/layouts/MainLayout.vue` (+菜单项 + LocateFixed 导入)
+
+**文档**:
+- `docs/BLE定位技术底层说明.md` (本地, 已 v1.3 完成)
+- `docs/设备地图模块方案.md` (本地, 已 v1.3 完成)
+- `docs/定位规则模块方案.md` (本地, 已 v1.3 完成)
+
+---
+
 ## 2026-05-01 eaf87aa v4 表格规范双态架构终态 (v4.0+v4.1+v4.2+v4.3)
 
 **抓手**: v4.2 上线后用户反馈设备管理两表"操作列内容/表头没有左对齐, 列宽太宽"。审计确认 `.dev-tbl .col-ops { width: 15%; text-align: right }` 是元凶, 列宽 234px 单纯放 4 个文字按钮浪费空间, 且 `text-align: right` 让表头/单元格都右对齐, 与全表 left-align 风格不一致。
