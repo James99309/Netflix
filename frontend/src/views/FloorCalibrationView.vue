@@ -1,14 +1,14 @@
 <!--
   FloorCalibrationView — T11 模式 A 楼层标定 (Phase A: 静态渲染骨架)
 
-  Phase A+B 范围 (本切片):
+  Phase A+B+C 范围 (T11 完成):
     ✓ 楼层选择 + scale=NULL 挡门 + 楼层图加载 (Phase A)
     ✓ 已标定 markers 静态渲染 + Footer 统计 (Phase A)
     ✓ 拖拽: pending → canvas (新标定) (Phase B)
     ✓ 拖拽: 已标定 marker 微调 (二次标定) (Phase B)
-    ✓ 落点确认卡 (设备名 + 米坐标 + 备注) (Phase B)
-    ✓ PUT /api/devices/{id} 保存 + 本地乐观更新 (Phase B)
-    ✗ 缩放/平移 (Phase C)
+    ✓ 落点确认卡 + PUT API + 本地乐观更新 (Phase B)
+    ✓ 滚轮缩放 (鼠标位置作为锚点) (Phase C)
+    ✓ 拖空白画布平移 view (Phase C)
 -->
 <template>
   <div class="cal-view">
@@ -82,7 +82,11 @@
       </aside>
 
       <!-- 右侧: 画布 -->
-      <div class="canvas-container" ref="canvasRef">
+      <div
+        class="canvas-container" ref="canvasRef"
+        @wheel.prevent="onCanvasWheel"
+        @pointerdown="onCanvasPointerDown"
+      >
         <!-- scale=NULL 拦截卡 -->
         <div v-if="floor && !floor.scale" class="canvas-block">
           <div class="block-card">
@@ -121,7 +125,7 @@
               class="marker calibrated"
               :class="{ 'is-dragging': drag.mode === 'marker-move' && drag.device?.id === m.id }"
               :style="markerImagePxStyle(m)"
-              :title="`${m.name} (${m.indoor_pos_x?.toFixed(2)}m, ${m.indoor_pos_y?.toFixed(2)}m) — 可拖动微调`"
+              :title="markerTitle(m)"
               @pointerdown.stop="onMarkerPointerDown(m, $event)"
             >
               <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="24" />
@@ -196,7 +200,7 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { useProjectStore } from '../stores/project'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
-import { fitTransform, screenToMeters } from '../utils/floor-coords.js'
+import { fitTransform, screenToMeters, screenToContainer, zoomAtPoint } from '../utils/floor-coords.js'
 
 const router = useRouter()
 const emit = defineEmits(['calibrated'])
@@ -219,9 +223,10 @@ const view = reactive({ scale: 1, tx: 0, ty: 0 })
 
 // Phase B: 拖拽 + 确认卡状态
 const drag = reactive({
-  mode: 'idle',          // 'idle' | 'list-to-canvas' | 'marker-move'
+  mode: 'idle',          // 'idle' | 'list-to-canvas' | 'marker-move' | 'pan'
   device: null,
   ghost: { x: 0, y: 0 }, // 屏幕坐标
+  panStart: null,        // {clientX, clientY, viewSnapshot} pan 起点快照
 })
 const confirm = ref(null)         // { device, mx, my, action, screenX, screenY }
 const confirmSaving = ref(false)
@@ -310,8 +315,9 @@ async function loadDevices() {
     const all = r.items || []
     const fid = floor.value.id
     calibrated.value = all.filter(d =>
-      d.floor_id === fid && d.calibration_status !== 'untagged' &&
-      d.indoor_pos_x != null && d.indoor_pos_y != null
+      d.floor_id === fid &&
+      ['indoor', 'both'].includes(d.calibration_status) &&
+      Array.isArray(d.indoorPos) && d.indoorPos[0] != null
     )
     pending.value = all.filter(d =>
       (d.floor_id === fid && d.calibration_status === 'untagged') ||
@@ -351,14 +357,19 @@ function resetView() {
   view.ty = t.ty
 }
 
+function markerTitle(m) {
+  const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
+  const x = ip[0]?.toFixed(2) ?? '?'
+  const y = ip[1]?.toFixed(2) ?? '?'
+  return `${m.name} (${x}m, ${y}m) — 可拖动微调`
+}
+
 function markerImagePxStyle(m) {
   // marker 在 stage 内, 用图像像素直接定位 (transform 由父级 stage 应用)
-  const px = (m.indoor_pos_x || 0) * floor.value.scale
-  const py = (m.indoor_pos_y || 0) * floor.value.scale
-  return {
-    left: px + 'px',
-    top: py + 'px',
-  }
+  const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
+  const px = (ip[0] || 0) * floor.value.scale
+  const py = (ip[1] || 0) * floor.value.scale
+  return { left: px + 'px', top: py + 'px' }
 }
 
 // ── Phase B: 拖拽事件 ─────────────────────────
@@ -441,7 +452,8 @@ async function saveConfirm() {
       pending.value = pending.value.filter(d => d.id !== c.device.id)
       const updated = {
         ...c.device,
-        indoor_pos_x: c.mx,
+        indoorPos: [c.mx, c.my],
+        indoor_pos_x: c.mx,  // 兼容老字段
         indoor_pos_y: c.my,
         floor_id: floor.value.id,
         calibration_status: 'indoor',
@@ -452,6 +464,7 @@ async function saveConfirm() {
       if (idx >= 0) {
         calibrated.value[idx] = {
           ...calibrated.value[idx],
+          indoorPos: [c.mx, c.my],
           indoor_pos_x: c.mx,
           indoor_pos_y: c.my,
         }
@@ -470,6 +483,54 @@ async function saveConfirm() {
 
 function cancelConfirm() {
   confirm.value = null
+}
+
+// ── Phase C: 滚轮缩放 (鼠标位置作为锚点) ──
+function onCanvasWheel(e) {
+  if (!floor.value || !floor.value.scale || !canvasRef.value) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const { cx, cy } = screenToContainer(e.clientX, e.clientY, rect)
+  const factor = e.deltaY < 0 ? 1.15 : (1 / 1.15)
+  const newView = zoomAtPoint(view, cx, cy, factor, 0.1, 8.0)
+  view.scale = newView.scale
+  view.tx = newView.tx
+  view.ty = newView.ty
+}
+
+// ── Phase C: 画布空白拖拽 → 平移 ──
+function onCanvasPointerDown(e) {
+  if (e.button !== 0) return
+  if (!floor.value || !floor.value.scale) return
+  // 仅在 container 自身或 stage-wrap 直接子元素 (即图本体) 触发, 不响应 marker
+  // marker pointerdown 已 stop, 这里 e.target 不会是 marker
+  if (e.target.closest('.marker') || e.target.closest('.confirm-card')) return
+  e.preventDefault()
+  drag.mode = 'pan'
+  drag.panStart = {
+    clientX: e.clientX,
+    clientY: e.clientY,
+    viewTx: view.tx,
+    viewTy: view.ty,
+  }
+  document.body.style.cursor = 'grabbing'
+  window.addEventListener('pointermove', onPanMove)
+  window.addEventListener('pointerup', onPanUp)
+}
+
+function onPanMove(e) {
+  if (drag.mode !== 'pan' || !drag.panStart) return
+  view.tx = drag.panStart.viewTx + (e.clientX - drag.panStart.clientX)
+  view.ty = drag.panStart.viewTy + (e.clientY - drag.panStart.clientY)
+}
+
+function onPanUp() {
+  window.removeEventListener('pointermove', onPanMove)
+  window.removeEventListener('pointerup', onPanUp)
+  if (drag.mode === 'pan') {
+    drag.mode = 'idle'
+    drag.panStart = null
+    document.body.style.cursor = ''
+  }
 }
 
 function releaseImageUrl() {
@@ -497,6 +558,10 @@ onBeforeUnmount(() => {
   // Phase B: 防漏 listener
   window.removeEventListener('pointermove', onGlobalPointerMove)
   window.removeEventListener('pointerup', onGlobalPointerUp)
+  // Phase C: pan listener 清理
+  window.removeEventListener('pointermove', onPanMove)
+  window.removeEventListener('pointerup', onPanUp)
+  document.body.style.cursor = ''
 })
 
 // 项目切换 → 重新拉 areas, 清空当前楼层
@@ -606,7 +671,10 @@ watch(() => projectStore.currentProjectId, async () => {
   flex: 1; position: relative; overflow: hidden;
   background:
     repeating-linear-gradient(45deg, #f4f4f4 0 8px, #fff 8px 16px);
+  cursor: grab;
+  touch-action: none;
 }
+.canvas-container:active { cursor: grabbing; }
 .stage-wrap {
   position: absolute; top: 0; left: 0;
   user-select: none;
