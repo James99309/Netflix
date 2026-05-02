@@ -153,7 +153,7 @@
     </div>
 
     <!-- 模式 A 楼层标定 (T11) -->
-    <FloorCalibrationView v-else-if="mode === 'floor'" />
+    <FloorCalibrationView v-else-if="mode === 'floor'" @calibrated="onCalibrated" />
 
     <!-- 其他模式占位 (outdoor/beacon/overview) -->
     <div v-else class="placeholder-content">
@@ -294,6 +294,12 @@ async function loadDevices() {
 
 function calibrationLabel(status) {
   return { untagged: '未标定', indoor: '室内已定', outdoor: '室外已定', both: '双标定' }[status] || '未标定'
+}
+
+// T11 子组件保存标定后, 顶部 stats 同步刷新
+async function onCalibrated() {
+  await loadStats()
+  if (devices.value.length > 0) await loadDevices()
 }
 
 function doCalibrate(device) {

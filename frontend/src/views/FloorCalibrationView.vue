@@ -1,15 +1,13 @@
 <!--
   FloorCalibrationView — T11 模式 A 楼层标定 (Phase A: 静态渲染骨架)
 
-  Phase A 范围 (本切片):
-    ✓ 楼层选择 (项目 + 区域+楼层 联级)
-    ✓ scale=NULL 楼层挡门 (中央卡引导)
-    ✓ 楼层图加载 (Blob → object URL, PNG + SVG 同路径)
-    ✓ 已标定 markers 静态渲染
-    ✓ 未标定设备列表 (左侧)
-    ✓ Footer 统计 (已/应/率)
-    ✓ 初始 fit-to-container
-    ✗ 拖拽 (Phase B)
+  Phase A+B 范围 (本切片):
+    ✓ 楼层选择 + scale=NULL 挡门 + 楼层图加载 (Phase A)
+    ✓ 已标定 markers 静态渲染 + Footer 统计 (Phase A)
+    ✓ 拖拽: pending → canvas (新标定) (Phase B)
+    ✓ 拖拽: 已标定 marker 微调 (二次标定) (Phase B)
+    ✓ 落点确认卡 (设备名 + 米坐标 + 备注) (Phase B)
+    ✓ PUT /api/devices/{id} 保存 + 本地乐观更新 (Phase B)
     ✗ 缩放/平移 (Phase C)
 -->
 <template>
@@ -63,7 +61,12 @@
         <div v-if="!floor" class="pane-empty">先选择楼层</div>
         <div v-else-if="pending.length === 0" class="pane-empty">无未标定设备</div>
         <ul v-else class="pending-list">
-          <li v-for="d in pending" :key="d.id" class="pending-item">
+          <li
+            v-for="d in pending" :key="d.id"
+            class="pending-item"
+            :class="{ 'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id }"
+            @pointerdown="onPendingPointerDown(d, $event)"
+          >
             <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
             <span v-else class="pending-icon-empty">📍</span>
             <div class="pending-info">
@@ -116,14 +119,61 @@
               v-for="m in calibrated"
               :key="'cal-' + m.id"
               class="marker calibrated"
+              :class="{ 'is-dragging': drag.mode === 'marker-move' && drag.device?.id === m.id }"
               :style="markerImagePxStyle(m)"
-              :title="`${m.name} (${m.indoor_pos_x?.toFixed(2)}m, ${m.indoor_pos_y?.toFixed(2)}m)`"
+              :title="`${m.name} (${m.indoor_pos_x?.toFixed(2)}m, ${m.indoor_pos_y?.toFixed(2)}m) — 可拖动微调`"
+              @pointerdown.stop="onMarkerPointerDown(m, $event)"
             >
               <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="24" />
               <span v-else class="marker-fallback">●</span>
             </div>
           </template>
         </div>
+
+        <!-- Phase B: 拖拽影子 (跟手) -->
+        <Teleport to="body">
+          <div
+            v-if="drag.mode !== 'idle' && drag.device"
+            class="drag-ghost"
+            :style="{ left: drag.ghost.x + 'px', top: drag.ghost.y + 'px' }"
+          >
+            <IconAssetThumb v-if="drag.device.icon_asset" :asset="drag.device.icon_asset" :size="28" />
+            <span v-else class="ghost-fallback">📍</span>
+            <span class="ghost-name">{{ drag.device.name }}</span>
+          </div>
+        </Teleport>
+
+        <!-- Phase B: 落点确认卡 -->
+        <Teleport to="body">
+          <div
+            v-if="confirm"
+            class="confirm-card"
+            :style="confirmCardStyle"
+            @pointerdown.stop
+          >
+            <h4 class="cc-title">
+              {{ confirm.action === 'create' ? '确认标定' : '更新标定' }}
+            </h4>
+            <div class="cc-row">
+              <span class="cc-label">设备</span>
+              <strong>{{ confirm.device.name }}</strong>
+            </div>
+            <div class="cc-row">
+              <span class="cc-label">位置</span>
+              <span class="mono">X={{ confirm.mx.toFixed(2) }}m, Y={{ confirm.my.toFixed(2) }}m</span>
+            </div>
+            <div class="cc-row">
+              <span class="cc-label">楼层</span>
+              <span>{{ floor?.name }}</span>
+            </div>
+            <div class="cc-actions">
+              <button class="cc-btn" @click="cancelConfirm" :disabled="confirmSaving">取消</button>
+              <button class="cc-btn primary" @click="saveConfirm" :disabled="confirmSaving">
+                {{ confirmSaving ? '保存中…' : '保存' }}
+              </button>
+            </div>
+          </div>
+        </Teleport>
 
         <!-- Loading -->
         <div v-if="loading" class="canvas-loading">加载中…</div>
@@ -146,9 +196,10 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { useProjectStore } from '../stores/project'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
-import { fitTransform } from '../utils/floor-coords.js'
+import { fitTransform, screenToMeters } from '../utils/floor-coords.js'
 
 const router = useRouter()
+const emit = defineEmits(['calibrated'])
 const projectStore = useProjectStore()
 
 // ── 状态 ──────────────────────────────────────────
@@ -166,6 +217,15 @@ const stats = ref({ total: 0, tagged: 0, untagged: 0, rate: 0 })
 
 const view = reactive({ scale: 1, tx: 0, ty: 0 })
 
+// Phase B: 拖拽 + 确认卡状态
+const drag = reactive({
+  mode: 'idle',          // 'idle' | 'list-to-canvas' | 'marker-move'
+  device: null,
+  ghost: { x: 0, y: 0 }, // 屏幕坐标
+})
+const confirm = ref(null)         // { device, mx, my, action, screenX, screenY }
+const confirmSaving = ref(false)
+
 // ── computed ──────────────────────────────────────
 const ratePct = computed(() => Math.round((stats.value.rate || 0) * 100))
 
@@ -175,6 +235,23 @@ const stageStyle = computed(() => ({
   width: floor.value ? floor.value.image_width + 'px' : '0',
   height: floor.value ? floor.value.image_height + 'px' : '0',
 }))
+
+// 确认卡定位: 落点屏幕坐标 + 偏移, 但靠近右/下边缘时翻转
+const confirmCardStyle = computed(() => {
+  if (!confirm.value) return {}
+  const cardW = 280
+  const cardH = 200
+  const margin = 16
+  let left = confirm.value.screenX + 16
+  let top = confirm.value.screenY + 16
+  if (left + cardW > window.innerWidth - margin) {
+    left = confirm.value.screenX - cardW - 16
+  }
+  if (top + cardH > window.innerHeight - margin) {
+    top = confirm.value.screenY - cardH - 16
+  }
+  return { left: left + 'px', top: top + 'px' }
+})
 
 // ── 方法 ──────────────────────────────────────────
 async function loadAreas() {
@@ -284,6 +361,117 @@ function markerImagePxStyle(m) {
   }
 }
 
+// ── Phase B: 拖拽事件 ─────────────────────────
+function onPendingPointerDown(d, e) {
+  if (e.button !== 0) return        // 仅左键
+  if (!floor.value || !floor.value.scale) return
+  e.preventDefault()
+  drag.mode = 'list-to-canvas'
+  drag.device = d
+  drag.ghost = { x: e.clientX, y: e.clientY }
+  window.addEventListener('pointermove', onGlobalPointerMove)
+  window.addEventListener('pointerup', onGlobalPointerUp)
+}
+
+function onMarkerPointerDown(m, e) {
+  if (e.button !== 0) return
+  if (!floor.value || !floor.value.scale) return
+  e.preventDefault()
+  drag.mode = 'marker-move'
+  drag.device = m
+  drag.ghost = { x: e.clientX, y: e.clientY }
+  window.addEventListener('pointermove', onGlobalPointerMove)
+  window.addEventListener('pointerup', onGlobalPointerUp)
+}
+
+function onGlobalPointerMove(e) {
+  if (drag.mode === 'idle') return
+  drag.ghost = { x: e.clientX, y: e.clientY }
+}
+
+function onGlobalPointerUp(e) {
+  window.removeEventListener('pointermove', onGlobalPointerMove)
+  window.removeEventListener('pointerup', onGlobalPointerUp)
+  if (drag.mode === 'idle') return
+
+  const wasMode = drag.mode
+  const wasDevice = drag.device
+  drag.mode = 'idle'
+  drag.device = null
+
+  // drop 检查在画布内
+  if (!canvasRef.value || !floor.value || !floor.value.scale) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const inCanvas = e.clientX >= rect.left && e.clientX <= rect.right &&
+                   e.clientY >= rect.top  && e.clientY <= rect.bottom
+  if (!inCanvas) return
+
+  // 屏幕 → 米 (用 floor-coords.js 工具)
+  const m = screenToMeters(e.clientX, e.clientY, rect, view, floor.value)
+  if (!m) return
+  // 边界检查: 米坐标在图纸范围内
+  const maxMx = floor.value.image_width / floor.value.scale
+  const maxMy = floor.value.image_height / floor.value.scale
+  if (m.mx < 0 || m.mx > maxMx || m.my < 0 || m.my > maxMy) {
+    // 落到图外, 静默取消
+    return
+  }
+
+  confirm.value = {
+    device: wasDevice,
+    mx: m.mx,
+    my: m.my,
+    action: wasMode === 'list-to-canvas' ? 'create' : 'update',
+    screenX: e.clientX,
+    screenY: e.clientY,
+  }
+}
+
+async function saveConfirm() {
+  if (!confirm.value || confirmSaving.value) return
+  confirmSaving.value = true
+  const c = confirm.value
+  try {
+    await api.put(`/api/devices/${c.device.id}`, {
+      indoorPos: [c.mx, c.my],
+      floor_id: floor.value.id,
+    })
+    // 本地乐观更新
+    if (c.action === 'create') {
+      pending.value = pending.value.filter(d => d.id !== c.device.id)
+      const updated = {
+        ...c.device,
+        indoor_pos_x: c.mx,
+        indoor_pos_y: c.my,
+        floor_id: floor.value.id,
+        calibration_status: 'indoor',
+      }
+      calibrated.value.push(updated)
+    } else {
+      const idx = calibrated.value.findIndex(d => d.id === c.device.id)
+      if (idx >= 0) {
+        calibrated.value[idx] = {
+          ...calibrated.value[idx],
+          indoor_pos_x: c.mx,
+          indoor_pos_y: c.my,
+        }
+      }
+    }
+    confirm.value = null
+    await loadStats()
+    emit('calibrated', { device_id: c.device.id, action: c.action })
+  } catch (e) {
+    console.error('save calibration failed', e)
+    alert('保存失败: ' + (e?.message || e))
+  } finally {
+    confirmSaving.value = false
+  }
+}
+
+function cancelConfirm() {
+  confirm.value = null
+}
+
 function releaseImageUrl() {
   if (imageUrl.value) {
     URL.revokeObjectURL(imageUrl.value)
@@ -306,6 +494,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   releaseImageUrl()
+  // Phase B: 防漏 listener
+  window.removeEventListener('pointermove', onGlobalPointerMove)
+  window.removeEventListener('pointerup', onGlobalPointerUp)
 })
 
 // 项目切换 → 重新拉 areas, 清空当前楼层
@@ -484,4 +675,86 @@ watch(() => projectStore.currentProjectId, async () => {
 }
 .cal-footer strong { color: var(--text, #222); }
 .footer-hint { margin-left: 16px; color: var(--text-3, #888); }
+
+/* ── Phase B: 拖拽 + 确认卡 ──────────── */
+.pending-item.is-dragging {
+  opacity: 0.4;
+  background: #e3f2fd;
+  border-left-color: var(--primary, #1976D2);
+}
+.marker.is-dragging { opacity: 0.5; }
+
+.drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  z-index: 9999;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid var(--primary, #1976D2);
+  border-radius: 20px;
+  box-shadow: 0 4px 12px rgba(25, 118, 210, 0.3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ghost-fallback { font-size: 18px; }
+.ghost-name { color: var(--primary, #1976D2); font-weight: 500; }
+
+.confirm-card {
+  position: fixed;
+  z-index: 10000;
+  width: 280px;
+  background: #fff;
+  border: 1px solid var(--border, #ccd);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  padding: 16px;
+  font-size: 13px;
+  user-select: none;
+}
+.cc-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #222);
+}
+.cc-row {
+  display: flex; align-items: center; gap: 8px;
+  margin-bottom: 8px;
+}
+.cc-label {
+  display: inline-block; min-width: 40px;
+  color: var(--text-3, #888); font-size: 12px;
+}
+.cc-row .mono {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  background: #f5f7fa;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+.cc-actions {
+  display: flex; justify-content: flex-end; gap: 8px;
+  margin-top: 14px;
+}
+.cc-btn {
+  padding: 6px 16px;
+  border: 1px solid var(--border, #ccd);
+  background: #fff;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.cc-btn:hover:not(:disabled) { background: var(--bg-3, #eef2f7); }
+.cc-btn.primary {
+  background: var(--primary, #1976D2);
+  color: #fff;
+  border-color: var(--primary, #1976D2);
+}
+.cc-btn.primary:hover:not(:disabled) { background: #1565C0; }
+.cc-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 拖拽时 cursor 全局变 */
+body.dragging-floor-cal { cursor: grabbing !important; }
 </style>
