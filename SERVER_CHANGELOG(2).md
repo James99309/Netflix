@@ -14,6 +14,134 @@
 
 ---
 
+## 2026-05-02 T11 模式 A 楼层标定 (拖拽) — Sprint 1 Phase 3-B 起手式 (12/16)
+
+**抓手**: Phase 3-B 5 个 task (T5/T6/T11/T12/T13) 起手, 选最重的硬骨头 T11 — 设备拖拽标定的核心闭环. 4 切片实施, 3 commits 落地, ~750 行 Vue 主组件 + 122 行坐标工具.
+
+### Commits 链路
+
+```
+a58a947  feat(device-map): T11 Phase A 楼层标定骨架 + scale=NULL 护栏
+7470ff4  feat(device-map): T11 Phase B 拖拽标定闭环 + 上层 stats emit 同步
+e5e08bd  feat(device-map): T11 Phase C 滚轮缩放/拖空白平移 + indoorPos 字段契约对齐
+```
+
+### Phase A 骨架 (a58a947)
+
+- `frontend/src/utils/floor-coords.js` 新建 (122 行)
+  T11 专用 CSS transform 工具: imagePxToContainer / containerToImagePx
+  / screenToMeters / metersToContainer / fitTransform / zoomAtPoint
+  米/像素/百分比换算复用 `coords.js` v1 契约不重写
+- `frontend/src/views/FloorCalibrationView.vue` 新建 (487 行)
+  ✓ 楼层选择 (项目 → 区域+楼层 联级 select)
+  ✓ scale=NULL 楼层挡门 (中央卡 ⚠ + [前往楼层管理] 引导按钮 + 下拉 disabled)
+  ✓ 楼层图加载 (Blob → URL.createObjectURL, PNG/SVG 同路径, unmount cleanup)
+  ✓ 已标定 markers 静态渲染 (image px 直定位, transform 父级应用)
+  ✓ 未标定设备列表 (左侧 280px pane, 含未分配楼层 + 当前楼层未标定)
+  ✓ Footer 统计 (本楼层已/应/率)
+  ✓ 初始 fit-to-container (大小图自适应)
+
+### Phase B 拖拽 + PUT API (7470ff4, +292 行)
+
+- 5 个 pointer event handlers:
+  ```
+  onPendingPointerDown(d, e)    pending → drag.mode='list-to-canvas'
+  onMarkerPointerDown(m, e)     marker  → drag.mode='marker-move' (微调)
+  onGlobalPointerMove(e)        ghost 跟手
+  onGlobalPointerUp(e)          drop → 米坐标 + 弹确认卡 (create / update)
+  saveConfirm() / cancelConfirm()
+  ```
+- 拖拽 ghost: Teleport to body, position:fixed, 跟手影子 (圆角胶囊 + 蓝边)
+- 落点确认卡: Teleport to body, position:fixed, 落点屏幕坐标 + 16px 偏移
+  (右/下边缘自动翻转)
+- 落点边界检查: 米坐标 ∈ [0, image_width/scale] × [0, image_height/scale]
+- PUT API: `indoorPos: [mx, my]` 数组 + floor_id (camelCase v1 契约)
+- 本地乐观更新: create → pending -1, calibrated +1; update → calibrated[idx] 改坐标
+- 失败 alert + 自动还原, confirmSaving 状态防双击
+- 上层 stats 同步: `emit('calibrated')` → DeviceMapView.onCalibrated → loadStats + loadDevices
+
+### Phase C 缩放/平移 + 字段契约对齐 (e5e08bd, +85 行)
+
+- 滚轮缩放:
+  ```js
+  factor = e.deltaY < 0 ? 1.15 : (1 / 1.15)
+  zoomAtPoint(view, pivotCx, pivotCy, factor, 0.1, 8.0)
+  // 锚点公式: tx_new = pivotCx - (pivotCx - tx_old) × scaleFactor
+  ```
+- 拖空白画布平移:
+  ```
+  pointerdown on container (排除 marker / confirm-card)
+    → drag.mode='pan', drag.panStart={clientX, clientY, viewTx, viewTy}
+  pointermove → view.tx = panStart.viewTx + (e.clientX - panStart.clientX)
+  ```
+- cursor: grab / grabbing 状态切换
+- touch-action: none (禁默认滚动)
+- transform 限幅: scale [0.1, 8.0]
+
+**字段契约 fix**: 后端 `device.to_dict()` 返回 `indoorPos: [x, y]` 数组 (v1 契约)
+不暴露 indoor_pos_x/y 单独字段. 前端原 filter 用 `d.indoor_pos_x !== null` →
+永远 null → calibrated.length=0. 修:
+- filter 改用 `calibration_status` (in ['indoor', 'both'])
+- markerImagePxStyle 用 `d.indoorPos[0]/[1]` 兼容老字段
+- saveConfirm 乐观更新双写 indoorPos + indoor_pos_x/y
+- 新增 `markerTitle()` helper
+
+### 验证清单 (Playwright)
+
+| 场景 | 期望 | 实测 |
+|------|------|------|
+| 默认进入 | 空状态卡 "请先选择楼层" | ✓ |
+| 选 Default1 (scale=12.34) | 楼层图 fit + 11 设备列表 + PNG 徽章 | ✓ |
+| 选 Default2 (scale=NULL) | ⚠ 拦截卡 + [前往楼层管理] 按钮 | ✓ |
+| 拖 1#定位天线 到画布中心 | 弹确认卡 X=129.62m, Y=81.01m | ✓ |
+| 点保存 | pending 11→10, marker 0→1 (left:832.7, top:1210.5) | ✓ |
+| 拖该 marker 上移 80px | 弹更新卡 X=67.46m, Y=71.55m | ✓ |
+| 点保存 | marker top 883.215, 顶部 stats 已标定 +1 | ✓ |
+| 滚轮放大 (中心 pivot) | scale 0.244→0.281, tx 234→175.5 (公式校验) | ✓ |
+| 滚轮缩小回原 | transform 完全对称还原 | ✓ |
+| 拖右上空白 -100x +50y | tx -100, ty +50, scale 不变 | ✓ |
+| 楼层重新加载 | calibrated.length=2 (DB 持久化), title 含坐标 | ✓ |
+
+### Sprint 1 进度全景 (累计)
+
+```
+✅ Phase 1 (T0-T4 + T8) 6 task: 数据底盘 + 路由
+✅ Phase 2 (T9 + T10) 2 task: UI 骨架 + 通用组件
+✅ Phase 3-A (T7 + T15 + T14) 3 task: 后端端点 + 统计卡 + 兜底视图
+✅ Phase 3-B-1 (T11) 1 task: 模式 A 楼层标定 (拖拽 + 缩放/平移)
+─────────────────────────────────────────
+完成: 12/16 = 75%
+
+⏳ Phase 3-B 余下 4 task:
+  T5  Devices.vue 新增/转正 modal +area/floor
+  T6  Excel 导入/导出/模板 三接口
+  T12 模式 A 建筑标识物切换 + 模板池
+  T13 抽 DeviceLocateDialog (注: DeviceLocationDialog 已被占用为只读)
+```
+
+### 派单复盘 (delegation_policy.md)
+
+- T11 全程 Opus 主线: 复杂状态机 (4 drag mode) + 跨函数共享变量 (transform / drag) +
+  数学正确性 (透视变换 + 锚点缩放) + UX 一致性. 不派 Sonnet.
+
+### 文件清单 (T11 增量)
+
+- + `frontend/src/utils/floor-coords.js` (122)
+- + `frontend/src/views/FloorCalibrationView.vue` (944)
+- M `frontend/src/views/DeviceMapView.vue` (+8 onCalibrated handler + @calibrated listener + import)
+
+### 部署 hash 链路
+
+```
+Phase A: index-jdiSl5WJ.js   (build 1.23s)
+Phase B: index-DnuRJRKs.js   (build 1.22s)
+Phase C: (含 indoorPos fix, 1.22s)
+```
+
+每切片 push 后均 `make build-fe` (1.22-1.24s 范围) + `docker cp dist/.` 落库.
+
+---
+
 ## 2026-05-02 d121943 设备地图 Sprint 1 Phase 2+3 — UI 骨架 + 关联系统 + 8 轮迭代调优
 
 **抓手**: Phase 1 数据底盘已就绪, 接续完成 UI 骨架 + 图标↔产品反向关联 + 设备视角兜底 + 顶部统计 + 大量产品/UX 修复迭代。Sprint 1 完成度从 6/16 推到 11/16 (~69%)。
