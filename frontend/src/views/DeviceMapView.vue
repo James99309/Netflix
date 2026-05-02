@@ -152,13 +152,15 @@
       </div>
     </div>
 
-    <!-- 其他模式占位 -->
+    <!-- 模式 A 楼层标定 (T11) -->
+    <FloorCalibrationView v-else-if="mode === 'floor'" />
+
+    <!-- 其他模式占位 (outdoor/beacon/overview) -->
     <div v-else class="placeholder-content">
       <p>设备地图模块 - Sprint 1 基础设施已就绪</p>
       <p>当前模式: <strong>{{ modeLabel }}</strong></p>
       <p style="color:#666;font-size:14px;">完整 UI 将在后续 task 中实现</p>
       <ul style="text-align:left;display:inline-block;color:#666;font-size:13px;">
-        <li>T11 模式 A 楼层标定 (设备模式)</li>
         <li>T12 模式 A 楼层标定 (建筑标识物模式)</li>
         <li>T13 抽 DeviceLocationDialog 共用组件</li>
       </ul>
@@ -173,6 +175,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { api } from '../api'
 import IconManagerDrawer from '../components/IconManagerDrawer.vue'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
+import FloorCalibrationView from './FloorCalibrationView.vue'
 
 // ── 全局状态 ─────────────────────────────────────────────
 const mode = ref('floor')
