@@ -134,8 +134,10 @@
               @contextmenu.prevent.stop="onMarkerContextMenu(m, $event)"
               @pointerdown.stop="onMarkerPointerDown(m, $event)"
             >
-              <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="38" />
-              <span v-else class="marker-fallback">●</span>
+              <div class="marker-inner" :style="markerInnerStyle">
+                <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="38" />
+                <span v-else class="marker-fallback">●</span>
+              </div>
             </div>
           </template>
         </div>
@@ -415,19 +417,24 @@ function markerTitle(m) {
 }
 
 function markerImagePxStyle(m) {
-  // marker 在 stage 内, 用图像像素直接定位 (transform 由父级 stage 应用)
-  // Layer B-1: inverse-scale 反向缩放, 让 marker 视觉恒定 38x38, 不随 stage 缩放
+  // marker 中心定位 imagePx, 不再做 inline transform (CSS .marker 静态 translate 处理)
   const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
   const px = (ip[0] || 0) * floor.value.scale
   const py = (ip[1] || 0) * floor.value.scale
+  return { left: px + 'px', top: py + 'px' }
+}
+
+// inner element 用 inverse-scale 抵消 stage scale, 视觉 38x38 恒定
+// hit 区跟随 marker layout (38x38) 不变, click 不受 transform 影响
+const markerInnerStyle = computed(() => {
   const inv = view.scale > 0 ? (1 / view.scale) : 1
   return {
-    left: px + 'px', top: py + 'px',
-    width: '38px', height: '38px',
-    transform: `translate(-50%, -50%) scale(${inv})`,
+    transform: `scale(${inv})`,
     transformOrigin: '50% 50%',
+    width: '38px', height: '38px',
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
   }
-}
+})
 
 // Layer B-2: stage-img clip-path 套用 (跟 MapManagement 视图一致, 防越界标定的视觉提示)
 const stageClipStyle = computed(() => {
@@ -837,9 +844,15 @@ watch(() => projectStore.currentProjectId, async () => {
 }
 .marker {
   position: absolute;
+  width: 38px; height: 38px;
   transform: translate(-50%, -50%);
   pointer-events: auto;
   cursor: pointer;
+  /* hit 区 = layout 38x38, 不受 inner scale 影响 */
+}
+.marker-inner {
+  width: 100%; height: 100%;
+  pointer-events: none;  /* hit 区只在外层, inner 不拦截 */
 }
 .marker.calibrated {
   /* 已标定 marker 半透明边圈, 视觉区分待标定 */
