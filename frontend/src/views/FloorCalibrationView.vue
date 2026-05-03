@@ -112,23 +112,29 @@
           <img
             :src="imageUrl"
             class="stage-img"
+            :style="stageClipStyle"
             :width="floor.image_width"
             :height="floor.image_height"
             @load="onImageLoad"
             @dragstart.prevent
           />
-          <!-- 已标定 markers -->
+          <!-- 已标定 markers (Layer B: 38x38 + 左键单击信息卡 + 右键菜单) -->
           <template v-if="showCalibrated">
             <div
               v-for="m in calibrated"
               :key="'cal-' + m.id"
               class="marker calibrated"
-              :class="{ 'is-dragging': drag.mode === 'marker-move' && drag.device?.id === m.id }"
+              :class="{
+                'is-dragging': drag.mode === 'marker-move' && drag.device?.id === m.id,
+                'is-editing': editingId === m.id,
+              }"
               :style="markerImagePxStyle(m)"
               :title="markerTitle(m)"
+              @click.stop="onMarkerClick(m, $event)"
+              @contextmenu.prevent.stop="onMarkerContextMenu(m, $event)"
               @pointerdown.stop="onMarkerPointerDown(m, $event)"
             >
-              <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="24" />
+              <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="38" />
               <span v-else class="marker-fallback">●</span>
             </div>
           </template>
@@ -144,6 +150,50 @@
             <IconAssetThumb v-if="drag.device.icon_asset" :asset="drag.device.icon_asset" :size="28" />
             <span v-else class="ghost-fallback">📍</span>
             <span class="ghost-name">{{ drag.device.name }}</span>
+          </div>
+        </Teleport>
+
+        <!-- Layer B-3: 信息卡 (左键单击 marker) + 右键菜单 -->
+        <Teleport to="body">
+          <!-- 信息卡 -->
+          <div
+            v-if="infoCard"
+            class="marker-info-card"
+            :style="infoCardStyle()"
+            @click.stop
+          >
+            <div class="ic-row">
+              <IconAssetThumb v-if="infoCard.device.icon_asset" :asset="infoCard.device.icon_asset" :size="32" />
+              <strong>{{ infoCard.device.name }}</strong>
+            </div>
+            <div class="ic-row muted sm">楼层: {{ floor?.name || '—' }}</div>
+            <div class="ic-row muted sm">
+              坐标: ({{ (infoCard.device.indoorPos?.[0] ?? infoCard.device.indoor_pos_x)?.toFixed(2) ?? '?' }}m,
+              {{ (infoCard.device.indoorPos?.[1] ?? infoCard.device.indoor_pos_y)?.toFixed(2) ?? '?' }}m)
+            </div>
+            <div class="ic-row muted sm" v-if="infoCard.device.product_type">
+              型号: {{ infoCard.device.product_type }}
+            </div>
+            <button class="ic-close" @click="closeInfoCard">×</button>
+          </div>
+
+          <!-- 右键菜单 -->
+          <div
+            v-if="ctxMenu"
+            class="marker-ctx-menu"
+            :style="ctxMenuStyle()"
+            @click.stop
+          >
+            <div class="ctx-item" @click="onCtxEdit">
+              <span>✏️</span> 编辑位置
+            </div>
+            <div
+              class="ctx-item"
+              :class="{ disabled: !editingId || editingId !== ctxMenu.device.id }"
+              @click="editingId === ctxMenu.device.id ? onCtxLock() : null"
+            >
+              <span>🔒</span> 锁定位置
+            </div>
           </div>
         </Teleport>
 
@@ -366,11 +416,91 @@ function markerTitle(m) {
 
 function markerImagePxStyle(m) {
   // marker 在 stage 内, 用图像像素直接定位 (transform 由父级 stage 应用)
+  // Layer B-1: inverse-scale 反向缩放, 让 marker 视觉恒定 38x38, 不随 stage 缩放
   const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
   const px = (ip[0] || 0) * floor.value.scale
   const py = (ip[1] || 0) * floor.value.scale
-  return { left: px + 'px', top: py + 'px' }
+  const inv = view.scale > 0 ? (1 / view.scale) : 1
+  return {
+    left: px + 'px', top: py + 'px',
+    width: '38px', height: '38px',
+    transform: `translate(-50%, -50%) scale(${inv})`,
+    transformOrigin: '50% 50%',
+  }
 }
+
+// Layer B-2: stage-img clip-path 套用 (跟 MapManagement 视图一致, 防越界标定的视觉提示)
+const stageClipStyle = computed(() => {
+  if (!floor.value || !Array.isArray(floor.value.crop_polygon) || floor.value.crop_polygon.length < 3) {
+    return {}
+  }
+  const W = floor.value.image_width || 1
+  const H = floor.value.image_height || 1
+  const pts = floor.value.crop_polygon.map(p => {
+    const x = (p.x ?? p[0]) ?? 0
+    const y = (p.y ?? p[1]) ?? 0
+    return `${(x / W * 100).toFixed(3)}% ${(y / H * 100).toFixed(3)}%`
+  })
+  return { clipPath: `polygon(${pts.join(', ')})` }
+})
+
+// Layer B-3: marker 交互 — editingId 控制是否可拖, infoCard/ctxMenu 双卡浮窗
+const editingId = ref(null)        // 当前可拖动的 marker.id, null = 全部锁定
+const infoCard = ref(null)         // {device, screenX, screenY}
+const ctxMenu = ref(null)          // {device, screenX, screenY}
+const _markerDownPos = { x: 0, y: 0, mid: null }  // pointerdown 落点 + marker id, 用于 click 阈值判定
+
+function infoCardStyle() {
+  if (!infoCard.value) return {}
+  const cardW = 240, cardH = 130, margin = 16
+  let left = infoCard.value.screenX + 16
+  let top = infoCard.value.screenY + 16
+  if (left + cardW > window.innerWidth - margin) left = infoCard.value.screenX - cardW - 16
+  if (top + cardH > window.innerHeight - margin) top = infoCard.value.screenY - cardH - 16
+  return { left: left + 'px', top: top + 'px' }
+}
+
+function ctxMenuStyle() {
+  if (!ctxMenu.value) return {}
+  const w = 160, h = 80, margin = 8
+  let left = ctxMenu.value.screenX
+  let top = ctxMenu.value.screenY
+  if (left + w > window.innerWidth - margin) left = ctxMenu.value.screenX - w
+  if (top + h > window.innerHeight - margin) top = ctxMenu.value.screenY - h
+  return { left: left + 'px', top: top + 'px' }
+}
+
+function onMarkerClick(m, e) {
+  // 拖动起手时也会触发 click — 用 _markerDownPos 阈值判定
+  if (_markerDownPos.mid === m.id) {
+    const dx = Math.abs(e.clientX - _markerDownPos.x)
+    const dy = Math.abs(e.clientY - _markerDownPos.y)
+    if (dx > 5 || dy > 5) return
+  }
+  if (editingId.value === m.id) return  // 编辑中不弹信息卡
+  infoCard.value = { device: m, screenX: e.clientX, screenY: e.clientY }
+  ctxMenu.value = null
+}
+
+function onMarkerContextMenu(m, e) {
+  ctxMenu.value = { device: m, screenX: e.clientX, screenY: e.clientY }
+  infoCard.value = null
+}
+
+function onCtxEdit() {
+  if (!ctxMenu.value) return
+  editingId.value = ctxMenu.value.device.id
+  ctxMenu.value = null
+}
+
+function onCtxLock() {
+  editingId.value = null
+  ctxMenu.value = null
+}
+
+function closeInfoCard() { infoCard.value = null }
+function closeCtxMenu() { ctxMenu.value = null }
+function closeAllPopups() { infoCard.value = null; ctxMenu.value = null }
 
 // ── Phase B: 拖拽事件 ─────────────────────────
 function onPendingPointerDown(d, e) {
@@ -387,6 +517,12 @@ function onPendingPointerDown(d, e) {
 function onMarkerPointerDown(m, e) {
   if (e.button !== 0) return
   if (!floor.value || !floor.value.scale) return
+  // 记录 down 位置, 给 click 阈值判定用
+  _markerDownPos.x = e.clientX
+  _markerDownPos.y = e.clientY
+  _markerDownPos.mid = m.id
+  // Layer B-3: 仅 editing 中的 marker 可拖, 默认锁定 (右键菜单 → 编辑位置 解锁)
+  if (editingId.value !== m.id) return
   e.preventDefault()
   drag.mode = 'marker-move'
   drag.device = m
@@ -447,6 +583,8 @@ async function saveConfirm() {
       indoorPos: [c.mx, c.my],
       floor_id: floor.value.id,
     })
+    // Layer B-3: 保存后自动锁回, 防误触再拖
+    if (editingId.value === c.device.id) editingId.value = null
     // 本地乐观更新
     if (c.action === 'create') {
       pending.value = pending.value.filter(d => d.id !== c.device.id)
@@ -553,6 +691,17 @@ onMounted(async () => {
   await loadAreas()
 })
 
+function onDocClickClosePopups(e) {
+  // 点 marker / popup 内部不关 (各自 click.stop)
+  if (e.target.closest && (e.target.closest('.marker') || e.target.closest('.marker-info-card') || e.target.closest('.marker-ctx-menu'))) return
+  closeAllPopups()
+}
+
+onMounted(() => {
+  document.addEventListener('click', onDocClickClosePopups)
+  document.addEventListener('contextmenu', onDocClickClosePopups)
+})
+
 onBeforeUnmount(() => {
   releaseImageUrl()
   // Phase B: 防漏 listener
@@ -562,6 +711,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onPanMove)
   window.removeEventListener('pointerup', onPanUp)
   document.body.style.cursor = ''
+  // Layer B-3: popup 全局 close listener
+  document.removeEventListener('click', onDocClickClosePopups)
+  document.removeEventListener('contextmenu', onDocClickClosePopups)
 })
 
 // 项目切换 → 重新拉 areas, 清空当前楼层
