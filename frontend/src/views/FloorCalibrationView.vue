@@ -124,7 +124,10 @@
               v-for="m in calibrated"
               :key="'cal-' + m.id"
               class="marker calibrated"
-              :class="{ 'is-editing': editingId === m.id }"
+              :class="{
+                'is-editing': editingId === m.id,
+                'is-following': editingId === m.id && following,
+              }"
               :style="markerImagePxStyle(m)"
               :title="markerTitle(m)"
               @click.stop="onMarkerClick(m, $event)"
@@ -445,10 +448,10 @@ const stageClipStyle = computed(() => {
 })
 
 // Layer B-3: marker 交互 — editingId 控制是否可拖, infoCard/ctxMenu 双卡浮窗
-const editingId = ref(null)        // 当前可拖动的 marker.id, null = 全部锁定
+const editingId = ref(null)        // 编辑的 marker.id, null = 锁定状态
+const following = ref(false)       // editing 中是否跟随鼠标 (左键 toggle)
 const infoCard = ref(null)         // {device, screenX, screenY}
 const ctxMenu = ref(null)          // {device, screenX, screenY}
-const _markerDownPos = { x: 0, y: 0, mid: null }  // pointerdown 落点 + marker id, 用于 click 阈值判定
 
 function infoCardStyle() {
   if (!infoCard.value) return {}
@@ -471,21 +474,34 @@ function ctxMenuStyle() {
 }
 
 function onMarkerClick(m, e) {
-  if (editingId.value === m.id) return  // 编辑中不弹信息卡
+  // editing 中: 左键 toggle 跟随状态 (start/stop follow)
+  if (editingId.value === m.id) {
+    following.value = !following.value
+    infoCard.value = null
+    ctxMenu.value = null
+    return
+  }
+  // 编辑别的 marker 时, 当前 marker 点击无效 (防误操作)
+  if (editingId.value !== null) return
+  // 默认锁定: 弹信息卡
   infoCard.value = { device: m, screenX: e.clientX, screenY: e.clientY }
   ctxMenu.value = null
 }
 
 function onMarkerContextMenu(m, e) {
-  // 编辑中只能对当前 editing 的 marker 弹菜单 (其它 marker 右键无响应, 防误操作)
+  // 编辑中只能对当前 editing 的 marker 弹菜单 (其它 marker 右键无响应)
   if (editingId.value && editingId.value !== m.id) return
+  // ★ 关键: 右键时立刻停跟随, 防 mousemove 漂移选点
+  if (editingId.value === m.id && following.value) {
+    following.value = false
+  }
   ctxMenu.value = { device: m, screenX: e.clientX, screenY: e.clientY }
   infoCard.value = null
 }
 
 // Layer B-3 v2 状态机: 右键编辑 → 鼠标 follow → 右键锁定 (入库)
 function onEditFollowMove(e) {
-  if (!editingId.value || !floor.value || !floor.value.scale || !canvasRef.value) return
+  if (!editingId.value || !following.value || !floor.value || !floor.value.scale || !canvasRef.value) return
   const m = calibrated.value.find(d => d.id === editingId.value)
   if (!m) return
   const rect = canvasRef.value.getBoundingClientRect()
@@ -507,8 +523,8 @@ function onEditFollowMove(e) {
 function onCtxEdit() {
   if (!ctxMenu.value) return
   editingId.value = ctxMenu.value.device.id
+  following.value = false  // 进入编辑·静止, 等用户左键 marker 才开始 follow
   ctxMenu.value = null
-  // 启动全局 mousemove follow
   document.addEventListener('mousemove', onEditFollowMove)
 }
 
@@ -517,10 +533,10 @@ async function onCtxLock() {
   const eid = editingId.value
   ctxMenu.value = null
   document.removeEventListener('mousemove', onEditFollowMove)
+  following.value = false
   if (!eid) { return }
   const m = calibrated.value.find(d => d.id === eid)
   if (!m) { editingId.value = null; return }
-  // 保存当前位置到 DB
   try {
     const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
     await api.put(`/api/devices/${m.id}`, {
@@ -530,7 +546,6 @@ async function onCtxLock() {
     emit('calibrated')
   } catch (e) {
     alert('保存位置失败: ' + (e.message || ''))
-    // 失败回滚: 重新拉数据
     await loadDevices()
   }
   editingId.value = null
@@ -1014,6 +1029,10 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 .marker.is-editing {
   outline: 2px dashed var(--primary, #1976D2);
   outline-offset: 2px;
+  cursor: pointer;
+}
+.marker.is-following {
+  outline: 3px solid var(--primary, #1976D2);
   cursor: move;
 }
 .marker.is-editing::before {
