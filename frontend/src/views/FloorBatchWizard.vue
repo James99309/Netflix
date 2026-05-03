@@ -3048,8 +3048,9 @@ async function persistAllCrops() {
   }
 }
 
-// 切换 step 离开时, PUT 保存到基准 floor
+// 切换 step 离开时, PUT 保存到基准 floor + cascade 比例尺到本区域 area + 所有楼层
 // 后端 update_floor 会自动清除同 area 内其它 floor 的 is_basis
+// Issue 1 根治: 基准楼层 scale 同步下发到 area.scale + 该区域所有楼层 (防室内定位关键参数丢失)
 async function persistBasisData() {
   if (!basisFloorId.value || !pixelsPerMeter.value || !anchorPoint.value) return
   try {
@@ -3061,6 +3062,11 @@ async function persistBasisData() {
       },
       align_anchor: anchorPoint.value,
       is_basis: true,
+    })
+    // ★ Issue 1: cascade 到 area + 同区域所有楼层
+    await api.put(`/api/areas/${props.area.id}`, {
+      scale: pixelsPerMeter.value,
+      sync_to_floors: true,
     })
   } catch (e) {
     showToast('保存基准数据失败: ' + (e.message || ''), 'error')
