@@ -77,6 +77,7 @@ def create_area():
             'opacity': 100, 'scale': 100, 'x': 0, 'y': 0, 'rotate': 0
         }),
         sort_order=data.get('sort_order', 0),
+        scale=float(data['scale']) if data.get('scale') not in (None, '') else None,
     )
     db.session.add(area)
     db.session.commit()
@@ -125,9 +126,37 @@ def update_area(area_id):
         area.sort_order = data['sort_order']
     if 'boundaryPolygon' in data:
         area.boundary_polygon = data['boundaryPolygon']
+    if 'scale' in data:
+        new_scale = float(data['scale']) if data['scale'] not in (None, '') else None
+        area.scale = new_scale
+        # 区域比例尺改变时, 若 sync_to_floors=True, 同步到该区域所有未删除楼层
+        if data.get('sync_to_floors') and new_scale is not None:
+            updated_count = 0
+            for f in area.floors:
+                if f.deleted_at is None:
+                    f.scale = new_scale
+                    updated_count += 1
+            db.session.commit()
+            return jsonify({**area.to_dict(), 'synced_floors': updated_count})
 
     db.session.commit()
     return jsonify(area.to_dict())
+
+
+@bp.route('/api/areas/<int:area_id>/sync-scale', methods=['POST'])
+@login_required
+def sync_scale_to_floors(area_id):
+    """将 area.scale 同步到该区域所有未删除楼层. 用于补全历史 NULL scale."""
+    area = _get_active_area_or_404(area_id)
+    if area.scale is None:
+        return jsonify({'error': '区域比例尺未配置, 无法下发'}), 400
+    updated = 0
+    for f in area.floors:
+        if f.deleted_at is None:
+            f.scale = area.scale
+            updated += 1
+    db.session.commit()
+    return jsonify({'ok': True, 'synced_floors': updated, 'scale': area.scale})
 
 
 @bp.route('/api/areas/<int:area_id>', methods=['DELETE'])
@@ -190,13 +219,16 @@ def create_floor(area_id):
         align_offset = data.get('align_offset')
         image = None
 
+    # 比例尺 fallback: 楼层未填时取 area.scale (Issue 1 根治: 区域级比例尺下发)
+    floor_scale = float(scale) if scale else (area.scale if area.scale is not None else None)
+
     floor = Floor(
         area_id=area_id,
         project_id=area.project_id,  # inherit from parent area
         name=name,
         sort_order=int(sort_order),
         floor_num=int(floor_num) if floor_num not in (None, '') else None,
-        scale=float(scale) if scale else None,
+        scale=floor_scale,
         ruler_data=json.loads(ruler_data) if isinstance(ruler_data, str) else ruler_data,
         align_anchor=json.loads(align_anchor) if isinstance(align_anchor, str) else align_anchor,
         align_offset=json.loads(align_offset) if isinstance(align_offset, str) else align_offset,

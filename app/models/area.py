@@ -19,6 +19,7 @@ class Area(db.Model):
         'opacity': 100, 'scale': 100, 'x': 0, 'y': 0, 'rotate': 0
     })
     boundary_polygon = db.Column(db.JSON, nullable=True)  # [[lng,lat], ...] geo polygon for areas without floor plans
+    scale = db.Column(db.Float, nullable=True)  # 区域级比例尺 (px/m), 楼层创建未填时 fallback 此值
     sort_order = db.Column(db.Integer, default=0)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
@@ -43,6 +44,7 @@ class Area(db.Model):
             },
             'sort_order': self.sort_order,
             'boundaryPolygon': self.boundary_polygon,
+            'scale': self.scale,
         }
         if include_floors:
             d['floors'] = [f.to_dict() for f in self.floors]

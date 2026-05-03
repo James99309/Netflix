@@ -85,6 +85,9 @@ def _auto_migrate():
         if 'boundary_polygon' not in cols:
             db.session.execute(text('ALTER TABLE areas ADD COLUMN boundary_polygon JSON'))
             db.session.commit()
+        if 'scale' not in cols:
+            db.session.execute(text('ALTER TABLE areas ADD COLUMN scale FLOAT'))
+            db.session.commit()
 
     # ProductType: create table if missing
     if not insp.has_table('product_types'):
