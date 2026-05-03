@@ -38,6 +38,26 @@
         </label>
       </div>
 
+      <!-- Layer C: 聚合开关 + 阈值 -->
+      <div class="tb-group" v-if="floor && floor.scale">
+        <label class="tb-label">
+          <input type="checkbox" v-model="clusterEnabled" />
+          聚合显示
+        </label>
+        <span v-if="clusterEnabled" class="cluster-info muted sm">
+          阈值:
+          <input type="number" v-model.number="clusterMinPxPerM" min="1" max="50" step="1" class="cluster-input" />
+          px/m,
+          范围:
+          <input type="number" v-model.number="clusterRadiusM" min="1" max="200" step="5" class="cluster-input" />
+          m,
+          当前 <span class="mono">{{ currentPxPerM.toFixed(1) }}</span> px/m
+          <span :class="['cluster-state', shouldCluster ? 'on' : 'off']">
+            {{ shouldCluster ? '聚合中' : '展开' }}
+          </span>
+        </span>
+      </div>
+
       <button v-if="floor && floor.scale" class="tb-btn" @click="resetView">复位视图</button>
 
       <div class="tb-spacer"></div>
@@ -118,10 +138,11 @@
             @load="onImageLoad"
             @dragstart.prevent
           />
-          <!-- 已标定 markers (Layer B: 38x38 + 左键单击信息卡 + 右键菜单) -->
+          <!-- 已标定 markers + 聚合 bubbles -->
           <template v-if="showCalibrated">
+            <!-- 单点 marker -->
             <div
-              v-for="m in calibrated"
+              v-for="m in clustersData.singles"
               :key="'cal-' + m.id"
               class="marker calibrated"
               :class="{
@@ -138,6 +159,19 @@
                 <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="38" />
                 <span v-else class="marker-fallback">●</span>
               </div>
+            </div>
+            <!-- Layer C: 聚合 bubbles (点击展开) -->
+            <div
+              v-for="(c, ci) in clustersData.clusters"
+              :key="'cluster-' + ci"
+              class="cluster-bubble"
+              :style="clusterStyle(c)"
+              :title="'聚合 ' + c.count + ' 个设备 — 点击展开'"
+              @click.stop="onClusterClick(c, $event)"
+              @pointerdown.stop
+              @contextmenu.prevent.stop
+            >
+              <div class="cluster-inner" :style="clusterInnerStyle">{{ c.count }}</div>
             </div>
           </template>
         </div>
@@ -261,6 +295,11 @@ const floor = ref(null)             // 当前楼层完整对象
 const imageUrl = ref(null)          // Blob object URL
 const loading = ref(false)
 const showCalibrated = ref(true)
+
+// Layer C: 聚合显示 — state + computed
+const clusterEnabled = ref(false)        // 使能开关 (默认关)
+const clusterRadiusM = ref(30)           // 聚合距离 (米), grid cell 边长
+const clusterMinPxPerM = ref(10)         // 触发聚合的 px/m 阈值 (例: 100px=10m → 10)
 const canvasRef = ref(null)
 
 const pending = ref([])             // 未标定 (本楼层未标定 + 项目内未分楼层)
@@ -288,6 +327,89 @@ const stageStyle = computed(() => ({
   width: floor.value ? floor.value.image_width + 'px' : '0',
   height: floor.value ? floor.value.image_height + 'px' : '0',
 }))
+
+// Layer C: 视口当前 px/m (1 米在屏幕上多少 px)
+//   image space scale = floor.scale (px/m)
+//   stage transform scale = view.scale
+//   合并 = floor.scale × view.scale (screen px / m)
+const currentPxPerM = computed(() => {
+  if (!floor.value || !floor.value.scale) return 0
+  return floor.value.scale * view.scale
+})
+
+const shouldCluster = computed(() => {
+  if (!clusterEnabled.value) return false
+  return currentPxPerM.value < clusterMinPxPerM.value
+})
+
+// 聚合结果: { singles: [marker], clusters: [{cx, cy, items, count}] }
+// cx/cy 单位米 (marker indoorPos 同空间)
+const clustersData = computed(() => {
+  if (!shouldCluster.value || !floor.value) {
+    return { singles: showCalibrated.value ? calibrated.value : [], clusters: [] }
+  }
+  const cellSize = clusterRadiusM.value
+  const grid = new Map()
+  for (const m of calibrated.value) {
+    const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
+    if (ip[0] == null || ip[1] == null) continue
+    const i = Math.floor(ip[0] / cellSize)
+    const j = Math.floor(ip[1] / cellSize)
+    const key = i + ',' + j
+    if (!grid.has(key)) grid.set(key, [])
+    grid.get(key).push(m)
+  }
+  const singles = []
+  const clusters = []
+  for (const list of grid.values()) {
+    if (list.length === 1) {
+      singles.push(list[0])
+    } else {
+      let sx = 0, sy = 0
+      for (const m of list) {
+        const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
+        sx += ip[0]; sy += ip[1]
+      }
+      clusters.push({
+        cx: sx / list.length,
+        cy: sy / list.length,
+        items: list,
+        count: list.length,
+      })
+    }
+  }
+  return { singles, clusters }
+})
+
+function clusterStyle(c) {
+  // cluster bubble 用 imagePx 定位 (在 stage 内, 父级 transform 应用)
+  const px = (c.cx || 0) * floor.value.scale
+  const py = (c.cy || 0) * floor.value.scale
+  return { left: px + 'px', top: py + 'px' }
+}
+
+const clusterInnerStyle = computed(() => {
+  const inv = view.scale > 0 ? (1 / view.scale) : 1
+  return {
+    transform: `scale(${inv})`,
+    transformOrigin: '50% 50%',
+    width: '44px', height: '44px',
+  }
+})
+
+function onClusterClick(c, e) {
+  if (e) e.stopPropagation()
+  if (!floor.value || !canvasRef.value) return
+  // 调高 view.scale 让 px/m > 阈值 1.5 倍 → 解聚合
+  const targetPxPerM = clusterMinPxPerM.value * 1.5
+  const newViewScale = targetPxPerM / floor.value.scale
+  const rect = canvasRef.value.getBoundingClientRect()
+  const cxImagePx = c.cx * floor.value.scale
+  const cyImagePx = c.cy * floor.value.scale
+  view.scale = newViewScale
+  view.tx = rect.width / 2 - cxImagePx * newViewScale
+  view.ty = rect.height / 2 - cyImagePx * newViewScale
+}
 
 // 确认卡定位: 落点屏幕坐标 + 偏移, 但靠近右/下边缘时翻转
 const confirmCardStyle = computed(() => {
@@ -1104,5 +1226,60 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   color: var(--text-3, #ccc);
   cursor: not-allowed;
   pointer-events: none;
+}
+
+/* Layer C: 聚合 bubble + toolbar 阈值 */
+.cluster-bubble {
+  position: absolute;
+  width: 44px; height: 44px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: zoom-in;
+}
+.cluster-inner {
+  width: 100%; height: 100%;
+  pointer-events: none;
+  background: var(--primary, #1976D2);
+  color: #fff;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(25, 118, 210, 0.4);
+}
+.cluster-bubble:hover .cluster-inner {
+  background: #1565C0;
+  transform: scale(1.05);
+  transition: transform 0.15s, background 0.15s;
+}
+
+.cluster-info {
+  display: flex; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--text-2, #666);
+}
+.cluster-input {
+  width: 50px;
+  padding: 2px 4px;
+  font-size: 12px;
+  border: 1px solid var(--border-light, #ddd);
+  border-radius: 3px;
+  text-align: center;
+}
+.cluster-state {
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.cluster-state.on {
+  background: rgba(25, 118, 210, 0.1);
+  color: var(--primary, #1976D2);
+}
+.cluster-state.off {
+  background: rgba(0, 0, 0, 0.05);
+  color: var(--text-3, #999);
 }
 </style>
