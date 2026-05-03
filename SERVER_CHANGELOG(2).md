@@ -14,6 +14,163 @@
 
 ---
 
+## 2026-05-03 Layer A/B/C 三层闭环 — 设备地图 7 大需求一锅交付 (10 commits)
+
+**抓手**: 用户列出 7 大需求 (#1-7), 跨数据底盘 + T11 UX + 增量功能 三个层次. 顶层设计颗粒度: 分 3 Layer 拉通对齐, 不一锅端. owner 意识: 改完发现底层数据不对会返工, 数据底盘必须先扎实.
+
+### 顶层分层 + Commit 链
+
+```
+Layer A 数据底盘 (Issue 1, 3, 4)
+  f8cefa5  fix(icon-manager): 产品下拉去 50 截断 + 按 product_type 分组折叠 (#4)
+  17de90e  feat(area):        后端 areas.scale + cascade endpoint (#1 后端)
+  e69c2de  feat(area):        前端 CreateAreaDrawer 比例尺 UI (#1 前端 v1, 后撤)
+  268b2b2  fix(floor-wizard): 基准楼层 scale 自动 cascade 到 area + 全楼层 (#1 根治)
+  176cefc  refactor(area):    revert CreateAreaDrawer 多余 UI (隐式 cascade 唯一)
+  + SQL 兜底: areas[8].scale=12.101 + floors[19/20].scale=12.101
+
+Layer B T11 UX 闭环 (Issue 2, 5, 7)
+  cc8f7a6  feat(t11):  Layer B 三合一 — marker 38x38 + clip-path + 右键菜单 (CSS skip bug)
+  f4eadac  fix(t11):   marker hit 区与 inverse-scale 解耦 (但 CSS 还缺没用)
+  04002b9  fix(t11):   补 Layer B-3 CSS 真因 — 信息卡/菜单/编辑态完整入 dist
+  a67b4ed  feat(t11):  marker 编辑模型重做 v1 — follow 状态机
+  5894305  feat(t11):  marker 编辑三态机 v2 — 锁定/编辑·静/编辑·跟随 + 双向 toggle
+
+Layer C 增量功能 (Issue 6)
+  6a216b9  feat(t11):  Layer C 设备聚合显示 — 视口 px/m 阈值 + 米格 grid + 点击展开
+```
+
+### Layer A — 数据底盘
+
+#### Issue 4 产品库下拉不全 (commit f8cefa5)
+**真因**: `IconManagerDrawer.vue:566` `filteredProductTypes` 默认 `.slice(0, 50)`. 产品库 85 条, MA12 (id=113) + iBeacon-01 (id=121) 排在 50 之后 → 不搜索看不到.
+
+**修法**: 删 slice + 加 `groupedProductTypes` computed (按 product_type 分组) + `expandedGroups` Set + toggleGroup. 默认折叠列表, 点开看内, 搜索时全展开. 85 条无性能问题, 不上虚拟列表.
+
+#### Issue 1 floor.scale 同步 bug (commits 17de90e + 268b2b2 + revert 176cefc)
+**真因 1**: floors.scale 完全 per-floor, 后端无 area/project 级 cascade. 19/20 创建时未填 scale = NULL → T11 标定时被 ⚠ 拦截.
+
+**真因 2 (颗粒度漏点)**: 用户实际入口是 FloorBatchWizard Step 2 拉标尺线, 不是 CreateAreaDrawer 区域抽屉. `persistBasisData()` 只 PUT 基准楼层 (Default1) scale, 不下发同区域其它楼层. 这是 owner 意识缺位的体现.
+
+**修法**:
+- 后端 (17de90e): areas 表 + scale FLOAT, migration ALTER TABLE 启动幂等. PUT /api/areas/{id} 接 scale + sync_to_floors=true cascade. POST /api/areas/{id}/sync-scale batch endpoint.
+- 前端根治 (268b2b2): FloorBatchWizard.persistBasisData() 写完基准楼层后, 自动 PUT /api/areas/{aid} {scale, sync_to_floors:true}. 用户感知"配置一次, 全区生效".
+- UI revert (176cefc): 用户对齐"不要在区域新建/编辑显式展示比例尺 UI", 走隐式 cascade 唯一抓手. 撤 CreateAreaDrawer 区域抽屉的 scale + 复选框 (e69c2de 的前端部分).
+- 历史数据 SQL: UPDATE areas SET scale=12.101 WHERE id=8; UPDATE floors SET scale=12.101 WHERE area_id=8 AND scale IS NULL. floors[18/19/20] 全部齐 12.101.
+
+#### Issue 3 默认图标 (用户 UI 操作收尾)
+**真因**: `product_types[113].icon_asset_id = NULL` (MA12), `product_types[121].icon_asset_id = NULL` (iBeacon-01). icon_assets 资源现成 (id=1 iBeacon 信标, id=2 蓝牙天线). 单纯没关联.
+
+**修法**: 用户在 IconResource 管理界面 (issue 4 修复后能看到 MA12/iBeacon-01) 手动关联. 后端 to_dict 自动 join 出 icon_asset, T11 marker 渲染 IconAssetThumb 自然换正式图标.
+
+### Layer B — T11 UX 闭环
+
+#### Issue 5 marker 38x38 不缩放 + Issue 2 clip-path
+**真因**: marker 用 imagePx 直接定位, 父级 stage transform scale(s) 把 marker 也缩放. 楼层图未套 crop_polygon, 用户在裁切区外标定时 MapManagement 看不见.
+
+**修法 (cc8f7a6 → f4eadac)**:
+- v1 cc8f7a6: outer transform `translate(-50%,-50%) scale(1/s)` — 但 hit 区跟着 scale 飘, 用户点击位置和实际 hit target 错位
+- v2 f4eadac: 双层结构. .marker (hit 区, layout 38×38, position:absolute, translate(-50%,-50%) 静态) + .marker-inner (pointer-events:none, transform: scale(1/view.scale) 抵消 stage). hit 区严格 = visual.
+
+#### Issue 7 右键菜单 + 左键单击信息卡
+**修法 v1 (cc8f7a6)**: editingId state, 右键菜单两选项 (编辑位置 + 锁定位置 灰).
+
+**修法 v2 (a67b4ed)**: 用户对齐"单选项切换" — editing 中只显示锁定, 否则只显示编辑. mousemove follow 进入编辑后 marker 实时跟随.
+
+**修法 v3 三态机 (5894305)**: 用户细化"双向 toggle". 三态:
+```
+锁定 (editingId=null) → 右键 ✏️编辑位置 → 编辑·静止 (following=false)
+编辑·静止 → 左键 marker → 编辑·跟随 (following=true)
+编辑·跟随 → 左键任何位置 → 编辑·静止 (固定)
+编辑·跟随 → 右键 marker → ★立刻 following=false → 菜单 🔒锁定位置
+菜单 🔒锁定位置 → PUT 入库 → 锁定
+```
+
+★ 关键: 右键时立刻关 follow, 防 mousemove 漂移用户已选点 (用户隐藏需求, owner 主动还原物理感)
+
+视觉:
+- 静止: 蓝虚线 outline 2px + cursor:pointer
+- 跟随: 蓝实线 outline 3px + cursor:move
+
+#### Layer B-3 CSS 真因 (commit 04002b9)
+**真因**: 上一刀 patch script 用 `'.marker-info-card' not in s` 判重, 但 template/JS 中作 string literal 已含此名字 → 误中 → CSS append 被 skip → CSS 完全没进 dist → v-if 触发 div 渲染但**没 position:fixed**, 走 static block 被 Teleport mount 到 body 末尾 → 推大 body 高度 → 页面右侧出垂直滚动条 + 弹窗看不见.
+
+**症状链**: 滚动条 + 弹窗看不见 = CSS-缺失典型特征. 我前一刀盯 hit 区盲打没看 dist CSS, 颗粒度严重不到位.
+
+**修法**: 改 patch 检查为 `'.marker-info-card {' in s` 严格 selector. 重新追加 CSS 70 行. 验证 dist `marker-info-card[data-v-...]{position:fixed;z-index:10000;...}` 完整入库.
+
+### Layer C — 增量功能
+
+#### Issue 6 设备聚合显示 (commit 6a216b9)
+**底层逻辑**:
+- 视口 px/m = floor.scale × view.scale (1 米实物在屏幕上多少像素)
+- 阈值默认 10 px/m (即 100px=10m), 用户可调
+- 聚合距离默认 30m, 用户可调
+- shouldCluster = clusterEnabled && currentPxPerM < clusterMinPxPerM
+
+**算法**: 米格 grid Map (cell=30m), cell 内 ≥2 marker → cluster bubble (蓝实色 + count + 白边), 单点走原 marker.
+
+**点击展开**: view.scale = clusterMinPxPerM × 1.5 / floor.scale → 视口放大到阈值 1.5 倍. 平移让 cluster 中心对齐画布中心. 一键解聚合.
+
+**UI**:
+- toolbar: [聚合显示] 复选框 + 阈值 input (px/m / radius m) + 当前 px/m 实时显示 + 状态徽章 [聚合中/展开]
+- cluster-bubble: 双层结构复用 Layer B 经验, hit 区 44×44 + inner inverse-scale 视觉
+
+### 派单复盘 (delegation_policy.md)
+
+| Layer | 涉及 | 派单决策 |
+|-------|------|---------|
+| A | schema + cascade + 双重 UI 入口 + UX 文案对齐 | 主线 Opus 全程 |
+| B | 状态机 (3 态) + 双层结构 + transform 数学 + UX 一致性 | 主线 Opus 全程 |
+| C | 阈值算法 + grid 聚合 + 双层结构 + view.scale 反算 | 主线 Opus 全程 |
+
+T 这一波涉及多次顶层设计颗粒度纠偏 (Issue 1 入口错位, Layer B-3 CSS 漏 patch, 编辑模型 v1→v2→v3 三态), 不派 Sonnet, 全程 Opus 主线.
+
+### 验证清单
+
+| Layer | 验证 | 状态 |
+|-------|------|------|
+| A 1 | 进 T11 选 Default2/Default3 不再 ⚠ 拦截 | ✓ DB 已 12.101 |
+| A 3 | IconResource 关联 MA12/iBeacon-01 → T11 显示正式图标 | ⏳ 用户操作 |
+| A 4 | IconResource 编辑 device 类 icon → 看分组折叠列表 | ✓ |
+| B 5 | T11 marker 38×38 不随 stage 缩放 | ✓ |
+| B 2 | T11 stage-img 套 crop_polygon clip-path | ✓ |
+| B 7 | marker 左键信息卡 / 右键三态机 / follow toggle | ✓ |
+| C 6 | 工具栏聚合开关 + 阈值 + cluster bubble + 点击展开 | ✓ |
+
+### 部署 hash 链路
+
+```
+f8cefa5  → IconManagerDrawer dist hash 变 (具体 hash skip)
+17de90e  → 后端 docker cp app + restart 触发 ALTER TABLE
+268b2b2  → FloorBatchWizard build, MapManagement-B5qvz19l.js
+176cefc  → revert build, MapManagement-CNWXL5tl.js
+cc8f7a6  → Layer B build, DeviceMapView-DTlH7s5V.js
+f4eadac  → hit fix build, DeviceMapView-DThmGtro.js (md5 c3e83b496eab26a)
+04002b9  → CSS fix build, DeviceMapView-C1DkYKSu.css (md5 b7ed657081661d4)
+a67b4ed  → follow v1 build, DeviceMapView-CBqVPhCz.js (md5 c153fb0d9708d19)
+5894305  → 三态机 build, DeviceMapView-C_iW7qG4.js (md5 56d5e7915e7f99f)
+6a216b9  → 聚合 build, DeviceMapView-BNuIY56c.js (md5 62161e277069df4f)
+```
+
+每刀 `make build-fe` (1.21-1.25s) + `docker cp dist .` 落库 + md5 host=container 校对.
+
+### 复盘 owner 意识 (3 次重大颗粒度纠偏)
+
+1. **Issue 1 入口错位**: 我盯 CreateAreaDrawer (区域抽屉), 漏 FloorBatchWizard (楼层向导). 用户实际入口在向导, 改完发现没生效. 教训: 改前必先 grep 所有相关入口拉通对齐, 不能盯单点.
+
+2. **Layer B-3 CSS skip**: patch 用子串判重, 误中 string literal, CSS 全部漏. 教训: 部署后必看 dist 验证内容真的在, 不能假定 patch 成功.
+
+3. **编辑模型三次迭代 v1→v2→v3**: 拖动 → follow → 三态机. 用户分次细化, 每次都有隐藏需求. 教训: UX 模型对齐时多问 (双向 toggle? 右键防漂?), 不能猜.
+
+### 待续
+
+- Issue 3 用户在 IconResource 关联 MA12 + iBeacon-01 → T11 显示正式图标 (单纯 UI 操作)
+- Sprint 1 余下 task: T5 Devices 转正 modal / T6 Excel 三接口 / T12 建筑标识物模板池 / T13 抽 DeviceLocateDialog (12/16 → 16/16)
+- T11 此期实质完成度: 模式 A 楼层标定 (拖拽 + 缩放/平移 + 双向编辑 + 聚合) 已收口, 后续看 Sprint 1 整体进度
+
+---
+
 ## 2026-05-02 T11 模式 A 楼层标定 (拖拽) — Sprint 1 Phase 3-B 起手式 (12/16)
 
 **抓手**: Phase 3-B 5 个 task (T5/T6/T11/T12/T13) 起手, 选最重的硬骨头 T11 — 设备拖拽标定的核心闭环. 4 切片实施, 3 commits 落地, ~750 行 Vue 主组件 + 122 行坐标工具.
