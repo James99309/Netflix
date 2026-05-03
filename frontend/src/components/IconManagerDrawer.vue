@@ -168,14 +168,23 @@
                   </div>
                   <input v-model="ptSearch" placeholder="搜索产品类型..." class="pt-search" />
                   <div class="pt-options">
-                    <div v-for="pt in filteredProductTypes" :key="pt.id"
-                         class="pt-option" :class="{selected: editingAsset.product_type_id === pt.id}"
-                         @click="selectPT(pt.id)">
-                      <span class="pt-radio">{{ editingAsset.product_type_id === pt.id ? '●' : '○' }}</span>
-                      <span class="pt-name">{{ pt.product_type }} / {{ pt.name }}</span>
-                      <span class="pt-meta">{{ pt.model || '' }}{{ pt.brand ? ' · ' + pt.brand : '' }}</span>
+                    <div v-for="grp in groupedProductTypes" :key="grp.type" class="pt-group">
+                      <div class="pt-group-header" @click="toggleGroup(grp.type)">
+                        <span class="pt-group-toggle">{{ isGroupExpanded(grp.type) ? '▼' : '▶' }}</span>
+                        <span class="pt-group-name">{{ grp.type }}</span>
+                        <span class="pt-group-count">{{ grp.list.length }}</span>
+                      </div>
+                      <div v-if="isGroupExpanded(grp.type)" class="pt-group-items">
+                        <div v-for="pt in grp.list" :key="pt.id"
+                             class="pt-option" :class="{selected: editingAsset.product_type_id === pt.id}"
+                             @click="selectPT(pt.id)">
+                          <span class="pt-radio">{{ editingAsset.product_type_id === pt.id ? '●' : '○' }}</span>
+                          <span class="pt-name">{{ pt.name }}</span>
+                          <span class="pt-meta">{{ pt.model || '' }}{{ pt.brand ? ' · ' + pt.brand : '' }}</span>
+                        </div>
+                      </div>
                     </div>
-                    <div v-if="filteredProductTypes.length === 0" class="pt-empty-list">
+                    <div v-if="groupedProductTypes.length === 0" class="pt-empty-list">
                       {{ ptSearch ? '无匹配' : '加载中...' }}
                     </div>
                   </div>
@@ -559,12 +568,38 @@ const selectedProductType = computed(() => {
 
 const filteredProductTypes = computed(() => {
   const kw = ptSearch.value.trim().toLowerCase()
-  if (!kw) return allProductTypes.value.slice(0, 50)
+  if (!kw) return allProductTypes.value
   return allProductTypes.value.filter(pt => {
     const blob = (pt.name + ' ' + pt.product_type + ' ' + (pt.model||'') + ' ' + (pt.brand||'')).toLowerCase()
     return blob.includes(kw)
   })
 })
+
+// ── 按 product_type 分组 (默认折叠) ──
+const groupedProductTypes = computed(() => {
+  const groups = {}
+  for (const pt of filteredProductTypes.value) {
+    const key = pt.product_type || '其他'
+    if (!groups[key]) groups[key] = []
+    groups[key].push(pt)
+  }
+  return Object.entries(groups)
+    .map(([type, list]) => ({ type, list }))
+    .sort((a, b) => a.type.localeCompare(b.type, 'zh-CN'))
+})
+
+const expandedGroups = ref(new Set())
+function toggleGroup(type) {
+  const set = new Set(expandedGroups.value)
+  if (set.has(type)) set.delete(type)
+  else set.add(type)
+  expandedGroups.value = set
+}
+function isGroupExpanded(type) {
+  if (ptSearch.value.trim()) return true
+  if (selectedProductType.value && selectedProductType.value.product_type === type) return true
+  return expandedGroups.value.has(type)
+}
 
 function selectPT(ptId) {
   editingAsset.value.product_type_id = ptId
@@ -834,4 +869,21 @@ async function loadAssetLinkedPT(assetId) {
 .opacity-slider { flex: 1; max-width: 220px; accent-color: var(--primary, #1976D2); }
 .opacity-val { color: var(--text-3, #666); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 40px; }
 .opacity-preview { width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0; }
+
+/* Issue 4: 产品分组折叠 */
+.pt-group { border-bottom: 1px solid var(--border-1); }
+.pt-group:last-child { border-bottom: none; }
+.pt-group-header {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; cursor: pointer; user-select: none;
+  background: var(--bg-2); font-size: 13px; font-weight: 500;
+}
+.pt-group-header:hover { background: var(--bg-3); }
+.pt-group-toggle { width: 12px; color: var(--text-3); }
+.pt-group-name { flex: 1; color: var(--text-1); }
+.pt-group-count {
+  font-size: 11px; color: var(--text-3);
+  background: var(--bg-3); padding: 1px 6px; border-radius: 8px;
+}
+.pt-group-items { background: var(--bg-1); }
 </style>
