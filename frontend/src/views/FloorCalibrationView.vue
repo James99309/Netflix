@@ -124,10 +124,7 @@
               v-for="m in calibrated"
               :key="'cal-' + m.id"
               class="marker calibrated"
-              :class="{
-                'is-dragging': drag.mode === 'marker-move' && drag.device?.id === m.id,
-                'is-editing': editingId === m.id,
-              }"
+              :class="{ 'is-editing': editingId === m.id }"
               :style="markerImagePxStyle(m)"
               :title="markerTitle(m)"
               @click.stop="onMarkerClick(m, $event)"
@@ -179,21 +176,17 @@
             <button class="ic-close" @click="closeInfoCard">×</button>
           </div>
 
-          <!-- 右键菜单 -->
+          <!-- 右键菜单 (Layer B-3 v2: 单选项切换) -->
           <div
             v-if="ctxMenu"
             class="marker-ctx-menu"
             :style="ctxMenuStyle()"
             @click.stop
           >
-            <div class="ctx-item" @click="onCtxEdit">
+            <div v-if="editingId !== ctxMenu.device.id" class="ctx-item" @click="onCtxEdit">
               <span>✏️</span> 编辑位置
             </div>
-            <div
-              class="ctx-item"
-              :class="{ disabled: !editingId || editingId !== ctxMenu.device.id }"
-              @click="editingId === ctxMenu.device.id ? onCtxLock() : null"
-            >
+            <div v-else class="ctx-item" @click="onCtxLock">
               <span>🔒</span> 锁定位置
             </div>
           </div>
@@ -275,7 +268,7 @@ const view = reactive({ scale: 1, tx: 0, ty: 0 })
 
 // Phase B: 拖拽 + 确认卡状态
 const drag = reactive({
-  mode: 'idle',          // 'idle' | 'list-to-canvas' | 'marker-move' | 'pan'
+  mode: 'idle',          // 'idle' | 'list-to-canvas' | 'pan'
   device: null,
   ghost: { x: 0, y: 0 }, // 屏幕坐标
   panStart: null,        // {clientX, clientY, viewSnapshot} pan 起点快照
@@ -478,31 +471,69 @@ function ctxMenuStyle() {
 }
 
 function onMarkerClick(m, e) {
-  // 拖动起手时也会触发 click — 用 _markerDownPos 阈值判定
-  if (_markerDownPos.mid === m.id) {
-    const dx = Math.abs(e.clientX - _markerDownPos.x)
-    const dy = Math.abs(e.clientY - _markerDownPos.y)
-    if (dx > 5 || dy > 5) return
-  }
   if (editingId.value === m.id) return  // 编辑中不弹信息卡
   infoCard.value = { device: m, screenX: e.clientX, screenY: e.clientY }
   ctxMenu.value = null
 }
 
 function onMarkerContextMenu(m, e) {
+  // 编辑中只能对当前 editing 的 marker 弹菜单 (其它 marker 右键无响应, 防误操作)
+  if (editingId.value && editingId.value !== m.id) return
   ctxMenu.value = { device: m, screenX: e.clientX, screenY: e.clientY }
   infoCard.value = null
+}
+
+// Layer B-3 v2 状态机: 右键编辑 → 鼠标 follow → 右键锁定 (入库)
+function onEditFollowMove(e) {
+  if (!editingId.value || !floor.value || !floor.value.scale || !canvasRef.value) return
+  const m = calibrated.value.find(d => d.id === editingId.value)
+  if (!m) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const result = screenToMeters(e.clientX, e.clientY, rect, view, floor.value)
+  if (!result) return
+  // 边界 clamp: 米坐标 必须 ∈ [0, image_w/scale] × [0, image_h/scale]
+  const maxMx = floor.value.image_width / floor.value.scale
+  const maxMy = floor.value.image_height / floor.value.scale
+  const mx = Math.max(0, Math.min(maxMx, result.mx))
+  const my = Math.max(0, Math.min(maxMy, result.my))
+  // 实时改 marker 坐标 (本地状态, 未入库; reactive 数组直接 splice 触发更新)
+  const idx = calibrated.value.findIndex(d => d.id === editingId.value)
+  if (idx >= 0) {
+    const updated = { ...calibrated.value[idx], indoorPos: [mx, my], indoor_pos_x: mx, indoor_pos_y: my }
+    calibrated.value.splice(idx, 1, updated)
+  }
 }
 
 function onCtxEdit() {
   if (!ctxMenu.value) return
   editingId.value = ctxMenu.value.device.id
   ctxMenu.value = null
+  // 启动全局 mousemove follow
+  document.addEventListener('mousemove', onEditFollowMove)
 }
 
-function onCtxLock() {
-  editingId.value = null
+async function onCtxLock() {
+  if (!ctxMenu.value) return
+  const eid = editingId.value
   ctxMenu.value = null
+  document.removeEventListener('mousemove', onEditFollowMove)
+  if (!eid) { return }
+  const m = calibrated.value.find(d => d.id === eid)
+  if (!m) { editingId.value = null; return }
+  // 保存当前位置到 DB
+  try {
+    const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
+    await api.put(`/api/devices/${m.id}`, {
+      indoorPos: [ip[0], ip[1]],
+      floor_id: floor.value.id,
+    })
+    emit('calibrated')
+  } catch (e) {
+    alert('保存位置失败: ' + (e.message || ''))
+    // 失败回滚: 重新拉数据
+    await loadDevices()
+  }
+  editingId.value = null
 }
 
 function closeInfoCard() { infoCard.value = null }
@@ -522,20 +553,9 @@ function onPendingPointerDown(d, e) {
 }
 
 function onMarkerPointerDown(m, e) {
+  // marker 不再支持 pointerdown 拖动 — 编辑走右键菜单状态机. 这里仅吞事件防 canvas pan.
   if (e.button !== 0) return
-  if (!floor.value || !floor.value.scale) return
-  // 记录 down 位置, 给 click 阈值判定用
-  _markerDownPos.x = e.clientX
-  _markerDownPos.y = e.clientY
-  _markerDownPos.mid = m.id
-  // Layer B-3: 仅 editing 中的 marker 可拖, 默认锁定 (右键菜单 → 编辑位置 解锁)
-  if (editingId.value !== m.id) return
   e.preventDefault()
-  drag.mode = 'marker-move'
-  drag.device = m
-  drag.ghost = { x: e.clientX, y: e.clientY }
-  window.addEventListener('pointermove', onGlobalPointerMove)
-  window.addEventListener('pointerup', onGlobalPointerUp)
 }
 
 function onGlobalPointerMove(e) {
@@ -590,8 +610,6 @@ async function saveConfirm() {
       indoorPos: [c.mx, c.my],
       floor_id: floor.value.id,
     })
-    // Layer B-3: 保存后自动锁回, 防误触再拖
-    if (editingId.value === c.device.id) editingId.value = null
     // 本地乐观更新
     if (c.action === 'create') {
       pending.value = pending.value.filter(d => d.id !== c.device.id)
@@ -721,6 +739,8 @@ onBeforeUnmount(() => {
   // Layer B-3: popup 全局 close listener
   document.removeEventListener('click', onDocClickClosePopups)
   document.removeEventListener('contextmenu', onDocClickClosePopups)
+  // Layer B-3 v2: editing follow listener 清理
+  document.removeEventListener('mousemove', onEditFollowMove)
 })
 
 // 项目切换 → 重新拉 areas, 清空当前楼层
@@ -994,6 +1014,7 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 .marker.is-editing {
   outline: 2px dashed var(--primary, #1976D2);
   outline-offset: 2px;
+  cursor: move;
 }
 .marker.is-editing::before {
   content: '✏';
