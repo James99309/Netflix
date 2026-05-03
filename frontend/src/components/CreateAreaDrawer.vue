@@ -167,6 +167,28 @@
               </div>
             </div>
 
+            <!-- Issue 1 根治: 区域级比例尺 (px/m) + cascade 到楼层 -->
+            <div class="preview-card scale-card">
+              <div class="preview-row scale-row">
+                <span class="muted sm">区域比例尺 <span class="hint">(px/m)</span></span>
+                <input type="number" v-model.number="form.scale"
+                       placeholder="如 12.34 (室内定位必填)"
+                       min="0" step="0.01" class="ctrl ctrl-input scale-input" />
+              </div>
+              <div v-if="isEdit && (props.editingArea?.floors?.length || 0) > 0" class="cascade-row">
+                <label class="cascade-check">
+                  <input type="checkbox" v-model="form.syncScaleToFloors" />
+                  <span>同时应用到本区域所有楼层 ({{ props.editingArea.floors.length }} 个)</span>
+                </label>
+                <div class="muted sm cascade-hint">
+                  保存后, 区域内含未设比例尺的楼层全部同步为该值. 防止室内定位丢失关键参数
+                </div>
+              </div>
+              <div v-else-if="!isEdit" class="muted sm cascade-hint">
+                创建后新增楼层时, 未填比例尺会自动取此值
+              </div>
+            </div>
+
             <!-- 顶点列表 (一直可见) -->
             <div class="vertex-panel">
               <div class="vertex-head">
@@ -271,6 +293,8 @@ const form = reactive({
   name: '',
   center: null,        // [lng, lat]
   polygon: [],         // [[lng, lat], ...]
+  scale: null,         // 区域级比例尺 (px/m), Issue 1 根治
+  syncScaleToFloors: true,  // 改 scale 时是否下发到本区域所有楼层 (默认勾)
 })
 const addrQuery = ref('')
 const searchResults = ref([])
@@ -729,20 +753,29 @@ async function submit() {
           }
         }
       }
-      // 编辑现有区域: 一次 PUT 把 name/center/boundaryPolygon 全更新
+      // 编辑现有区域: 一次 PUT 把 name/center/boundaryPolygon/scale 全更新
       const id = props.editingArea.id
-      await api.put(`/api/areas/${id}`, {
+      const putBody = {
         name: form.name.trim(),
         center: form.center,
         boundaryPolygon: form.polygon.length >= 3 ? form.polygon : null,
-      })
+      }
+      // Issue 1: 比例尺有变化时带 scale + sync_to_floors
+      const oldScale = props.editingArea.scale ?? null
+      const newScale = (form.scale === '' || form.scale == null) ? null : Number(form.scale)
+      if (newScale !== oldScale) {
+        putBody.scale = newScale
+        putBody.sync_to_floors = !!form.syncScaleToFloors
+      }
+      await api.put(`/api/areas/${id}`, putBody)
       emit('updated', id)
     } else {
-      // 创建: POST 名+中心 -> PUT 多边形 (POST 不接受 boundaryPolygon)
+      // 创建: POST 名+中心+scale -> PUT 多边形 (POST 不接受 boundaryPolygon)
       const created = await api.post('/api/areas', {
         name: form.name.trim(),
         center: form.center,
         project_id: props.projectId,
+        scale: (form.scale === '' || form.scale == null) ? null : Number(form.scale),
       })
       if (form.polygon.length >= 3) {
         await api.put(`/api/areas/${created.id}`, {
@@ -788,6 +821,8 @@ watch(() => props.visible, (v) => {
       form.name = a.name || ''
       form.center = a.center || (a.boundaryPolygon?.[0] || null)
       form.polygon = (a.boundaryPolygon || []).map(p => [...p])
+      form.scale = a.scale ?? null  // Issue 1: 编辑时回填
+      form.syncScaleToFloors = true
       step.value = 3
       editingPolygon.value = false
       _detachClicks()
@@ -802,6 +837,8 @@ watch(() => props.visible, (v) => {
       form.name = ''
       form.center = null
       form.polygon = []
+      form.scale = null
+      form.syncScaleToFloors = true
       enterStep1()
     }
     setTimeout(() => { if (props.visible) adjustMapForDrawer() }, 250)
@@ -1024,6 +1061,17 @@ onBeforeUnmount(() => {
   transition: transform .22s cubic-bezier(.22,.61,.36,1);
 }
 .drawer-slide-enter-from, .drawer-slide-leave-to { transform: translateX(100%); }
+
+/* Issue 1: 区域比例尺 + cascade UX */
+.scale-card { margin-top: 10px; padding: 10px 12px; background: var(--bg-2); border-radius: 6px; }
+.scale-row { align-items: center; gap: 12px; }
+.scale-input { width: 140px; }
+.scale-input::placeholder { font-size: 11px; color: var(--text-3); }
+.scale-row .hint { font-size: 11px; color: var(--text-3); }
+.cascade-row { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-1); }
+.cascade-check { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+.cascade-check input[type="checkbox"] { cursor: pointer; }
+.cascade-hint { margin-top: 4px; line-height: 1.5; }
 </style>
 
 <!-- 非 scoped: AMap 的 Marker content 渲染到 scope 外的 div, 必须用全局 class -->

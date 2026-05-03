@@ -387,6 +387,7 @@ function onEditArea(a) {
     boundaryPolygon: a.boundaryPolygon || [],
     layerTransform: a.layerTransform || null,
     floors: a.floors || [],
+    scale: a.scale ?? null,  // Issue 1: 区域级比例尺透传
   }
   createAreaVisible.value = true
 }
