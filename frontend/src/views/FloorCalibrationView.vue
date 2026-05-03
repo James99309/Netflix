@@ -990,4 +990,79 @@ watch(() => projectStore.currentProjectId, async () => {
 
 /* 拖拽时 cursor 全局变 */
 body.dragging-floor-cal { cursor: grabbing !important; }
+/* Layer B-3: marker editing 状态 + 信息卡 + 右键菜单 */
+.marker.is-editing {
+  outline: 2px dashed var(--primary, #1976D2);
+  outline-offset: 2px;
+}
+.marker.is-editing::before {
+  content: '✏';
+  position: absolute;
+  top: -10px; right: -10px;
+  width: 16px; height: 16px;
+  background: var(--primary, #1976D2);
+  color: #fff; font-size: 10px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  z-index: 1;
+}
+.marker-info-card {
+  position: fixed;
+  z-index: 10000;
+  background: #fff;
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: 8px;
+  padding: 12px 16px 12px 14px;
+  min-width: 220px;
+  max-width: 300px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.18);
+  font-size: 13px;
+  color: var(--text, #222);
+  user-select: none;
+}
+.marker-info-card .ic-row {
+  display: flex; align-items: center; gap: 8px;
+  margin: 4px 0;
+  line-height: 1.5;
+}
+.marker-info-card .ic-row.muted {
+  color: var(--text-2, #666);
+  font-size: 12px;
+}
+.marker-info-card .ic-close {
+  position: absolute; top: 4px; right: 6px;
+  width: 22px; height: 22px;
+  border: none; background: transparent;
+  font-size: 18px; line-height: 1;
+  cursor: pointer;
+  color: var(--text-3, #999);
+}
+.marker-info-card .ic-close:hover { color: var(--text, #222); }
+
+.marker-ctx-menu {
+  position: fixed;
+  z-index: 10001;
+  background: #fff;
+  border: 1px solid var(--border-light, #ccc);
+  border-radius: 6px;
+  padding: 4px 0;
+  min-width: 150px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+  user-select: none;
+  font-size: 13px;
+}
+.marker-ctx-menu .ctx-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+  color: var(--text, #222);
+}
+.marker-ctx-menu .ctx-item:hover {
+  background: #f0f7ff;
+}
+.marker-ctx-menu .ctx-item.disabled {
+  color: var(--text-3, #ccc);
+  cursor: not-allowed;
+  pointer-events: none;
+}
 </style>
