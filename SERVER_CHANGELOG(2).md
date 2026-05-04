@@ -14,6 +14,120 @@
 
 ---
 
+## 2026-05-04 Sprint 2.2 — 楼层标定页 UX 拉通 (8 commits, FloorCalibrationView 1767→2104)
+
+**抓手**: 用户在 IconManagerDrawer polish (commit 0f3a5ad) 之后转向楼层标定页. 用户痛点 3 大类: ① 控件风格不统一 ② 标识物 UX 与设备割裂 ③ 备注/取消标定/编辑能力缺失. 一周累计 8 commits 把 FloorCalibrationView.vue 从 1767 行扩到 ~2104 行 (+337), 设备 + 标识物两类 marker UX 完全拉通.
+
+### 顶层分层 + Commit 链 (倒序)
+
+```
+4b2898d  feat: 设备右键菜单加 [修改备注] (与标识物拉通)
+e256802  feat: 设备拖入也加 名称+备注 编辑 + marker 下显备注
+de99641  fix:  bm-note zoom 间距变大 — top 锚点 inverse-scale 真因
+bbd1573  fix:  bm-note 备注气泡 inverse-scale (视觉大小恒定)
+78a4714  fix:  4 项 UX 修 — label 不换行 / bm 拖 ghost / 备注显示+修改 / bm 左键 info
+49b2a1c  fix:  取消标定 401 — 详细 error toast + 延迟 redirect
+c11b2e0  fix:  NfSelect 不 emit change → 楼层切换不触发 (一行 watch 修复)
+422a2e0  feat: 楼层标定页 3 项 UX 拉通 — 主体 5 phase 一锅 (+167 行)
+```
+
+### 真因 + 修法 速览
+
+#### Commit 422a2e0 (主体 5 phase)
+- P1 楼层 `<select>` → NfSelect (拍平 area×floor 二维)
+- P2 设备 marker 右键加 [取消标定] → PUT floor_id:null indoorPos:null
+- P3 标识物模板池 grid → list (保留子类折叠)
+- P4 bm-marker 镜像 device 状态机 (editingBmId/bmFollowing + 7 handlers: onBmClick / PointerDown / EditFollowMove / CtxBmEdit / Lock / Rename / Cancel)
+- P5 NfConfirm + NfToast 替 native confirm/alert
+
+#### Commit c11b2e0 (NfSelect 不 emit change)
+**真因**: NfSelect.vue line 36 `defineEmits(['update:modelValue'])` — 不 emit `change`. 我用 `@change="onFloorChange"` 永不触发, 导致 floor.value 始终 null, 所有 `v-if="floor && floor.scale"` 模板项 (mode toggle / 聚合 / 复位 / 画布) 全隐藏. 用户报"楼层选了但什么都没了". 修法: 删 @change, 加 watch(selectedFloorId) → onFloorChange.
+
+**教训**: Vue 通用组件 emit 名称不与原生 HTML 元素等价. 替 native `<select>` 时务必查 emit 列表, **v-model + watch 替 @change 才是通用方案**.
+
+#### Commit 49b2a1c (401 + UX)
+真因: api wrapper 401 立刻 `window.location.href='/login'` 打断用户操作. 修法: catch 显示 `[HTTP X] message` + delayed redirect (2.5s). 同 onCtxBmCancel 改 api.delete 走 wrapper 自动加 token.
+
+#### Commit 78a4714 (4 项 UX)
+1. `.tb-label` 加 `white-space:nowrap + flex-shrink:0`
+2. drag-ghost `v-if` 改 `drag.device || drag.asset`, 内部按 kind 分支
+3. building_markers.notes 字段已存, marker 下加 `<div class="bm-note" :style="bmNoteStyle">`, 菜单 [改名] → [修改备注]
+4. onBmClick 不在 editing 时弹 infoCard (适配 device 卡模板 + 加 _bm 字段)
+
+#### Commit bbd1573 + de99641 (.bm-note 视觉恒定 — 两阶段真因)
+
+**阶段 1 (bbd1573)**: 视觉大小. stage transform scale 让内部元素视觉随 zoom 等比放大. 修法: `bmNoteStyle` 加 `transform: scale(1/view.scale)` 抵消, 视觉恒定.
+
+**阶段 2 (de99641)**: **锚点位置**. 视觉恒定后用户报间距随 zoom 变大. 几何深挖:
+- `.bm-marker` layout 38×38 stage → 视觉 38×scale 拉伸
+- `.bm-inner` inverse-scale 后视觉仅 38px **居中**
+- `.bm-note top:100%` 锚到 layout 底部 (38×scale visual)
+- 但 inner 视觉底部仅在 (19×scale + 19) visual
+- 差 = 19 × (scale − 1) visual, zoom 4× 时差 57 visual
+
+修法: `top: ${19 + 23 * inv}px` (19 marker layout 中心 + 23×inv = inner 半高 19 + gap 4 visual). 数学验证 zoom 1×/2×/4× 都 4 visual px gap 恒定.
+
+**owner 意识沉淀**: stage 内 layout vs visual 分离是 inverse-scale 模式核心隐患. **绝不能用 `top: 100%` / `left: 50%` 等百分比** (layout 比例随 zoom 拉伸). 锚点必须 `:style` 公式计算, 含 inverse-scale 项.
+
+#### Commit e256802 + 4b2898d (设备 UX 拉通)
+- 设备 confirm card 加 [名称] + [备注] 输入 (与标识物 confirm 一致)
+- saveConfirm device 分支 PUT 加 name + remark (newName 与原值不同时才传)
+- device marker 模板加 `<div class="marker-note" :style="bmNoteStyle">` 复用 inverse-scale
+- 设备右键菜单加 [📝 修改备注] (与标识物菜单完全拉通)
+
+字段映射: device.remark (LEGACY String 255) ←→ building_marker.notes (Text), 不同表不同字段, UI 显示用相同模板.
+
+### 设备 vs 标识物 UX 对照表 (拉通后)
+
+| 操作 | 设备 | 标识物 |
+|---|---|---|
+| 拖入画布 | confirm card 含 位置/楼层/名称/备注 | confirm card 含 位置/类型/名称/备注 |
+| 视觉显示 | marker + remark 气泡下方 | marker + notes 气泡下方 |
+| 左键 marker | 弹 infoCard (含 备注) | 弹 infoCard (含 备注) |
+| 右键 [编辑位置] | editingId+follow 状态机 | editingBmId+bmFollowing 状态机 |
+| 右键 [锁定位置] | PUT /api/devices indoorPos | PUT /api/building-markers indoor_pos_x/y |
+| 右键 [修改备注] | PUT /api/devices remark | PUT /api/building-markers notes |
+| 右键 [取消标定] | PUT 清 floor_id+indoorPos (回 pending) | DELETE building_marker (从画布消失) |
+
+### 部署 hash 链路 (host=container 全验)
+
+| Commit | DeviceMapView md5 | 关键 verify |
+|---|---|---|
+| 422a2e0 | e3959ff5 | bm-group-header 模板化 |
+| c11b2e0 | 191bcd15 | watch 修复楼层切换 |
+| 49b2a1c | 5510737f | 401 详细 error |
+| 78a4714 | 6714832b | floor-select-wrap + bm-note |
+| bbd1573 | d7e32d31 | bm-note inverse-scale |
+| de99641 | b90c8b4e | top 锚点 inverse 公式 |
+| e256802 | 8a6db39e | marker-note + bm-note CSS |
+| 4b2898d | f247648b | 修改备注 字符串 |
+
+每 commit `make build-fe` + `docker cp dist/.` + `restart` + curl host=container md5 双验.
+
+### 颗粒度纠偏教训沉淀 (本期 4 次)
+
+1. **NfSelect emit 不是 change** — 替 native control 必查 emit 列表, v-model + watch 才通用
+2. **api wrapper 401 不应立即 redirect** — toast-then-redirect (2.5s) 让用户看清错误信息
+3. **stage 内元素必 inverse-scale 双补偿** — visual size + anchor position 都要补; 百分比锚点会被 stage layout 拉伸
+4. **patch script 中间步骤 sys.exit 前必 write back** — 否则部分成功 = 全部丢 (本期 2 次踩坑)
+
+### Sprint 2.2 真闭环
+
+- 设备 + 标识物 UX 完全拉通 (拖入/编辑/锁定/备注/取消 5 大操作)
+- 楼层下拉用 NfSelect 与项目风格一致
+- 备注气泡 inverse-scale 视觉 + 锚点双恒定 (zoom 任意级别正常)
+- alert/confirm 全部 NfConfirm/NfToast 替换
+- 错误反馈带 HTTP status code, debug 闭环
+
+下一步候选:
+- BLE 锚点 (Sprint 2 删除的 C/D phase 用户后续可能要回归)
+- bm 改名 (现仅 prompt) UX 升级
+- 备注气泡多行支持
+
+防 compact 后丢上下文, 全部归档.
+
+---
+
 ## 2026-05-04 Sprint 2 修正版 — 彻底删除 [蓝牙节点] + [已标定全览] (-3 commits)
 
 **抓手**: 用户拍板下线两个 Phase, 不只关 tab, 全清代码 + 入口 + CSS + 文件 + 历史. 顶层逻辑: 这两 Phase 在用户业务上属于 over-engineering, Sprint 2 最终交付收窄到 A+B (DeviceLocateDialog 抽组件 + outdoor GPS).
