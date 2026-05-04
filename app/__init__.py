@@ -1128,16 +1128,14 @@ def _auto_migrate():
             ('device', 'bluetooth_node', '蓝牙定位节点', '#1976D2', 10),
             ('device', 'rf_communication', '通信射频', '#43A047', 20),
             ('device', 'signal_amplifier', '信号增强', '#FB8C00', 30),
-            ('device', 'video_surveillance', '视频监控', '#8E24AA', 40),
-            ('device', 'access_control', '出入口控制', '#757575', 50),
-            ('device', 'patrol', '巡检设备', '#6D4C41', 60),
-            # 建筑标识物类
+            # 建筑标识物类 (Sprint 2.1: video/access/patrol 从 device 迁来)
             ('building_marker', 'vertical_traffic', '垂直交通', '#1565C0', 110),
             ('building_marker', 'exit_evacuation', '出入口/疏散', '#388E3C', 120),
             ('building_marker', 'fire_safety', '消防安全', '#D32F2F', 130),
             ('building_marker', 'service_facility', '服务设施', '#616161', 140),
-            # 系统通用
-            ('system', 'misc', '系统通用', '#9E9E9E', 200),
+            ('building_marker', 'video_surveillance', '视频监控', '#8E24AA', 150),
+            ('building_marker', 'access_control', '出入口控制', '#757575', 160),
+            ('building_marker', 'patrol', '巡检设备', '#6D4C41', 170),
         ]
         for cat, sub, name, color, order in seed_categories:
             db.session.add(IconCategory(
@@ -1146,7 +1144,34 @@ def _auto_migrate():
                 is_system=True, is_active=True,
             ))
         db.session.commit()
-        print('[migrate] icon_categories seeded with 11 system rows')
+        print('[migrate] icon_categories seeded with 10 system rows')
+
+    # ── Sprint 2.1 一次性数据迁移 (idempotent) ──
+    # 1) 删除 system 大类 (空分类, 业务上不需要)
+    sys_cat = IconCategory.query.filter_by(category='system').first()
+    if sys_cat:
+        if IconAsset.query.filter_by(category_id=sys_cat.id).count() == 0:
+            db.session.delete(sys_cat)
+            db.session.commit()
+            print('[migrate] removed system/misc IconCategory (empty)')
+        else:
+            print('[migrate] system category has assets, skip delete')
+    # 2) 把 video_surveillance / access_control / patrol 从 device 迁到 building_marker
+    _sprint21_migrate_subs = [
+        ('video_surveillance', 150),
+        ('access_control',     160),
+        ('patrol',             170),
+    ]
+    _migrated = 0
+    for sub, new_order in _sprint21_migrate_subs:
+        cat = IconCategory.query.filter_by(category='device', sub_category=sub).first()
+        if cat:
+            cat.category = 'building_marker'
+            cat.sort_order = new_order
+            _migrated += 1
+    if _migrated:
+        db.session.commit()
+        print(f'[migrate] moved {_migrated} sub_categories: device → building_marker')
 
     # ── 默认 IconAsset 种子 (emoji 占位, 后期可换 PNG) ──
     if IconAsset.query.count() == 0:
