@@ -1318,6 +1318,13 @@ _BASE_COLS = [
     ('Minor', 'minor', False, 'BLE 信标必填; 0~65535'),
     ('RSSI@1m', 'tx_power', False, 'BLE 信标可选; 不填默认 -56'),
     ('MAC', 'mac_address', False, '可选; aa:bb:cc:dd:ee:ff'),
+    # T6: Sprint 1 字段 (全可选, 不动 capability 校验)
+    ('序列号', 'sn', False, '可选; 设备序列号'),
+    ('区域 ID', 'area_id', False, '可选; 整数, areas.id'),
+    ('楼层 ID', 'floor_id', False, '可选; 整数, floors.id'),
+    ('室内 X (米)', 'indoor_pos_x', False, '可选; 浮点数, 楼层图纸左上原点'),
+    ('室内 Y (米)', 'indoor_pos_y', False, '可选; 浮点数'),
+    ('位置描述', 'location', False, '可选; 文本描述如 "1F 大厅"'),
 ]
 
 
@@ -1342,7 +1349,8 @@ def _write_sheet(ws, type_name, models, required_keys):
     ws.append(hint_row)
     # 第三行: 样例 (类型用 sheet 名, model 用第一个)
     sample = ['示例-1层主设备', type_name, (models[0] if models else ''), '192.168.2.21',
-              '', '', '', '', '', '']
+              '', '', '', '', '', '',
+              '', '', '', '', '', '']  # T6: +sn/area/floor/x/y/location
     ws.append(sample)
 
     header_font = _Font(bold=True, size=11, color='FFFFFF')
@@ -1359,7 +1367,7 @@ def _write_sheet(ws, type_name, models, required_keys):
         h = ws.cell(row=2, column=i)
         h.font = hint_font
         h.fill = hint_fill
-    widths = [22, 14, 22, 18, 20, 36, 10, 10, 12, 22]
+    widths = [22, 14, 22, 18, 20, 36, 10, 10, 12, 22, 14, 10, 10, 14, 14, 24]  # T6: +6
     for i, w in enumerate(widths, 1):
         col_letter = chr(64 + i) if i <= 26 else 'A' + chr(64 + i - 26)
         ws.column_dimensions[col_letter].width = w
@@ -1409,6 +1417,17 @@ def device_export():
         q = q.filter_by(device_type=request.args['type'])
     if request.args.get('status'):
         q = q.filter_by(status=request.args['status'])
+    # T6: Sprint 1 字段过滤 (area/floor/search)
+    if request.args.get('area_id'):
+        q = q.filter_by(area_id=int(request.args['area_id']))
+    if request.args.get('floor_id'):
+        q = q.filter_by(floor_id=int(request.args['floor_id']))
+    _search = (request.args.get('search') or '').strip()
+    if _search:
+        from sqlalchemy import or_ as _or_t6
+        _like = f'%{_search}%'
+        q = q.filter(_or_t6(Device.name.ilike(_like), Device.sn.ilike(_like),
+                            Device.device_code.ilike(_like)))
 
     devices = q.order_by(Device.id.asc()).limit(10000).all()
     pt_map = {p.id: p for p in _ProductType.query.filter(
@@ -1426,6 +1445,19 @@ def device_export():
             'location':   d.location or '',
             'remark':     d.remark or '',
             'created_at': d.created_at.strftime('%Y-%m-%d %H:%M:%S') if d.created_at else '',
+            # T6: Sprint 1 字段
+            'id':           d.id,
+            'device_code':  d.device_code or '',
+            'sn':           d.sn or '',
+            'mac_address':  d.mac_address or '',
+            'ble_uuid':     d.ble_uuid or '',
+            'major':        d.major if d.major is not None else '',
+            'minor':        d.minor if d.minor is not None else '',
+            'area_id':      d.area_id if d.area_id is not None else '',
+            'floor_id':     d.floor_id if d.floor_id is not None else '',
+            'indoor_pos_x': d.indoor_pos_x if d.indoor_pos_x is not None else '',
+            'indoor_pos_y': d.indoor_pos_y if d.indoor_pos_y is not None else '',
+            'project_id':   d.project_id if d.project_id is not None else '',
         })
 
     columns = [
@@ -1437,6 +1469,19 @@ def device_export():
         ('位置描述', 'location'),
         ('备注',     'remark'),
         ('创建时间', 'created_at'),
+        # T6: Sprint 1 字段
+        ('设备 ID',  'id'),
+        ('设备编码', 'device_code'),
+        ('序列号',   'sn'),
+        ('MAC 地址', 'mac_address'),
+        ('BLE UUID', 'ble_uuid'),
+        ('Major',    'major'),
+        ('Minor',    'minor'),
+        ('区域 ID',  'area_id'),
+        ('楼层 ID',  'floor_id'),
+        ('室内 X (米)', 'indoor_pos_x'),
+        ('室内 Y (米)', 'indoor_pos_y'),
+        ('项目 ID',  'project_id'),
     ]
     from datetime import datetime
     ts = datetime.now().strftime('%Y%m%d%H%M%S')
@@ -1538,6 +1583,23 @@ def device_import():
             minor_s = (row.get('minor') or '').strip()
             tx_s = (row.get('tx_power') or '').strip()
             mac = (row.get('mac_address') or '').strip() or None
+            # T6: Sprint 1 新字段 (全可选, 空或非法值→None)
+            sn_in = (row.get('sn') or '').strip() or None
+            def _opt_int(v):
+                v = (v or '').strip()
+                if not v: return None
+                try: return int(v)
+                except (ValueError, TypeError): return None
+            def _opt_flt(v):
+                v = (v or '').strip()
+                if not v: return None
+                try: return float(v)
+                except (ValueError, TypeError): return None
+            area_id_in = _opt_int(row.get('area_id'))
+            floor_id_in = _opt_int(row.get('floor_id'))
+            ipx_in = _opt_flt(row.get('indoor_pos_x'))
+            ipy_in = _opt_flt(row.get('indoor_pos_y'))
+            location_in = (row.get('location') or '').strip() or None
 
             ctx = {'sheet': ws.title, 'row': row_idx, 'alias': alias, 'ip': dev_ip}
 
@@ -1613,6 +1675,13 @@ def device_import():
                     soft.tx_power = tx_power
                     soft.mac_address = mac
                     soft.ble_uuid = ble_uuid
+                    # T6: Sprint 1 字段同步恢复
+                    if sn_in is not None: soft.sn = sn_in
+                    if area_id_in is not None: soft.area_id = area_id_in
+                    if floor_id_in is not None: soft.floor_id = floor_id_in
+                    if ipx_in is not None: soft.indoor_pos_x = ipx_in
+                    if ipy_in is not None: soft.indoor_pos_y = ipy_in
+                    if location_in is not None: soft.location = location_in
                     try:
                         db.session.commit()
                         restored += 1
@@ -1650,6 +1719,13 @@ def device_import():
                 major=major, minor=minor, tx_power=tx_power,
                 mac_address=mac, ble_uuid=ble_uuid,
                 parent_id=parent_id,
+                # T6: Sprint 1 字段
+                sn=sn_in,
+                area_id=area_id_in,
+                floor_id=floor_id_in,
+                indoor_pos_x=ipx_in,
+                indoor_pos_y=ipy_in,
+                location=location_in,
             )
             db.session.add(d)
             try:
