@@ -111,11 +111,6 @@ def update_category(cat_id):
 @login_required
 def delete_category(cat_id):
     c = IconCategory.query.get_or_404(cat_id)
-    if c.is_system:
-        return jsonify({
-            "error": "category_is_system",
-            "message": "系统预置分类不可删除",
-        }), 403
     asset_count = IconAsset.query.filter_by(category_id=cat_id).count()
     if asset_count > 0:
         return jsonify({

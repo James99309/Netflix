@@ -115,8 +115,6 @@ def replace_asset_file(aid):
 @login_required
 def delete_asset(aid):
     a = IconAsset.query.get_or_404(aid)
-    if a.is_system:
-        abort(403, "系统预置图标不可删除")
     pt_count = ProductType.query.filter_by(icon_asset_id=aid).count() if hasattr(ProductType, "icon_asset_id") else 0
     bm_count = BuildingMarker.query.filter_by(icon_asset_id=aid).count()
     if pt_count > 0 or bm_count > 0:

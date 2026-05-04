@@ -69,6 +69,7 @@
                 <input type="number" v-model.number="editingCategory.sort_order" placeholder="100" style="width:120px" />
               </div>
               <div class="form-actions">
+                <button v-if="editingCategory.id" class="btn-danger-text" @click="deleteFromCategoryForm">删除</button>
                 <button class="btn-secondary" @click="cancelCategoryForm">取消</button>
                 <button class="btn-primary" @click="saveCategory">保存</button>
               </div>
@@ -197,6 +198,7 @@
                 <span style="color:var(--text-3)">px</span>
               </div>
               <div class="form-actions">
+                <button v-if="editingAsset.id" class="btn-danger-text" @click="deleteFromAssetForm">删除</button>
                 <button class="btn-secondary" @click="cancelAssetForm">取消</button>
                 <button class="btn-primary" @click="saveAsset" :disabled="!editingAsset.id && !selectedFile">
                   {{ editingAsset.id ? '保存' : '上传' }}
@@ -209,7 +211,6 @@
             <template v-else>
               <table class="asset-table">
                 <colgroup>
-                  <col style="width: 32px" />
                   <col style="width: 48px" />
                   <col />
                   <col style="width: 56px" />
@@ -218,7 +219,6 @@
                 </colgroup>
                 <thead>
                   <tr>
-                    <th><input type="checkbox" :checked="allAssetsSelected" @change="toggleSelectAllAssets" /></th>
                     <th>图标</th>
                     <th @click="sortAssetsBy('name')" class="sortable">
                       名称<span v-if="assetSortBy === 'name'">{{ assetSortDir === 'asc' ? ' ▲' : ' ▼' }}</span>
@@ -235,16 +235,13 @@
                 <tbody>
                   <template v-for="group in groupedAssets" :key="group.cat_id">
                     <tr class="group-header-row">
-                      <td colspan="6">
+                      <td colspan="5">
                         <span class="dot" :style="{background: group.icon_color}" />
                         {{ group.label }} <span class="g-count">({{ group.items.length }})</span>
                       </td>
                     </tr>
                     <tr v-for="asset in group.items" :key="asset.id"
                         class="asset-row" :class="{system: asset.is_system, inactive: !asset.is_active}">
-                      <td>
-                        <input type="checkbox" :value="asset.id" v-model="selectedAssetIds" />
-                      </td>
                       <td><IconAssetThumb :asset="asset" :size="36" /></td>
                       <td class="td-name">
                         <span>{{ asset.name }}</span>
@@ -253,25 +250,20 @@
                       </td>
                       <td class="td-fmt"><span class="fmt-chip">{{ asset.file_format }}</span></td>
                       <td class="td-usage">
-                        <span v-if="usageMap[asset.id]?.building_marker_count > 0"
-                              class="usage-count"
-                              :title="`此图标被 ${usageMap[asset.id].building_marker_count} 个建筑标识物使用`">
-                          {{ usageMap[asset.id].building_marker_count }}
+                        <span class="usage-num"
+                              :title="`此图标在地图中被添加了 ${usageMap[asset.id]?.building_marker_count || 0} 个`">
+                          {{ usageMap[asset.id]?.building_marker_count || 0 }}
                         </span>
-                        <span v-else class="usage-zero" title="未被引用">—</span>
                       </td>
                       <td class="td-actions">
                         <button class="btn-icon-sm" @click="startEditAsset(asset)" title="编辑">
                           <Pencil :size="12" />
                         </button>
-                        <button v-if="!asset.is_system" class="btn-icon-sm" @click="confirmDeleteAsset(asset)" title="删除">
-                          <Trash2 :size="12" />
-                        </button>
                       </td>
                     </tr>
                   </template>
                   <tr v-if="groupedAssets.length === 0">
-                    <td colspan="6" class="empty-row">暂无图标资源, 点 [上传新图标] 添加</td>
+                    <td colspan="5" class="empty-row">暂无图标资源, 点 [上传新图标] 添加</td>
                   </tr>
                 </tbody>
               </table>
@@ -318,10 +310,9 @@ const allCategories = ref([])
 const allAssets = ref([])
 const usageMap = ref({})
 
-// Tab 2 list 排序 + 批量选中
+// Tab 2 list 排序
 const assetSortBy = ref('name')        // 'name' | 'file_format' | 'usage'
 const assetSortDir = ref('asc')        // 'asc' | 'desc'
-const selectedAssetIds = ref([])
 
 const showCategoryForm = ref(false)
 const showAssetForm = ref(false)
@@ -430,19 +421,6 @@ function sortAssetsBy(field) {
   } else {
     assetSortBy.value = field
     assetSortDir.value = 'asc'
-  }
-}
-
-const allAssetsSelected = computed(() => {
-  if (allAssets.value.length === 0) return false
-  return allAssets.value.every(a => selectedAssetIds.value.includes(a.id))
-})
-
-function toggleSelectAllAssets(e) {
-  if (e.target.checked) {
-    selectedAssetIds.value = allAssets.value.map(a => a.id)
-  } else {
-    selectedAssetIds.value = []
   }
 }
 
@@ -631,14 +609,82 @@ async function saveAsset() {
   }
 }
 async function confirmDeleteAsset(asset) {
-  if (!confirm(`确定删除图标 "${asset.name}" ?`)) return
+  showConfirmDialog({
+    title: '确认删除图标',
+    message: `确定删除图标「${asset.name}」吗?\n注意: 若被产品类型或建筑标识物引用, 后端会拦截.`,
+    confirmText: '删除',
+    onConfirm: async () => {
+      try {
+        await api.delete(`/api/icon-assets/${asset.id}`)
+        await loadAll()
+        emit('changed')
+        showToast('已删除', 'success')
+      } catch (e) {
+        const msg = (e && e.data && e.data.message) || (e.message || e)
+        showToast('删除失败: ' + msg, 'error')
+      }
+    },
+  })
+}
+
+// 编辑表单内 [删除] 按钮 handler — 复用 confirmDeleteAsset, 成功后关闭表单
+async function deleteFromAssetForm() {
+  const asset = editingAsset.value
+  if (!asset || !asset.id) return
+  showConfirmDialog({
+    title: '确认删除图标',
+    message: `确定删除图标「${asset.name}」吗?\n注意: 若被产品类型或建筑标识物引用, 后端会拦截.`,
+    confirmText: '删除',
+    onConfirm: async () => {
+      try {
+        await api.delete(`/api/icon-assets/${asset.id}`)
+        await loadAll()
+        cancelAssetForm()
+        emit('changed')
+        showToast('已删除', 'success')
+      } catch (e) {
+        const msg = (e && e.data && e.data.message) || (e.message || e)
+        showToast('删除失败: ' + msg, 'error')
+      }
+    },
+  })
+}
+
+// 编辑分类 表单内 [删除] handler
+async function deleteFromCategoryForm() {
+  const cat = editingCategory.value
+  if (!cat || !cat.id) return
+  // 复用现有 usage 检查
+  let usage = { icon_asset_count: 0 }
   try {
-    await api.delete(`/api/icon-assets/${asset.id}`)
-    await loadAll()
-    emit('changed')
-  } catch (e) {
-    alert('删除失败: ' + (e.message || e))
+    usage = await api.get(`/api/icon-categories/${cat.id}/usage`)
+  } catch { /* fallback */ }
+  if (usage.icon_asset_count > 0) {
+    showConfirmDialog({
+      title: '无法删除',
+      message: `分类「${cat.name}」下有 ${usage.icon_asset_count} 个图标资源, 删除前请先迁移或删除这些图标.`,
+      confirmText: '知道了',
+      onConfirm: () => {},
+    })
+    return
   }
+  showConfirmDialog({
+    title: '确认删除分类',
+    message: `确定删除分类「${cat.name}」吗?`,
+    confirmText: '删除',
+    onConfirm: async () => {
+      try {
+        await api.delete(`/api/icon-categories/${cat.id}`)
+        await loadAll()
+        cancelCategoryForm()
+        emit('changed')
+        showToast('已删除', 'success')
+      } catch (e) {
+        const msg = (e && e.data && e.data.message) || (e.message || e)
+        showToast('删除失败: ' + msg, 'error')
+      }
+    },
+  })
 }
 
 async function loadUsage(asset) {
@@ -679,7 +725,6 @@ watch(() => props.visible, async (v) => {
     editingAsset.value = {}
     selectedFile.value = null
     usageMap.value = {}
-    selectedAssetIds.value = []
     await loadAll()
     // Tab 3 已合并入 Tab 2, usage 进抽屉就预拉
     if (allAssets.value.length > 0) loadAllUsage()
@@ -969,13 +1014,10 @@ async function loadAssetLinkedPT(assetId) {
   font-size: 10px; text-transform: uppercase; font-weight: 500;
 }
 .td-fmt, .td-usage { text-align: center; }
-.usage-count {
-  display: inline-block; min-width: 20px; padding: 2px 6px;
-  background: var(--primary, #1976D2); color: #fff;
-  border-radius: 8px; font-size: 11px; font-weight: 600;
-  cursor: help;
+.usage-num {
+  font-size: 12px; color: var(--text, #333);
+  font-variant-numeric: tabular-nums; cursor: help;
 }
-.usage-zero { color: var(--text-3, #aaa); font-size: 11px; cursor: help; }
 .td-actions { white-space: nowrap; }
 .td-actions .btn-icon-sm { padding: 2px 4px; }
 
@@ -1064,6 +1106,24 @@ async function loadAssetLinkedPT(assetId) {
   font-size: 11px;
   color: var(--text-3, #999);
   margin-left: 8px;
+}
+
+
+/* 编辑表单内 [删除] 文本红色按钮 (区别于主操作 btn-primary) */
+.btn-danger-text {
+  padding: 6px 14px;
+  background: transparent;
+  border: 1px solid var(--danger, #e53935);
+  color: var(--danger, #e53935);
+  border-radius: var(--radius-sm, 4px);
+  cursor: pointer;
+  font-size: 12px;
+  margin-right: auto;
+  transition: all 0.15s;
+}
+.btn-danger-text:hover {
+  background: var(--danger, #e53935);
+  color: #fff;
 }
 
 </style>
