@@ -39,7 +39,7 @@
               </button>
             </div>
 
-            <div v-if="showCategoryForm" class="form-card">
+            <div v-if="showCategoryForm" class="form-card icon-form-modal">
               <div class="form-title">{{ editingCategory.id ? '编辑分类' : '新增分类' }}</div>
               <div class="form-row">
                 <label>大类</label>
@@ -111,7 +111,7 @@
               </button>
             </div>
 
-            <div v-if="showAssetForm" class="form-card">
+            <div v-if="showAssetForm" class="form-card icon-form-modal">
               <div class="form-title">{{ editingAsset.id ? '编辑图标' : '上传图标' }}</div>
               <div class="form-row">
                 <label>名称</label>
@@ -273,6 +273,10 @@
         </div>
       </aside>
     </Transition>
+  </Teleport>
+
+  <Teleport to="body">
+    <div v-if="showCategoryForm || showAssetForm" class="icon-form-mask" @click="closeFormFromMask"></div>
   </Teleport>
 
   <NfConfirm
@@ -467,6 +471,12 @@ watch(() => editingCategory.value.name, (name) => {
 function cancelCategoryForm() {
   showCategoryForm.value = false
   editingCategory.value = {}
+}
+
+function closeFormFromMask() {
+  // 点 mask = 取消当前打开的 form
+  if (showCategoryForm.value) cancelCategoryForm()
+  if (showAssetForm.value) cancelAssetForm()
 }
 async function saveCategory() {
   const c = editingCategory.value
@@ -1124,6 +1134,33 @@ async function loadAssetLinkedPT(assetId) {
 .btn-danger-text:hover {
   background: var(--danger, #e53935);
   color: #fff;
+}
+
+
+/* form-card → modal 浮窗 + mask backdrop (UX: 列表长时编辑表单始终可见) */
+.icon-form-modal {
+  position: fixed !important;
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%);
+  z-index: 590;
+  width: 460px;
+  max-width: 92vw;
+  max-height: 85vh;
+  overflow-y: auto;
+  background: var(--white, #fff);
+  border: 1px solid var(--border, #ddd);
+  border-radius: var(--radius-md, 6px);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  padding: 18px 22px;
+  margin: 0;
+}
+.icon-form-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(2px);
+  z-index: 580;
 }
 
 </style>

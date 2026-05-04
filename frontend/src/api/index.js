@@ -17,9 +17,27 @@ async function request(url, options = {}) {
     throw new Error('未授权')
   }
 
-  const data = await resp.json()
+  // 204 No Content / 205 Reset: 无 body, 成功直接 return null
+  if (resp.status === 204 || resp.status === 205) {
+    if (!resp.ok) {
+      const err = new Error('请求失败 (' + resp.status + ')')
+      err.status = resp.status
+      throw err
+    }
+    return null
+  }
+
+  // 其他状态: 最容错 — JSON 先, 再 text fallback (防 abort 返 HTML 错误页)
+  const ct = resp.headers.get('Content-Type') || ''
+  let data
+  if (ct.includes('application/json')) {
+    try { data = await resp.json() } catch { data = {} }
+  } else {
+    const text = await resp.text().catch(() => '')
+    data = { error: text || ('请求失败 (' + resp.status + ')'), _raw: text }
+  }
   if (!resp.ok) {
-    const err = new Error(data.error || '请求失败')
+    const err = new Error(data.error || data.message || '请求失败')
     err.status = resp.status
     err.data   = data
     throw err

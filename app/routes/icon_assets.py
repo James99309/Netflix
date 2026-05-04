@@ -118,7 +118,12 @@ def delete_asset(aid):
     pt_count = ProductType.query.filter_by(icon_asset_id=aid).count() if hasattr(ProductType, "icon_asset_id") else 0
     bm_count = BuildingMarker.query.filter_by(icon_asset_id=aid).count()
     if pt_count > 0 or bm_count > 0:
-        abort(409, f"该图标被 {pt_count} 个产品类型 / {bm_count} 个建筑标识引用, 不可删除")
+        return jsonify({
+            "error": "asset_in_use",
+            "message": f"该图标被 {pt_count} 个产品类型 / {bm_count} 个建筑标识引用, 不可删除",
+            "product_type_count": pt_count,
+            "building_marker_count": bm_count,
+        }), 409
     delete_icon_file(a.file_path)
     db.session.delete(a)
     db.session.commit()
