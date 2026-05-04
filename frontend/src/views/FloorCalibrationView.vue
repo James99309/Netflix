@@ -238,7 +238,7 @@
               <IconAssetThumb v-if="bm.icon_asset" :asset="bm.icon_asset" :size="32" />
               <span v-else class="bm-fallback">◆</span>
             </div>
-            <div v-if="bm.notes" class="bm-note">{{ bm.notes }}</div>
+            <div v-if="bm.notes" class="bm-note" :style="bmNoteStyle">{{ bm.notes }}</div>
           </div>
         </div>
 
@@ -622,6 +622,15 @@ const bmInnerStyle = computed(() => {
     transform: `scale(${inv})`,
     transformOrigin: '50% 50%',
     width: '38px', height: '38px',
+  }
+})
+
+// 备注气泡 inverse-scale (与 bm-inner 同样补偿 stage scale, 视觉大小恒定)
+const bmNoteStyle = computed(() => {
+  const inv = view.scale > 0 ? (1 / view.scale) : 1
+  return {
+    transform: `translate(-50%, 4px) scale(${inv})`,
+    transformOrigin: 'top center',
   }
 })
 
@@ -2009,7 +2018,7 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   position: absolute;
   top: 100%;
   left: 50%;
-  transform: translate(-50%, 4px);
+  /* transform 走 :style="bmNoteStyle" 计算 inverse-scale */
   background: rgba(255, 255, 255, 0.95);
   border: 1px solid var(--border-light, #e0e0e0);
   border-radius: 4px;
