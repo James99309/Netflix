@@ -1188,16 +1188,8 @@ onBeforeUnmount(() => {
   document.removeEventListener('mousemove', onEditFollowMove)
 })
 
-// T13: props.targetFloorId 变化 → 自动选该楼层
-watch(() => props.targetFloorId, async (fid) => {
-  if (fid && fid !== selectedFloorId.value) {
-    selectedFloorId.value = fid
-    await onFloorChange()
-  }
-}, { immediate: true })
-
-// T13: props.highlightDeviceId 变化 → 触发高亮动画 (2s)
-watch(() => props.highlightDeviceId, (did) => {
+// T13: props.targetFloorId / areas 任一就绪 → 自动选该楼层 + 高亮设备 (race-safe)
+function triggerHighlight(did) {
   if (!did) return
   highlightId.value = did
   if (highlightTimer) clearTimeout(highlightTimer)
@@ -1205,7 +1197,26 @@ watch(() => props.highlightDeviceId, (did) => {
     highlightId.value = null
     highlightTimer = null
   }, 2400)
-})
+}
+
+async function applyTargetFloor() {
+  const fid = props.targetFloorId
+  const did = props.highlightDeviceId
+  if (!fid || areas.value.length === 0) return
+  // 已经是该楼层 + 已加载 floor → 仅触发 highlight
+  if (selectedFloorId.value === fid && floor.value && floor.value.id === fid) {
+    triggerHighlight(did)
+    return
+  }
+  selectedFloorId.value = fid
+  await onFloorChange()
+  // floor 加载完 + marker 渲染后再 trigger highlight (确保 class 挂上)
+  triggerHighlight(did)
+}
+
+watch(() => props.targetFloorId, applyTargetFloor, { immediate: true })
+watch(() => props.highlightDeviceId, applyTargetFloor)
+watch(() => areas.value.length, applyTargetFloor)
 
 // 项目切换 → 重新拉 areas, 清空当前楼层
 watch(() => projectStore.currentProjectId, async () => {
