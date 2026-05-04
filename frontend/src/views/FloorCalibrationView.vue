@@ -16,8 +16,10 @@
     <div class="cal-toolbar">
       <div class="tb-group">
         <label class="tb-label">楼层:</label>
-        <NfSelect v-model="selectedFloorId" :options="floorSelectOptions"
-                  placeholder="— 选择楼层 —" />
+        <div class="floor-select-wrap">
+          <NfSelect v-model="selectedFloorId" :options="floorSelectOptions"
+                    placeholder="— 选择楼层 —" />
+        </div>
       </div>
 
       <!-- T12: 模式切换 -->
@@ -236,19 +238,26 @@
               <IconAssetThumb v-if="bm.icon_asset" :asset="bm.icon_asset" :size="32" />
               <span v-else class="bm-fallback">◆</span>
             </div>
+            <div v-if="bm.notes" class="bm-note">{{ bm.notes }}</div>
           </div>
         </div>
 
         <!-- Phase B: 拖拽影子 (跟手) -->
         <Teleport to="body">
           <div
-            v-if="drag.mode !== 'idle' && drag.device"
+            v-if="drag.mode !== 'idle' && (drag.device || drag.asset)"
             class="drag-ghost"
             :style="{ left: drag.ghost.x + 'px', top: drag.ghost.y + 'px' }"
           >
-            <IconAssetThumb v-if="drag.device.icon_asset" :asset="drag.device.icon_asset" :size="28" />
-            <span v-else class="ghost-fallback">📍</span>
-            <span class="ghost-name">{{ drag.device.name }}</span>
+            <template v-if="drag.kind === 'bm-template' && drag.asset">
+              <IconAssetThumb :asset="drag.asset" :size="28" />
+              <span class="ghost-name">{{ drag.asset.name }}</span>
+            </template>
+            <template v-else-if="drag.device">
+              <IconAssetThumb v-if="drag.device.icon_asset" :asset="drag.device.icon_asset" :size="28" />
+              <span v-else class="ghost-fallback">📍</span>
+              <span class="ghost-name">{{ drag.device.name }}</span>
+            </template>
           </div>
         </Teleport>
 
@@ -273,6 +282,9 @@
             <div class="ic-row muted sm" v-if="infoCard.device.product_type">
               型号: {{ infoCard.device.product_type }}
             </div>
+            <div class="ic-row muted sm" v-if="infoCard.device.notes">
+              备注: {{ infoCard.device.notes }}
+            </div>
             <button class="ic-close" @click="closeInfoCard">×</button>
           </div>
 
@@ -290,8 +302,8 @@
               <div v-else class="ctx-item" @click="onCtxBmLock">
                 <span>🔒</span> 锁定位置
               </div>
-              <div class="ctx-item" @click="onCtxBmRename">
-                <span>📝</span> 改名
+              <div class="ctx-item" @click="onCtxBmEditNotes">
+                <span>📝</span> 修改备注
               </div>
               <div class="ctx-item ctx-danger" @click="onCtxBmCancel">
                 <span>↩️</span> 取消标定
@@ -925,6 +937,23 @@ function onBmClick(bm, e) {
     return
   }
   if (editingBmId.value !== null) return
+  // P4: 默认锁定 → 弹 infoCard (适配 device 卡模板, 加 _bm 字段)
+  infoCard.value = {
+    device: {
+      id: 'bm-' + bm.id,
+      _bm: bm,
+      name: bm.name || (bm.icon_asset && bm.icon_asset.name) || '标识物',
+      icon_asset: bm.icon_asset,
+      indoorPos: [bm.indoor_pos_x, bm.indoor_pos_y],
+      indoor_pos_x: bm.indoor_pos_x,
+      indoor_pos_y: bm.indoor_pos_y,
+      product_type: bm.icon_asset && bm.icon_asset.category && bm.icon_asset.category.name,
+      notes: bm.notes,
+    },
+    screenX: e.clientX,
+    screenY: e.clientY,
+  }
+  ctxMenu.value = null
 }
 
 // bm-marker pointerdown — 防 canvas pan, 不直接拖
@@ -986,12 +1015,29 @@ async function onCtxBmLock() {
   editingBmId.value = null
 }
 
-// bm 右键 [改名] — prompt 简化 (用户拍板保留)
-function onCtxBmRename() {
+// bm 右键 [修改备注] — prompt 编辑 notes 字段
+function onCtxBmEditNotes() {
   if (!ctxMenu.value || !ctxMenu.value.device || !ctxMenu.value.device._bm) return
   const bm = ctxMenu.value.device._bm
   ctxMenu.value = null
-  onBmEdit(bm)  // 沿用原 prompt 逻辑
+  onBmEditNotes(bm)
+}
+
+async function onBmEditNotes(bm) {
+  const newNotes = window.prompt('修改备注', bm.notes || '')
+  if (newNotes === null) return
+  try {
+    const upd = await api.put(`/api/building-markers/${bm.id}`, {
+      notes: newNotes.trim() || null,
+    })
+    const idx = buildingMarkers.value.findIndex(x => x.id === bm.id)
+    if (idx >= 0) buildingMarkers.value[idx] = upd
+    showToast('备注已更新', 'success')
+  } catch (e) {
+    const code = e && e.status ? `[HTTP ${e.status}] ` : ''
+    const msg = (e && e.data && (e.data.message || e.data.error)) || (e && e.message) || String(e)
+    showToast(`修改失败: ${code}${msg}`, 'error')
+  }
 }
 
 // bm 右键 [取消标定] — DELETE /api/building-markers/{id}
@@ -1461,7 +1507,7 @@ watch(() => projectStore.currentProjectId, async () => {
   font-size: 13px;
 }
 .tb-group { display: flex; align-items: center; gap: 6px; }
-.tb-label { color: var(--text-2, #555); }
+.tb-label { color: var(--text-2, #555); white-space: nowrap; flex-shrink: 0; }
 .tb-select {
   padding: 5px 10px; border: 1px solid var(--border, #ccd); border-radius: 4px;
   background: #fff; min-width: 220px;
@@ -1947,6 +1993,36 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 .bm-marker.is-following {
   cursor: crosshair;
   outline-color: #f59e0b;
+}
+
+
+/* P1: 楼层下拉 wrap — 宽度 = pending-pane (280) - tb-label (~38) - 间距 ≈ 230 */
+.floor-select-wrap {
+  width: 230px;
+  max-width: 230px;
+  flex-shrink: 0;
+}
+.floor-select-wrap :deep(.nf-select) { width: 100%; }
+
+/* P3: bm-marker 备注气泡 (跟随 marker) */
+.bm-note {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translate(-50%, 4px);
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--text, #333);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  z-index: 12;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 </style>
