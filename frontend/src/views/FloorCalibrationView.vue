@@ -203,6 +203,7 @@
                 <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="38" />
                 <span v-else class="marker-fallback">●</span>
               </div>
+              <div v-if="m.remark" class="marker-note" :style="bmNoteStyle">{{ m.remark }}</div>
             </div>
             <!-- Layer C: 聚合 bubbles (点击展开) -->
             <div
@@ -356,7 +357,7 @@
               </button>
             </div>
           </div>
-          <!-- 设备确认卡 (现有) -->
+          <!-- 设备确认卡 (与 bm 一致: 名称 + 备注) -->
           <div
             v-else-if="confirm"
             class="confirm-card"
@@ -367,16 +368,20 @@
               {{ confirm.action === 'create' ? '确认标定' : '更新标定' }}
             </h4>
             <div class="cc-row">
-              <span class="cc-label">设备</span>
-              <strong>{{ confirm.device.name }}</strong>
-            </div>
-            <div class="cc-row">
               <span class="cc-label">位置</span>
               <span class="mono">X={{ confirm.mx.toFixed(2) }}m, Y={{ confirm.my.toFixed(2) }}m</span>
             </div>
             <div class="cc-row">
               <span class="cc-label">楼层</span>
               <span>{{ floor?.name }}</span>
+            </div>
+            <div class="cc-row">
+              <span class="cc-label">名称</span>
+              <input v-model="confirm.name" class="cc-input" placeholder="设备别名" maxlength="64" />
+            </div>
+            <div class="cc-row">
+              <span class="cc-label">备注</span>
+              <input v-model="confirm.remark" class="cc-input" placeholder="选填" maxlength="200" />
             </div>
             <div class="cc-actions">
               <button class="cc-btn" @click="cancelConfirm" :disabled="confirmSaving">取消</button>
@@ -1191,6 +1196,8 @@ function onGlobalPointerUp(e) {
     mx: m.mx,
     my: m.my,
     action: wasMode === 'list-to-canvas' ? 'create' : 'update',
+    name: wasDevice.name || '',
+    remark: wasDevice.remark || '',
     screenX: e.clientX,
     screenY: e.clientY,
   }
@@ -1224,15 +1231,22 @@ async function saveConfirm() {
   }
 
   try {
-    await api.put(`/api/devices/${c.device.id}`, {
+    const payload = {
       indoorPos: [c.mx, c.my],
       floor_id: floor.value.id,
-    })
+    }
+    const newName = (c.name || '').trim()
+    const newRemark = (c.remark || '').trim()
+    if (newName && newName !== c.device.name) payload.name = newName
+    if (newRemark !== (c.device.remark || '')) payload.remark = newRemark || null
+    await api.put(`/api/devices/${c.device.id}`, payload)
     // 本地乐观更新
     if (c.action === 'create') {
       pending.value = pending.value.filter(d => d.id !== c.device.id)
       const updated = {
         ...c.device,
+        name: (c.name || '').trim() || c.device.name,
+        remark: (c.remark || '').trim() || null,
         indoorPos: [c.mx, c.my],
         indoor_pos_x: c.mx,  // 兼容老字段
         indoor_pos_y: c.my,
@@ -1245,6 +1259,8 @@ async function saveConfirm() {
       if (idx >= 0) {
         calibrated.value[idx] = {
           ...calibrated.value[idx],
+          name: (c.name || '').trim() || calibrated.value[idx].name,
+          remark: (c.remark || '').trim() || null,
           indoorPos: [c.mx, c.my],
           indoor_pos_x: c.mx,
           indoor_pos_y: c.my,
@@ -2023,6 +2039,27 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   /* top 走 :style="bmNoteStyle" inverse-scale 计算 */
   left: 50%;
   /* transform 走 :style="bmNoteStyle" 计算 inverse-scale */
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--text, #333);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  z-index: 12;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+
+/* 设备 marker 备注气泡 (复用 .bm-note 视觉, 与标识物一致) */
+.marker-note {
+  position: absolute;
+  /* top 走 :style="bmNoteStyle" inverse-scale 计算 */
+  left: 50%;
   background: rgba(255, 255, 255, 0.95);
   border: 1px solid var(--border-light, #e0e0e0);
   border-radius: 4px;
