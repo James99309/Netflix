@@ -16,19 +16,8 @@
     <div class="cal-toolbar">
       <div class="tb-group">
         <label class="tb-label">楼层:</label>
-        <select v-model="selectedFloorId" @change="onFloorChange" class="tb-select">
-          <option :value="null">— 选择楼层 —</option>
-          <optgroup v-for="a in areas" :key="a.id" :label="a.name">
-            <option
-              v-for="f in a.floors"
-              :key="f.id"
-              :value="f.id"
-              :disabled="!f.scale"
-            >
-              {{ f.name }}{{ !f.scale ? ' ⚠ 未配比例尺' : '' }}
-            </option>
-          </optgroup>
-        </select>
+        <NfSelect v-model="selectedFloorId" :options="floorSelectOptions"
+                  placeholder="— 选择楼层 —" @change="onFloorChange" />
       </div>
 
       <!-- T12: 模式切换 -->
@@ -127,26 +116,28 @@
           暂无标识物模板<br/>
           <small>请到 [图标资源管理] 添加 building_marker 类图标</small>
         </div>
-        <div v-else class="tpl-pool">
-          <div v-for="g in templateGroups" :key="g.id" class="tpl-group">
-            <div class="tpl-group-head" @click="toggleGroup(g.id)">
-              <span class="dot" :style="{ background: g.icon_color || '#94a3b8' }"></span>
-              <span class="tpl-group-name">{{ g.name }}</span>
-              <span class="tpl-count">({{ g.items.length }})</span>
-              <ChevronDown :size="14" class="tpl-chev" :class="{ collapsed: collapsedGroups[g.id] }" />
-            </div>
-            <div v-if="!collapsedGroups[g.id]" class="tpl-grid">
-              <div v-for="a in g.items" :key="a.id"
-                   class="tpl-item"
-                   :class="{ 'is-dragging': drag.kind === 'bm-template' && drag.asset && drag.asset.id === a.id }"
-                   :title="a.name"
-                   @pointerdown="onAssetPointerDown(a, $event)">
-                <IconAssetThumb :asset="a" :size="36" />
-                <span class="tpl-name">{{ a.name }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <ul v-else class="pending-list">
+          <template v-for="g in templateGroups" :key="g.id">
+            <li class="bm-group-header" @click="toggleGroup(g.id)">
+              <ChevronDown :size="14" class="bm-chev" :class="{ collapsed: collapsedGroups[g.id] }" />
+              <span class="bm-group-dot" :style="{ background: g.icon_color || '#94a3b8' }"></span>
+              <span class="bm-group-name">{{ g.name }}</span>
+              <span class="bm-group-count">({{ g.items.length }})</span>
+            </li>
+            <template v-if="!collapsedGroups[g.id]">
+              <li v-for="a in g.items" :key="a.id"
+                  class="pending-item bm-item"
+                  :class="{ 'is-dragging': drag.kind === 'bm-template' && drag.asset && drag.asset.id === a.id }"
+                  :title="a.name"
+                  @pointerdown="onAssetPointerDown(a, $event)">
+                <IconAssetThumb :asset="a" :size="22" />
+                <div class="pending-info">
+                  <div class="pending-name">{{ a.name }}</div>
+                </div>
+              </li>
+            </template>
+          </template>
+        </ul>
       </template>
       </aside>
 
@@ -225,16 +216,21 @@
               <div class="cluster-inner" :style="clusterInnerStyle">{{ c.count }}</div>
             </div>
           </template>
-          <!-- T12: 建筑标识物 markers -->
+          <!-- T12: 建筑标识物 markers (P4: 加编辑/锁定状态机) -->
           <div
             v-for="bm in buildingMarkers"
             :key="'bm-' + bm.id"
             class="bm-marker"
-            :class="{ inactive: mode !== 'building_marker' }"
+            :class="{
+              inactive: mode !== 'building_marker',
+              'is-editing': editingBmId === bm.id,
+              'is-following': editingBmId === bm.id && bmFollowing,
+            }"
             :style="bmImagePxStyle(bm)"
             :title="(bm.name || (bm.icon_asset && bm.icon_asset.name) || '标识物')"
+            @click.stop="onBmClick(bm, $event)"
             @contextmenu.prevent.stop="onBmContextMenu(bm, $event)"
-            @pointerdown.stop
+            @pointerdown.stop="onBmPointerDown(bm, $event)"
           >
             <div class="bm-inner" :style="bmInnerStyle">
               <IconAssetThumb v-if="bm.icon_asset" :asset="bm.icon_asset" :size="32" />
@@ -288,11 +284,17 @@
             @click.stop
           >
             <template v-if="ctxMenu.device && ctxMenu.device._bm">
-              <div class="ctx-item" @click="onBmEdit(ctxMenu.device._bm); ctxMenu = null">
-                <span>✏️</span> 修改名称
+              <div v-if="editingBmId !== ctxMenu.device._bm.id" class="ctx-item" @click="onCtxBmEdit">
+                <span>✏️</span> 编辑位置
               </div>
-              <div class="ctx-item ctx-danger" @click="onBmDelete(ctxMenu.device._bm); ctxMenu = null">
-                <span>🗑️</span> 删除
+              <div v-else class="ctx-item" @click="onCtxBmLock">
+                <span>🔒</span> 锁定位置
+              </div>
+              <div class="ctx-item" @click="onCtxBmRename">
+                <span>📝</span> 改名
+              </div>
+              <div class="ctx-item ctx-danger" @click="onCtxBmCancel">
+                <span>↩️</span> 取消标定
               </div>
             </template>
             <template v-else>
@@ -301,6 +303,9 @@
               </div>
               <div v-else class="ctx-item" @click="onCtxLock">
                 <span>🔒</span> 锁定位置
+              </div>
+              <div class="ctx-item ctx-danger" @click="onCtxCancelDevice">
+                <span>↩️</span> 取消标定
               </div>
             </template>
           </div>
@@ -383,6 +388,19 @@
       <span class="footer-hint">(本楼层 {{ calibrated.length }} 已标 / {{ pending.length }} 未标)</span>
     </footer>
   </div>
+
+  <NfConfirm
+    v-model:visible="confirmDialog.visible"
+    :title="confirmDialog.title"
+    :message="confirmDialog.message"
+    :confirm-text="confirmDialog.confirmText"
+    @confirm="handleConfirmAction"
+  />
+  <NfToast
+    v-model:visible="toast.visible"
+    :message="toast.message"
+    :type="toast.type"
+  />
 </template>
 
 <script setup>
@@ -391,6 +409,9 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { useProjectStore } from '../stores/project'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
+import NfSelect from '../components/NfSelect.vue'
+import NfConfirm from '../components/NfConfirm.vue'
+import NfToast from '../components/NfToast.vue'
 import { ChevronDown } from 'lucide-vue-next'
 import { fitTransform, screenToMeters, screenToContainer, zoomAtPoint } from '../utils/floor-coords.js'
 
@@ -407,6 +428,21 @@ const projectStore = useProjectStore()
 // ── 状态 ──────────────────────────────────────────
 const areas = ref([])               // [{id, name, floors: [...]}]
 const selectedFloorId = ref(null)   // 当前楼层 id
+
+// Phase 1: NfSelect 拍平 area×floor → 一维选项
+const floorSelectOptions = computed(() => {
+  const opts = []
+  for (const a of (areas.value || [])) {
+    for (const f of (a.floors || [])) {
+      opts.push({
+        value: f.id,
+        label: `${a.name} · ${f.name}${!f.scale ? ' ⚠ 未配比例尺' : ''}`,
+        disabled: !f.scale,
+      })
+    }
+  }
+  return opts
+})
 const floor = ref(null)             // 当前楼层完整对象
 const imageUrl = ref(null)          // Blob object URL
 const loading = ref(false)
@@ -739,6 +775,10 @@ const following = ref(false)       // editing 中是否跟随鼠标 (左键 togg
 const infoCard = ref(null)         // {device, screenX, screenY}
 const ctxMenu = ref(null)          // {device, screenX, screenY}
 
+// Phase 4: bm-marker 编辑状态机 (镜像 device 的 editingId/following)
+const editingBmId = ref(null)
+const bmFollowing = ref(false)
+
 function infoCardStyle() {
   if (!infoCard.value) return {}
   const cardW = 240, cardH = 130, margin = 16
@@ -840,6 +880,160 @@ async function onCtxLock() {
 function closeInfoCard() { infoCard.value = null }
 function closeCtxMenu() { ctxMenu.value = null }
 function closeAllPopups() { infoCard.value = null; ctxMenu.value = null }
+
+// ============================================================
+// Phase 2/4: 取消标定 + bm-marker 编辑/锁定状态机
+// ============================================================
+
+// 设备模式 — 取消标定 (清 floor_id + indoor_pos_x/y)
+async function onCtxCancelDevice() {
+  if (!ctxMenu.value || !ctxMenu.value.device) return
+  const did = ctxMenu.value.device.id
+  ctxMenu.value = null
+  if (editingId.value === did) editingId.value = null
+  showConfirmDialog({
+    title: '确认取消标定',
+    message: '取消后该设备从画布消失, 重新加入到 [未标定设备] 列表.',
+    confirmText: '取消标定',
+    onConfirm: async () => {
+      try {
+        await api.put(`/api/devices/${did}`, { floor_id: null, indoorPos: null })
+        await loadDevices()
+        emit('calibrated')
+        showToast('已取消标定', 'success')
+      } catch (e) {
+        showToast('操作失败: ' + (e.message || e), 'error')
+      }
+    },
+  })
+}
+
+// bm-marker click — 模仿 onMarkerClick (左键 toggle follow)
+function onBmClick(bm, e) {
+  if (mode.value !== 'building_marker') return
+  if (editingBmId.value === bm.id) {
+    bmFollowing.value = !bmFollowing.value
+    ctxMenu.value = null
+    return
+  }
+  if (editingBmId.value !== null) return
+}
+
+// bm-marker pointerdown — 防 canvas pan, 不直接拖
+function onBmPointerDown(bm, e) {
+  if (e.button !== 0) return
+  e.preventDefault()
+}
+
+// bm-marker editing follow — 鼠标 move 时更新坐标
+function onBmEditFollowMove(e) {
+  if (!editingBmId.value || !bmFollowing.value || !floor.value || !floor.value.scale || !canvasRef.value) return
+  const bm = buildingMarkers.value.find(x => x.id === editingBmId.value)
+  if (!bm) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const result = screenToMeters(e.clientX, e.clientY, rect, view, floor.value)
+  if (!result) return
+  const maxMx = floor.value.image_width / floor.value.scale
+  const maxMy = floor.value.image_height / floor.value.scale
+  const mx = Math.max(0, Math.min(maxMx, result.mx))
+  const my = Math.max(0, Math.min(maxMy, result.my))
+  const idx = buildingMarkers.value.findIndex(x => x.id === editingBmId.value)
+  if (idx >= 0) {
+    const updated = { ...buildingMarkers.value[idx], indoor_pos_x: mx, indoor_pos_y: my }
+    buildingMarkers.value.splice(idx, 1, updated)
+  }
+}
+
+// bm 右键 [编辑位置] — 进入 editing 静止 (等左键 toggle follow)
+function onCtxBmEdit() {
+  if (!ctxMenu.value || !ctxMenu.value.device || !ctxMenu.value.device._bm) return
+  editingBmId.value = ctxMenu.value.device._bm.id
+  bmFollowing.value = false
+  ctxMenu.value = null
+  document.addEventListener('mousemove', onBmEditFollowMove)
+}
+
+// bm 右键 [锁定位置] — PUT /api/building-markers/{id} 入库
+async function onCtxBmLock() {
+  if (!ctxMenu.value || !ctxMenu.value.device || !ctxMenu.value.device._bm) return
+  const bid = editingBmId.value
+  ctxMenu.value = null
+  document.removeEventListener('mousemove', onBmEditFollowMove)
+  bmFollowing.value = false
+  if (!bid) return
+  const bm = buildingMarkers.value.find(x => x.id === bid)
+  if (!bm) { editingBmId.value = null; return }
+  try {
+    const upd = await api.put(`/api/building-markers/${bm.id}`, {
+      indoor_pos_x: bm.indoor_pos_x,
+      indoor_pos_y: bm.indoor_pos_y,
+    })
+    const idx = buildingMarkers.value.findIndex(x => x.id === bm.id)
+    if (idx >= 0) buildingMarkers.value[idx] = upd
+    showToast('位置已锁定', 'success')
+  } catch (e) {
+    showToast('保存位置失败: ' + (e.message || e), 'error')
+    await loadBuildingMarkers()
+  }
+  editingBmId.value = null
+}
+
+// bm 右键 [改名] — prompt 简化 (用户拍板保留)
+function onCtxBmRename() {
+  if (!ctxMenu.value || !ctxMenu.value.device || !ctxMenu.value.device._bm) return
+  const bm = ctxMenu.value.device._bm
+  ctxMenu.value = null
+  onBmEdit(bm)  // 沿用原 prompt 逻辑
+}
+
+// bm 右键 [取消标定] — DELETE /api/building-markers/{id}
+function onCtxBmCancel() {
+  if (!ctxMenu.value || !ctxMenu.value.device || !ctxMenu.value.device._bm) return
+  const bm = ctxMenu.value.device._bm
+  ctxMenu.value = null
+  if (editingBmId.value === bm.id) {
+    editingBmId.value = null
+    bmFollowing.value = false
+    document.removeEventListener('mousemove', onBmEditFollowMove)
+  }
+  showConfirmDialog({
+    title: '确认取消标定',
+    message: `取消后该建筑标识物 "${bm.name || (bm.icon_asset && bm.icon_asset.name) || ''}" 从画布消失.`,
+    confirmText: '取消标定',
+    onConfirm: async () => {
+      try {
+        const r = await fetch(`/api/building-markers/${bm.id}`, { method: 'DELETE', credentials: 'include' })
+        if (!r.ok && r.status !== 204) throw new Error('delete failed: ' + r.status)
+        buildingMarkers.value = buildingMarkers.value.filter(x => x.id !== bm.id)
+        showToast('已取消标定', 'success')
+      } catch (e) {
+        showToast('操作失败: ' + (e.message || e), 'error')
+      }
+    },
+  })
+}
+
+// ============================================================
+// Phase 5: NfConfirm/NfToast 状态
+// ============================================================
+const confirmDialog = ref({ visible: false, title: '', message: '', confirmText: '确认' })
+const toast = ref({ visible: false, message: '', type: 'error' })
+let _confirmAction = null
+
+function showToast(message, type = 'error') {
+  toast.value = { visible: true, message, type }
+}
+
+function showConfirmDialog({ title, message, confirmText = '确认', onConfirm }) {
+  confirmDialog.value = { visible: true, title, message, confirmText }
+  _confirmAction = onConfirm
+}
+
+function handleConfirmAction() {
+  const fn = _confirmAction
+  _confirmAction = null
+  if (fn) fn()
+}
 
 // ── Phase B: 拖拽事件 ─────────────────────────
 function onPendingPointerDown(d, e) {
@@ -1630,67 +1824,6 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 }
 .tb-radio input[type=radio] { margin: 0; cursor: pointer; }
 
-.tpl-pool {
-  display: flex; flex-direction: column; gap: 8px;
-  padding: 4px 0;
-}
-.tpl-group {
-  border: 1px solid var(--border-light, #e0e0e0);
-  border-radius: 6px;
-  background: #fff;
-  overflow: hidden;
-}
-.tpl-group-head {
-  display: flex; align-items: center; gap: 6px;
-  padding: 6px 8px;
-  background: #f8fafc;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-1, #333);
-  user-select: none;
-}
-.tpl-group-head:hover { background: #f1f5f9; }
-.tpl-group-head .dot {
-  width: 10px; height: 10px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-}
-.tpl-group-name { flex: 1; }
-.tpl-count { color: var(--text-3, #999); font-size: 11px; font-weight: 400; }
-.tpl-chev { transition: transform 0.15s; }
-.tpl-chev.collapsed { transform: rotate(-90deg); }
-
-.tpl-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-  padding: 8px;
-}
-.tpl-item {
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  padding: 8px 4px;
-  border: 1px dashed transparent;
-  border-radius: 4px;
-  cursor: grab;
-  transition: background 0.1s, border-color 0.1s;
-  text-align: center;
-}
-.tpl-item:hover {
-  background: #f0f9ff;
-  border-color: #bae6fd;
-}
-.tpl-item.is-dragging {
-  opacity: 0.4;
-  cursor: grabbing;
-}
-.tpl-name {
-  font-size: 11px;
-  color: var(--text-2, #666);
-  word-break: break-all;
-  line-height: 1.2;
-  max-width: 100%;
-}
 
 /* T12: 建筑标识物 marker */
 .bm-marker {
@@ -1764,4 +1897,38 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   border-color: #dc2626 !important;
   box-shadow: 0 0 12px rgba(220, 38, 38, 0.8);
 }
+
+/* Phase 3: 标识物模板 list 化 (保留 chevron 折叠) */
+.bm-group-header {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 10px; cursor: pointer;
+  font-weight: 500; color: var(--text-2, #555);
+  font-size: 12px;
+  background: var(--surface, #f7f7f7);
+  border-radius: 4px; margin: 4px 6px 2px;
+  user-select: none;
+}
+.bm-group-header:hover { background: var(--border-light, #f0f0f0); }
+.bm-chev {
+  transition: transform 0.15s; flex-shrink: 0;
+}
+.bm-chev.collapsed { transform: rotate(-90deg); }
+.bm-group-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  flex-shrink: 0;
+}
+.bm-group-name { flex: 1; }
+.bm-group-count { color: var(--text-3, #999); font-size: 11px; }
+.pending-item.bm-item { padding-left: 24px; }
+
+/* Phase 4: bm-marker 编辑/锁定 状态视觉 (镜像 device .marker.is-editing) */
+.bm-marker.is-editing {
+  outline: 2px dashed #d97757;
+  outline-offset: 2px;
+}
+.bm-marker.is-following {
+  cursor: crosshair;
+  outline-color: #f59e0b;
+}
+
 </style>
