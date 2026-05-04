@@ -280,11 +280,59 @@
       </div>
     </div>
 
-    <!-- overview 占位 (留 Phase D) -->
-    <div v-else class="placeholder-content">
-      <p>设备地图模块 - Sprint 2 进行中</p>
-      <p>当前模式: <strong>{{ modeLabel }}</strong></p>
-      <p style="color:#666;font-size:14px;">已标定全览 模式将在 Phase D 实现</p>
+    <!-- 模式 E: 已标定全览 (Phase D) -->
+    <div v-else-if="mode === 'overview'" class="overview-mode">
+      <div class="ov-stats">
+        <div class="ov-stat-card">
+          <span class="ov-label">已标定总数</span>
+          <span class="ov-value">{{ ovTotalCalibrated }}</span>
+        </div>
+        <div class="ov-stat-card">
+          <span class="ov-label">室内已定</span>
+          <span class="ov-value ov-ok">{{ overviewIndoorDevices.length }}</span>
+        </div>
+        <div class="ov-stat-card">
+          <span class="ov-label">室外已定</span>
+          <span class="ov-value ov-warn">{{ overviewOutdoorDevices.length }}</span>
+        </div>
+        <div class="ov-stat-card">
+          <span class="ov-label">楼层数</span>
+          <span class="ov-value">{{ ovAllFloors.length }}</span>
+        </div>
+      </div>
+
+      <div class="ov-floor-selector" v-if="ovAllFloors.length > 0">
+        <span class="ov-floor-label">楼层:</span>
+        <select v-model="ovFloorId" class="filter-select">
+          <option v-for="f in ovAllFloors" :key="f.id" :value="f.id">
+            {{ f.area_name }} · {{ f.name }} ({{ ovCountByFloor(f.id) }})
+          </option>
+        </select>
+        <span class="ov-floor-info" v-if="ovCurrentFloor">
+          {{ ovCurrentDevices.length }} 个室内已定设备
+        </span>
+      </div>
+
+      <div class="ov-floor-canvas">
+        <div v-if="overviewLoading" class="ov-canvas-empty">加载中...</div>
+        <div v-else-if="!ovCurrentFloor" class="ov-canvas-empty">无楼层数据</div>
+        <FloorOverviewPanel
+          v-else
+          :floor="ovCurrentFloor"
+          :devices="ovCurrentDevices"
+          @marker-click="onOvMarkerClick"
+        />
+      </div>
+
+      <details class="ov-outdoor-section" :open="ovOutdoorOpen" @toggle="ovOutdoorOpen = $event.target.open">
+        <summary class="ov-outdoor-summary">
+          <span>📍 室外设备 ({{ overviewOutdoorDevices.length }})</span>
+          <span class="ov-outdoor-hint">展开查看 GPS 地图</span>
+        </summary>
+        <div class="ov-outdoor-mapbox">
+          <div ref="ovOutdoorMapEl" class="ov-outdoor-mapcanvas"></div>
+        </div>
+      </details>
     </div>
 
     <IconManagerDrawer v-model:visible="iconDrawerOpen" />
@@ -299,6 +347,7 @@ import IconManagerDrawer from '../components/IconManagerDrawer.vue'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
 import FloorCalibrationView from './FloorCalibrationView.vue'
 import DeviceLocateDialog from '../components/DeviceLocateDialog.vue'
+import FloorOverviewPanel from '../components/FloorOverviewPanel.vue'
 
 // ── 全局状态 ─────────────────────────────────────────────
 const mode = ref('floor')
@@ -320,6 +369,16 @@ const locateDlg = ref(null)
 const BLE_PRODUCT_IDS = [113, 121]   // 113=天线, 121=信标 (capability ble_locator)
 const beaconDevices = ref([])
 const beaconLoading = ref(false)
+
+// ── Phase D: 已标定全览模式 ──
+const overviewIndoorDevices = ref([])
+const overviewOutdoorDevices = ref([])
+const overviewLoading = ref(false)
+const ovFloorId = ref(null)
+const ovOutdoorMapEl = ref(null)
+let ovOutdoorMap = null
+let ovOutdoorMarkers = []
+const ovOutdoorOpen = ref(false)
 
 // ── T15: 统计卡 ──────────────────────────────────────────
 const stats = ref({ total: 0, tagged: 0, untagged: 0, rate: 0 })
@@ -577,6 +636,124 @@ const beaconStats = computed(() => {
   return { total, calibrated, uncalibrated: total - calibrated }
 })
 
+// ── Phase D: 已标定全览 handlers ──
+async function loadOverviewData() {
+  overviewLoading.value = true
+  try {
+    const [r1, r2, r3] = await Promise.all([
+      api.get('/api/devices/positionable?status=indoor'),
+      api.get('/api/devices/positionable?status=outdoor'),
+      api.get('/api/devices/positionable?status=both'),
+    ])
+    const indoor = r1.items ?? []
+    const outdoor = r2.items ?? []
+    const both = r3.items ?? []
+    // both 同时进室内 + 室外
+    overviewIndoorDevices.value = [...indoor, ...both]
+    overviewOutdoorDevices.value = [...outdoor, ...both]
+    if (cachedAreas.value.length === 0) await loadCachedAreas()
+    // 默认选第一个有设备的楼层
+    if (!ovFloorId.value) {
+      const usedIds = new Set(overviewIndoorDevices.value.map(d => d.floor_id).filter(Boolean))
+      const allF = cachedAreas.value.flatMap(a => (a.floors || []).map(f => ({ ...f, area_name: a.name, area_id: a.id })))
+      const pick = allF.find(f => usedIds.has(f.id)) || allF[0]
+      if (pick) ovFloorId.value = pick.id
+    }
+  } catch (e) {
+    console.error('overview load error', e)
+  } finally {
+    overviewLoading.value = false
+  }
+}
+
+const ovAllFloors = computed(() => {
+  return cachedAreas.value.flatMap(a => (a.floors || []).map(f => ({
+    ...f, area_name: a.name, area_id: a.id,
+  })))
+})
+
+function ovDevicesForFloor(fid) {
+  return overviewIndoorDevices.value.filter(d => d.floor_id === fid)
+}
+
+function ovCountByFloor(fid) {
+  return ovDevicesForFloor(fid).length
+}
+
+const ovCurrentFloor = computed(() => {
+  return ovAllFloors.value.find(f => f.id === ovFloorId.value) || null
+})
+
+const ovCurrentDevices = computed(() => {
+  if (!ovFloorId.value) return []
+  return ovDevicesForFloor(ovFloorId.value)
+})
+
+const ovTotalCalibrated = computed(() => {
+  // 室内 + 室外 (both 算 1)
+  const seen = new Set()
+  overviewIndoorDevices.value.forEach(d => seen.add(d.id))
+  overviewOutdoorDevices.value.forEach(d => seen.add(d.id))
+  return seen.size
+})
+
+function destroyOvOutdoorMap() {
+  if (ovOutdoorMarkers.length) {
+    ovOutdoorMarkers.forEach(m => m.setMap && m.setMap(null))
+    ovOutdoorMarkers = []
+  }
+  if (ovOutdoorMap) { ovOutdoorMap.destroy(); ovOutdoorMap = null }
+}
+
+async function initOvOutdoorMap() {
+  if (!ovOutdoorMapEl.value || !window.AMap) return
+  destroyOvOutdoorMap()
+  const pts = overviewOutdoorDevices.value.filter(d => d.pos).map(d => d.pos)
+  let center = [121.3775, 31.2785]
+  if (pts.length > 0) {
+    center = [
+      pts.reduce((s, p) => s + p[0], 0) / pts.length,
+      pts.reduce((s, p) => s + p[1], 0) / pts.length,
+    ]
+  }
+  ovOutdoorMap = new window.AMap.Map(ovOutdoorMapEl.value, {
+    center, zoom: 15, viewMode: '2D', resizeEnable: true,
+  })
+  overviewOutdoorDevices.value.forEach(d => {
+    if (!d.pos) return
+    const iconUrl = d.icon_asset?.url || d.icon_asset?.thumbnail_url
+    const content = iconUrl
+      ? `<div class="omap-marker"><img src="${iconUrl}" alt="${d.name}" /></div>`
+      : `<div class="omap-marker omap-marker-fallback"><span>📍</span></div>`
+    const marker = new window.AMap.Marker({
+      position: new window.AMap.LngLat(d.pos[0], d.pos[1]),
+      map: ovOutdoorMap, anchor: 'bottom-center',
+      content, title: d.name, extData: { device: d },
+    })
+    marker.on('click', () => {
+      const dev = marker.getExtData()?.device
+      if (dev && locateDlg.value) locateDlg.value.open(dev)
+    })
+    ovOutdoorMarkers.push(marker)
+  })
+  if (ovOutdoorMarkers.length >= 2) {
+    ovOutdoorMap.setFitView(ovOutdoorMarkers)
+  }
+}
+
+watch(ovOutdoorOpen, async (v) => {
+  if (v) {
+    await new Promise(r => setTimeout(r, 100))
+    initOvOutdoorMap()
+  } else {
+    destroyOvOutdoorMap()
+  }
+})
+
+function onOvMarkerClick(d) {
+  if (locateDlg.value) locateDlg.value.open(d)
+}
+
 // T11 子组件保存标定后, 顶部 stats 同步刷新
 async function onCalibrated() {
   await loadStats()
@@ -616,6 +793,12 @@ onMounted(async () => {
     }
     if (v === 'beacon' && beaconDevices.value.length === 0) {
       loadBeaconDevices()
+    }
+    if (v === 'overview') {
+      loadOverviewData()
+    } else if (oldV === 'overview') {
+      destroyOvOutdoorMap()
+      ovOutdoorOpen.value = false
     }
   }, { immediate: true })
 })
@@ -849,6 +1032,65 @@ onMounted(async () => {
 .beacon-type-badge.bt-beacon { background: #E1F5FE; color: #0277BD; }
 
 .td-num { font-family: var(--font-num, monospace); }
+
+/* ── Phase D: 已标定全览模式 ───────────────── */
+.overview-mode {
+  display: flex; flex-direction: column; gap: 14px;
+}
+.ov-stats { display: flex; gap: 12px; }
+.ov-stat-card {
+  flex: 1; background: var(--white, #fff);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: var(--radius-md, 6px); padding: 12px 16px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.ov-label { font-size: 12px; color: var(--text-3, #999); }
+.ov-value { font-size: 22px; font-weight: 600; color: var(--text, #333); }
+.ov-value.ov-ok { color: #2E7D32; }
+.ov-value.ov-warn { color: #2E86AB; }
+
+.ov-floor-selector {
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 12px; background: var(--surface, #f5f5f5);
+  border-radius: var(--radius-md, 6px);
+}
+.ov-floor-label { font-weight: 500; font-size: 13px; }
+.ov-floor-info { color: var(--text-3, #999); font-size: 13px; }
+
+.ov-floor-canvas {
+  position: relative;
+  height: 480px;
+  background: var(--white, #fff);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: var(--radius-md, 6px);
+  overflow: hidden;
+}
+.ov-canvas-empty {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--text-3, #999); font-size: 13px;
+}
+
+.ov-outdoor-section {
+  background: var(--white, #fff);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: var(--radius-md, 6px);
+}
+.ov-outdoor-summary {
+  cursor: pointer; padding: 12px 16px;
+  display: flex; justify-content: space-between; align-items: center;
+  font-weight: 500;
+  list-style: none;
+}
+.ov-outdoor-summary::-webkit-details-marker { display: none; }
+.ov-outdoor-hint { font-size: 12px; color: var(--text-3, #999); font-weight: normal; }
+.ov-outdoor-mapbox {
+  padding: 0 16px 16px;
+}
+.ov-outdoor-mapcanvas {
+  width: 100%; height: 360px;
+  border-radius: var(--radius-sm, 4px);
+}
 
 /* ── 其他模式占位 ─────────────────────────────── */
 .placeholder-content {
