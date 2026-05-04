@@ -31,6 +31,19 @@
         </select>
       </div>
 
+      <!-- T12: 模式切换 -->
+      <div class="tb-group" v-if="floor && floor.scale">
+        <span class="tb-label">模式:</span>
+        <label class="tb-radio">
+          <input type="radio" value="device" v-model="mode" />
+          设备
+        </label>
+        <label class="tb-radio">
+          <input type="radio" value="building_marker" v-model="mode" />
+          建筑标识物 ({{ buildingMarkers.length }})
+        </label>
+      </div>
+
       <div class="tb-group" v-if="floor && floor.scale">
         <label class="tb-label">
           <input type="checkbox" v-model="showCalibrated" />
@@ -72,8 +85,10 @@
 
     <!-- 主体: 左侧未标定 + 右侧画布 -->
     <div class="cal-body">
-      <!-- 左侧: 未标定设备 -->
+      <!-- 左侧: T12 双模式 (设备 / 建筑标识物模板池) -->
       <aside class="pending-pane">
+      <!-- mode=device: 未标定设备列表 -->
+      <template v-if="mode === 'device'">
         <h4 class="pane-title">
           未标定设备
           <span class="count-badge">{{ pending.length }}</span>
@@ -99,6 +114,40 @@
             </div>
           </li>
         </ul>
+      </template>
+
+      <!-- mode=building_marker: 模板池 -->
+      <template v-else>
+        <h4 class="pane-title">
+          建筑标识物模板
+          <span class="count-badge">{{ tplTotal }}</span>
+        </h4>
+        <div v-if="!floor" class="pane-empty">先选择楼层</div>
+        <div v-else-if="templateGroups.length === 0" class="pane-empty">
+          暂无标识物模板<br/>
+          <small>请到 [图标资源管理] 添加 building_marker 类图标</small>
+        </div>
+        <div v-else class="tpl-pool">
+          <div v-for="g in templateGroups" :key="g.id" class="tpl-group">
+            <div class="tpl-group-head" @click="toggleGroup(g.id)">
+              <span class="dot" :style="{ background: g.icon_color || '#94a3b8' }"></span>
+              <span class="tpl-group-name">{{ g.name }}</span>
+              <span class="tpl-count">({{ g.items.length }})</span>
+              <ChevronDown :size="14" class="tpl-chev" :class="{ collapsed: collapsedGroups[g.id] }" />
+            </div>
+            <div v-if="!collapsedGroups[g.id]" class="tpl-grid">
+              <div v-for="a in g.items" :key="a.id"
+                   class="tpl-item"
+                   :class="{ 'is-dragging': drag.kind === 'bm-template' && drag.asset && drag.asset.id === a.id }"
+                   :title="a.name"
+                   @pointerdown="onAssetPointerDown(a, $event)">
+                <IconAssetThumb :asset="a" :size="36" />
+                <span class="tpl-name">{{ a.name }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
       </aside>
 
       <!-- 右侧: 画布 -->
@@ -148,6 +197,7 @@
               :class="{
                 'is-editing': editingId === m.id,
                 'is-following': editingId === m.id && following,
+                'inactive': mode !== 'device',
               }"
               :style="markerImagePxStyle(m)"
               :title="markerTitle(m)"
@@ -174,6 +224,22 @@
               <div class="cluster-inner" :style="clusterInnerStyle">{{ c.count }}</div>
             </div>
           </template>
+          <!-- T12: 建筑标识物 markers -->
+          <div
+            v-for="bm in buildingMarkers"
+            :key="'bm-' + bm.id"
+            class="bm-marker"
+            :class="{ inactive: mode !== 'building_marker' }"
+            :style="bmImagePxStyle(bm)"
+            :title="(bm.name || (bm.icon_asset && bm.icon_asset.name) || '标识物')"
+            @contextmenu.prevent.stop="onBmContextMenu(bm, $event)"
+            @pointerdown.stop
+          >
+            <div class="bm-inner" :style="bmInnerStyle">
+              <IconAssetThumb v-if="bm.icon_asset" :asset="bm.icon_asset" :size="32" />
+              <span v-else class="bm-fallback">◆</span>
+            </div>
+          </div>
         </div>
 
         <!-- Phase B: 拖拽影子 (跟手) -->
@@ -213,26 +279,68 @@
             <button class="ic-close" @click="closeInfoCard">×</button>
           </div>
 
-          <!-- 右键菜单 (Layer B-3 v2: 单选项切换) -->
+          <!-- 右键菜单 (Layer B-3 v2 + T12 bm 分流) -->
           <div
             v-if="ctxMenu"
             class="marker-ctx-menu"
             :style="ctxMenuStyle()"
             @click.stop
           >
-            <div v-if="editingId !== ctxMenu.device.id" class="ctx-item" @click="onCtxEdit">
-              <span>✏️</span> 编辑位置
-            </div>
-            <div v-else class="ctx-item" @click="onCtxLock">
-              <span>🔒</span> 锁定位置
-            </div>
+            <template v-if="ctxMenu.device && ctxMenu.device._bm">
+              <div class="ctx-item" @click="onBmEdit(ctxMenu.device._bm); ctxMenu = null">
+                <span>✏️</span> 修改名称
+              </div>
+              <div class="ctx-item ctx-danger" @click="onBmDelete(ctxMenu.device._bm); ctxMenu = null">
+                <span>🗑️</span> 删除
+              </div>
+            </template>
+            <template v-else>
+              <div v-if="editingId !== ctxMenu.device.id" class="ctx-item" @click="onCtxEdit">
+                <span>✏️</span> 编辑位置
+              </div>
+              <div v-else class="ctx-item" @click="onCtxLock">
+                <span>🔒</span> 锁定位置
+              </div>
+            </template>
           </div>
         </Teleport>
 
         <!-- Phase B: 落点确认卡 -->
         <Teleport to="body">
+          <!-- T12: bm-template 确认卡 -->
           <div
-            v-if="confirm"
+            v-if="confirm && confirm.kind === 'bm'"
+            class="confirm-card"
+            :style="confirmCardStyle"
+            @pointerdown.stop
+          >
+            <h4 class="cc-title">添加建筑标识物</h4>
+            <div class="cc-row">
+              <span class="cc-label">类型</span>
+              <strong>{{ confirm.asset && confirm.asset.name }}</strong>
+            </div>
+            <div class="cc-row">
+              <span class="cc-label">位置</span>
+              <span class="mono">X={{ confirm.mx.toFixed(2) }}m, Y={{ confirm.my.toFixed(2) }}m</span>
+            </div>
+            <div class="cc-row">
+              <span class="cc-label">名称</span>
+              <input v-model="confirm.name" class="cc-input" placeholder="选填, 默认用类型名" maxlength="64" />
+            </div>
+            <div class="cc-row">
+              <span class="cc-label">备注</span>
+              <input v-model="confirm.notes" class="cc-input" placeholder="选填" maxlength="200" />
+            </div>
+            <div class="cc-actions">
+              <button class="cc-btn" @click="cancelConfirm" :disabled="confirmSaving">取消</button>
+              <button class="cc-btn primary" @click="saveConfirm" :disabled="confirmSaving">
+                {{ confirmSaving ? '保存中…' : '保存' }}
+              </button>
+            </div>
+          </div>
+          <!-- 设备确认卡 (现有) -->
+          <div
+            v-else-if="confirm"
             class="confirm-card"
             :style="confirmCardStyle"
             @pointerdown.stop
@@ -282,6 +390,7 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { useProjectStore } from '../stores/project'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
+import { ChevronDown } from 'lucide-vue-next'
 import { fitTransform, screenToMeters, screenToContainer, zoomAtPoint } from '../utils/floor-coords.js'
 
 const router = useRouter()
@@ -302,6 +411,13 @@ const clusterRadiusM = ref(30)           // 聚合距离 (米), grid cell 边长
 const clusterMinPxPerM = ref(10)         // 触发聚合的 px/m 阈值 (例: 100px=10m → 10)
 const canvasRef = ref(null)
 
+// T12: 模式 + 建筑标识物 + 模板池
+const mode = ref('device')                  // 'device' | 'building_marker'
+const iconCategories = ref([])              // 全部 IconCategory (含 device/system)
+const iconAssets = ref([])                  // 全部 IconAsset (单一事实源, 与 IconResource 管理页同源)
+const buildingMarkers = ref([])             // 当前楼层已落 markers
+const collapsedGroups = ref({})             // {[catId]: true} 折叠状态
+
 const pending = ref([])             // 未标定 (本楼层未标定 + 项目内未分楼层)
 const calibrated = ref([])          // 本楼层已标定
 const stats = ref({ total: 0, tagged: 0, untagged: 0, rate: 0 })
@@ -311,7 +427,9 @@ const view = reactive({ scale: 1, tx: 0, ty: 0 })
 // Phase B: 拖拽 + 确认卡状态
 const drag = reactive({
   mode: 'idle',          // 'idle' | 'list-to-canvas' | 'pan'
+  kind: 'device',        // T12: 'device' | 'bm-template'
   device: null,
+  asset: null,           // T12: 拖建筑标识物时的 IconAsset
   ghost: { x: 0, y: 0 }, // 屏幕坐标
   panStart: null,        // {clientX, clientY, viewSnapshot} pan 起点快照
 })
@@ -411,6 +529,38 @@ function onClusterClick(c, e) {
   view.ty = rect.height / 2 - cyImagePx * newViewScale
 }
 
+// T12: 模板池分组 (镜像 IconAssetPicker.filteredGroups, 单一事实源)
+const templateGroups = computed(() => {
+  const cats = (iconCategories.value || []).filter(c => c.category === 'building_marker' && c.is_active !== false)
+  return cats
+    .slice()
+    .sort((a, b) => (a.sort_order || 100) - (b.sort_order || 100))
+    .map(cat => ({
+      id: cat.id,
+      name: cat.name,
+      icon_color: cat.icon_color,
+      items: (iconAssets.value || []).filter(a => a.category_id === cat.id && a.is_active !== false),
+    }))
+    .filter(g => g.items.length > 0)
+})
+const tplTotal = computed(() => templateGroups.value.reduce((s, g) => s + g.items.length, 0))
+
+// T12: building_marker 米 → 像素 样式 (镜像 markerImagePxStyle)
+function bmImagePxStyle(bm) {
+  if (!floor.value || !floor.value.scale) return {}
+  const px = (bm.indoor_pos_x || 0) * floor.value.scale
+  const py = (bm.indoor_pos_y || 0) * floor.value.scale
+  return { left: px + 'px', top: py + 'px' }
+}
+const bmInnerStyle = computed(() => {
+  const inv = view.scale > 0 ? (1 / view.scale) : 1
+  return {
+    transform: `scale(${inv})`,
+    transformOrigin: '50% 50%',
+    width: '38px', height: '38px',
+  }
+})
+
 // 确认卡定位: 落点屏幕坐标 + 偏移, 但靠近右/下边缘时翻转
 const confirmCardStyle = computed(() => {
   if (!confirm.value) return {}
@@ -446,6 +596,7 @@ async function onFloorChange() {
   floor.value = null
   pending.value = []
   calibrated.value = []
+  buildingMarkers.value = []
   if (!selectedFloorId.value) return
 
   // 找楼层对象
@@ -470,6 +621,8 @@ async function onFloorChange() {
     // 加载设备
     await loadDevices()
     await loadStats()
+    // T12: 同步拉本楼层 building markers
+    await loadBuildingMarkers()
   } catch (e) {
     console.error('floor load error', e)
   } finally {
@@ -680,9 +833,12 @@ function closeAllPopups() { infoCard.value = null; ctxMenu.value = null }
 // ── Phase B: 拖拽事件 ─────────────────────────
 function onPendingPointerDown(d, e) {
   if (e.button !== 0) return        // 仅左键
+  if (mode.value !== 'device') return  // T12: 仅设备模式
   if (!floor.value || !floor.value.scale) return
   e.preventDefault()
   drag.mode = 'list-to-canvas'
+  drag.kind = 'device'
+  drag.asset = null
   drag.device = d
   drag.ghost = { x: e.clientX, y: e.clientY }
   window.addEventListener('pointermove', onGlobalPointerMove)
@@ -728,7 +884,27 @@ function onGlobalPointerUp(e) {
     return
   }
 
+  // T12: 分流 device vs bm-template
+  const wasKind = drag.kind
+  const wasAsset = drag.asset
+  drag.kind = 'device'
+  drag.asset = null
+  if (wasKind === 'bm-template' && wasAsset) {
+    confirm.value = {
+      kind: 'bm',
+      asset: wasAsset,
+      mx: m.mx,
+      my: m.my,
+      action: 'create',
+      name: wasAsset.name || '',
+      notes: '',
+      screenX: e.clientX,
+      screenY: e.clientY,
+    }
+    return
+  }
   confirm.value = {
+    kind: 'device',
     device: wasDevice,
     mx: m.mx,
     my: m.my,
@@ -742,6 +918,29 @@ async function saveConfirm() {
   if (!confirm.value || confirmSaving.value) return
   confirmSaving.value = true
   const c = confirm.value
+
+  // T12: 建筑标识物分流
+  if (c.kind === 'bm') {
+    try {
+      const created = await api.post('/api/building-markers', {
+        floor_id: floor.value.id,
+        icon_asset_id: c.asset.id,
+        indoor_pos_x: c.mx,
+        indoor_pos_y: c.my,
+        name: (c.name || '').trim() || c.asset.name,
+        notes: (c.notes || '').trim() || null,
+      })
+      buildingMarkers.value.push(created)
+      confirm.value = null
+    } catch (e) {
+      console.error('save building marker failed', e)
+      alert('保存标识物失败: ' + (e?.message || e))
+    } finally {
+      confirmSaving.value = false
+    }
+    return
+  }
+
   try {
     await api.put(`/api/devices/${c.device.id}`, {
       indoorPos: [c.mx, c.my],
@@ -783,6 +982,102 @@ async function saveConfirm() {
 
 function cancelConfirm() {
   confirm.value = null
+}
+
+// ── T12: 建筑标识物 ──
+async function loadIconResources() {
+  try {
+    const [cr, ar] = await Promise.all([
+      api.get('/api/icon-categories'),
+      api.get('/api/icon-assets'),
+    ])
+    iconCategories.value = (cr && cr.items) || []
+    iconAssets.value = (ar && ar.items) || []
+  } catch (e) {
+    console.error('icon resources load error', e)
+    iconCategories.value = []
+    iconAssets.value = []
+  }
+}
+
+async function loadBuildingMarkers() {
+  if (!floor.value || !floor.value.id) {
+    buildingMarkers.value = []
+    return
+  }
+  const fid = floor.value.id
+  try {
+    const r = await api.get(`/api/floors/${fid}/building-markers`)
+    if (floor.value && floor.value.id === fid) {
+      buildingMarkers.value = (r && r.items) || []
+    }
+  } catch (e) {
+    console.error('building markers load error', e)
+    buildingMarkers.value = []
+  }
+}
+
+function onAssetPointerDown(asset, e) {
+  if (e.button !== 0) return
+  if (mode.value !== 'building_marker') return
+  if (!floor.value || !floor.value.scale) return
+  e.preventDefault()
+  drag.mode = 'list-to-canvas'
+  drag.kind = 'bm-template'
+  drag.device = null
+  drag.asset = asset
+  drag.ghost = { x: e.clientX, y: e.clientY }
+  window.addEventListener('pointermove', onGlobalPointerMove)
+  window.addEventListener('pointerup', onGlobalPointerUp)
+}
+
+function toggleGroup(catId) {
+  collapsedGroups.value = {
+    ...collapsedGroups.value,
+    [catId]: !collapsedGroups.value[catId],
+  }
+}
+
+function onBmContextMenu(bm, e) {
+  if (mode.value !== 'building_marker') return
+  ctxMenu.value = {
+    device: {
+      id: 'bm-' + bm.id,
+      _bm: bm,
+      name: bm.name || (bm.icon_asset && bm.icon_asset.name) || '标识物',
+    },
+    screenX: e.clientX,
+    screenY: e.clientY,
+  }
+}
+
+async function onBmEdit(bm) {
+  const newName = window.prompt('修改名称', bm.name || '')
+  if (newName === null) return
+  try {
+    const upd = await api.put(`/api/building-markers/${bm.id}`, {
+      name: newName.trim() || null,
+    })
+    const idx = buildingMarkers.value.findIndex(x => x.id === bm.id)
+    if (idx >= 0) buildingMarkers.value[idx] = upd
+  } catch (e) {
+    alert('修改失败: ' + (e?.message || e))
+  }
+}
+
+async function onBmDelete(bm) {
+  if (!window.confirm(`删除标识物（${bm.name || (bm.icon_asset && bm.icon_asset.name) || bm.id}）？`)) return
+  try {
+    if (typeof api.del === 'function') {
+      await api.del(`/api/building-markers/${bm.id}`)
+    } else {
+      const r = await fetch(`/api/building-markers/${bm.id}`, { method: 'DELETE', credentials: 'include' })
+      if (!r.ok) throw new Error('delete failed: ' + r.status)
+    }
+    buildingMarkers.value = buildingMarkers.value.filter(x => x.id !== bm.id)
+  } catch (e) {
+    alert('删除失败: ' + (e?.message || e))
+  }
 }
 
 // ── Phase C: 滚轮缩放 (鼠标位置作为锚点) ──
@@ -851,6 +1146,8 @@ onMounted(async () => {
     await projectStore.fetchProjects()
   }
   await loadAreas()
+  // T12: 预加载图标资源 (与 IconAssetPicker / IconResource 管理页同源)
+  await loadIconResources()
 })
 
 function onDocClickClosePopups(e) {
@@ -1282,4 +1579,124 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   background: rgba(0, 0, 0, 0.05);
   color: var(--text-3, #999);
 }
+
+/* T12: 模式切换 + 模板池 + 建筑标识物 */
+.tb-radio {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-right: 8px;
+  font-size: 13px; cursor: pointer;
+  user-select: none;
+}
+.tb-radio input[type=radio] { margin: 0; cursor: pointer; }
+
+.tpl-pool {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 4px 0;
+}
+.tpl-group {
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: 6px;
+  background: #fff;
+  overflow: hidden;
+}
+.tpl-group-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px;
+  background: #f8fafc;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1, #333);
+  user-select: none;
+}
+.tpl-group-head:hover { background: #f1f5f9; }
+.tpl-group-head .dot {
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.tpl-group-name { flex: 1; }
+.tpl-count { color: var(--text-3, #999); font-size: 11px; font-weight: 400; }
+.tpl-chev { transition: transform 0.15s; }
+.tpl-chev.collapsed { transform: rotate(-90deg); }
+
+.tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  padding: 8px;
+}
+.tpl-item {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 8px 4px;
+  border: 1px dashed transparent;
+  border-radius: 4px;
+  cursor: grab;
+  transition: background 0.1s, border-color 0.1s;
+  text-align: center;
+}
+.tpl-item:hover {
+  background: #f0f9ff;
+  border-color: #bae6fd;
+}
+.tpl-item.is-dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+.tpl-name {
+  font-size: 11px;
+  color: var(--text-2, #666);
+  word-break: break-all;
+  line-height: 1.2;
+  max-width: 100%;
+}
+
+/* T12: 建筑标识物 marker */
+.bm-marker {
+  position: absolute;
+  width: 38px; height: 38px;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 5;
+}
+.bm-inner {
+  width: 100%; height: 100%;
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.92);
+  border: 2px solid #f59e0b;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+}
+.bm-marker:hover .bm-inner {
+  border-color: #d97706;
+  box-shadow: 0 3px 10px rgba(217, 119, 6, 0.35);
+}
+.bm-fallback { font-size: 18px; color: #f59e0b; }
+
+/* T12: 另一类 marker 变半透明 */
+.marker.inactive,
+.bm-marker.inactive {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+/* T12: 确认卡 input */
+.cc-input {
+  flex: 1;
+  height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-light, #ddd);
+  border-radius: 4px;
+  font-size: 12px;
+  outline: none;
+}
+.cc-input:focus { border-color: #1976D2; }
+
+/* T12: 右键菜单 危险项 */
+.ctx-item.ctx-danger { color: #dc2626; }
+.ctx-item.ctx-danger:hover { background: #fef2f2; }
 </style>
