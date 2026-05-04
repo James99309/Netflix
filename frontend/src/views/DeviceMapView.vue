@@ -155,17 +155,55 @@
     <!-- 模式 A 楼层标定 (T11) -->
     <FloorCalibrationView v-else-if="mode === 'floor'" :target-floor-id="targetFloorId" :highlight-device-id="highlightDeviceId" @calibrated="onCalibrated" />
 
-    <!-- 其他模式占位 (outdoor/beacon/overview) -->
+    <!-- 模式 C: 室外 GPS (Phase B) -->
+    <div v-else-if="mode === 'outdoor'" class="outdoor-mode">
+      <aside class="outdoor-list">
+        <h4>
+          室外 GPS 设备
+          <span class="outdoor-count">{{ outdoorDevices.length }}</span>
+        </h4>
+        <div v-if="outdoorLoading" class="outdoor-empty">加载中...</div>
+        <div v-else-if="outdoorDevices.length === 0" class="outdoor-empty">
+          暂无设备已设置 GPS 坐标
+          <p class="outdoor-hint">在地图区域 / 设备地图标定页设置位置</p>
+        </div>
+        <ul v-else class="outdoor-list-items">
+          <li v-for="d in outdoorDevices" :key="d.id" @click="focusOutdoorDevice(d)" class="outdoor-list-item">
+            <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="28" :color="d.display_color" />
+            <span v-else class="outdoor-fallback-icon">📍</span>
+            <div class="outdoor-item-meta">
+              <div class="outdoor-item-name">{{ d.name }}</div>
+              <div class="outdoor-item-coords">
+                {{ d.pos ? `${d.pos[0].toFixed(5)}, ${d.pos[1].toFixed(5)}` : '—' }}
+              </div>
+            </div>
+            <span class="outdoor-item-status badge" :class="'badge-' + (d.calibration_status || 'untagged')">
+              {{ calibrationLabel(d.calibration_status) }}
+            </span>
+          </li>
+        </ul>
+      </aside>
+      <div class="outdoor-map-wrap">
+        <div ref="outdoorMapEl" class="outdoor-map-container"></div>
+        <div class="outdoor-tip" v-if="outdoorDevices.length > 0">
+          点击 marker 修改设备位置
+        </div>
+      </div>
+    </div>
+
+    <!-- beacon/overview 占位 (留 Phase C/D) -->
     <div v-else class="placeholder-content">
-      <p>设备地图模块 - Sprint 1 基础设施已就绪</p>
+      <p>设备地图模块 - Sprint 2 进行中</p>
       <p>当前模式: <strong>{{ modeLabel }}</strong></p>
-      <p style="color:#666;font-size:14px;">完整 UI 将在后续 task 中实现</p>
+      <p style="color:#666;font-size:14px;">完整 UI 将在 Sprint 2 Phase C/D 中实现</p>
       <ul style="text-align:left;display:inline-block;color:#666;font-size:13px;">
-        <li>Sprint 2: 室外 GPS / 蓝牙节点 / 已标定全览三模式落地</li>
+        <li>Phase C: 蓝牙节点 (BLE 锚点) 双视图</li>
+        <li>Phase D: 已标定全览 (跨楼层)</li>
       </ul>
     </div>
 
     <IconManagerDrawer v-model:visible="iconDrawerOpen" />
+    <DeviceLocateDialog ref="locateDlg" :cached-areas="cachedAreas" @saved="onLocateSaved" />
   </div>
 </template>
 
@@ -175,6 +213,7 @@ import { api } from '../api'
 import IconManagerDrawer from '../components/IconManagerDrawer.vue'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
 import FloorCalibrationView from './FloorCalibrationView.vue'
+import DeviceLocateDialog from '../components/DeviceLocateDialog.vue'
 
 // ── 全局状态 ─────────────────────────────────────────────
 const mode = ref('floor')
@@ -182,6 +221,15 @@ const mode = ref('floor')
 const targetFloorId = ref(null)
 const highlightDeviceId = ref(null)
 const iconDrawerOpen = ref(false)
+
+// ── Phase B: 室外 GPS 模式状态 ──
+const cachedAreas = ref([])
+const outdoorDevices = ref([])
+const outdoorLoading = ref(false)
+const outdoorMapEl = ref(null)
+let outdoorMap = null
+let outdoorMarkerObjs = []
+const locateDlg = ref(null)
 
 // ── T15: 统计卡 ──────────────────────────────────────────
 const stats = ref({ total: 0, tagged: 0, untagged: 0, rate: 0 })
@@ -298,6 +346,120 @@ function calibrationLabel(status) {
   return { untagged: '未标定', indoor: '室内已定', outdoor: '室外已定', both: '双标定' }[status] || '未标定'
 }
 
+// ── Phase B: 室外 GPS 模式 handlers ──
+async function loadCachedAreas() {
+  try {
+    cachedAreas.value = await api.get('/api/areas')
+  } catch (e) {
+    console.error('areas load error', e)
+    cachedAreas.value = []
+  }
+}
+
+async function loadOutdoorDevices() {
+  outdoorLoading.value = true
+  try {
+    const r = await api.get('/api/devices/positionable?status=outdoor')
+    outdoorDevices.value = r.items ?? []
+    // outdoor 含 lng/lat 必非空
+    const r2 = await api.get('/api/devices/positionable?status=both')
+    const both = r2.items ?? []
+    // 合并 outdoor + both, both 也参与户外渲染
+    const seen = new Set(outdoorDevices.value.map(d => d.id))
+    for (const d of both) {
+      if (!seen.has(d.id)) outdoorDevices.value.push(d)
+    }
+  } catch (e) {
+    console.error('outdoor devices load error', e)
+    outdoorDevices.value = []
+  } finally {
+    outdoorLoading.value = false
+  }
+}
+
+function getOutdoorCenter() {
+  // 默认从已知设备 GPS 平均算 center, 否则上海中心
+  const pts = outdoorDevices.value.filter(d => d.pos).map(d => d.pos)
+  if (pts.length === 0) return [121.3775, 31.2785]
+  const lng = pts.reduce((s, p) => s + p[0], 0) / pts.length
+  const lat = pts.reduce((s, p) => s + p[1], 0) / pts.length
+  return [lng, lat]
+}
+
+function destroyOutdoorMap() {
+  if (outdoorMarkerObjs.length) {
+    outdoorMarkerObjs.forEach(m => m.setMap && m.setMap(null))
+    outdoorMarkerObjs = []
+  }
+  if (outdoorMap) { outdoorMap.destroy(); outdoorMap = null }
+}
+
+async function initOutdoorMap() {
+  if (!outdoorMapEl.value || !window.AMap) return
+  destroyOutdoorMap()
+  await loadOutdoorDevices()
+  if (cachedAreas.value.length === 0) await loadCachedAreas()
+
+  const center = getOutdoorCenter()
+  outdoorMap = new window.AMap.Map(outdoorMapEl.value, {
+    center, zoom: 15, viewMode: '2D', resizeEnable: true, zooms: [3, 22],
+  })
+
+  // 区域边界 (轻量, 仅 fill 不打字)
+  cachedAreas.value.forEach(area => {
+    if (area.boundaryPolygon && area.boundaryPolygon.length >= 3) {
+      const poly = new window.AMap.Polygon({
+        path: area.boundaryPolygon.map(p => new window.AMap.LngLat(p[0], p[1])),
+        fillColor: '#508CFF', fillOpacity: 0.05,
+        strokeColor: '#508CFF', strokeWeight: 1.5, strokeOpacity: 0.4,
+        map: outdoorMap, zIndex: 30,
+      })
+      outdoorMarkerObjs.push(poly)
+    }
+  })
+
+  // 设备 markers
+  outdoorDevices.value.forEach(d => {
+    if (!d.pos) return
+    const iconUrl = d.icon_asset?.url || d.icon_asset?.thumbnail_url
+    let content
+    if (iconUrl) {
+      content = `<div class="omap-marker"><img src="${iconUrl}" alt="${d.name}" /></div>`
+    } else {
+      content = `<div class="omap-marker omap-marker-fallback"><span>📍</span></div>`
+    }
+    const marker = new window.AMap.Marker({
+      position: new window.AMap.LngLat(d.pos[0], d.pos[1]),
+      map: outdoorMap, anchor: 'bottom-center',
+      content, title: d.name,
+      extData: { device: d },
+    })
+    marker.on('click', () => {
+      const dev = marker.getExtData()?.device
+      if (dev && locateDlg.value) locateDlg.value.open(dev)
+    })
+    outdoorMarkerObjs.push(marker)
+  })
+
+  // Auto-fit if multiple devices
+  if (outdoorDevices.value.filter(d => d.pos).length >= 2) {
+    outdoorMap.setFitView(outdoorMarkerObjs.filter(m => m.getPosition))
+  }
+}
+
+function focusOutdoorDevice(d) {
+  if (!outdoorMap || !d.pos) return
+  outdoorMap.setCenter(new window.AMap.LngLat(d.pos[0], d.pos[1]))
+  outdoorMap.setZoom(18)
+}
+
+async function onLocateSaved(deviceId) {
+  // Refresh outdoor list + stats
+  await Promise.all([loadOutdoorDevices(), loadStats()])
+  // re-init markers
+  await initOutdoorMap()
+}
+
 // T11 子组件保存标定后, 顶部 stats 同步刷新
 async function onCalibrated() {
   await loadStats()
@@ -324,8 +486,17 @@ const modeLabel = computed(() => ({
 // ── 初始化 ────────────────────────────────────────────────
 onMounted(async () => {
   await loadStats()
-  watch(mode, (v) => {
+  // Phase B: pre-load areas (复用至 DeviceLocateDialog cachedAreas prop)
+  loadCachedAreas()
+  watch(mode, async (v, oldV) => {
     if (v === 'device' && devices.value.length === 0) loadDevices()
+    if (v === 'outdoor') {
+      // 切到 outdoor — wait DOM, init Amap
+      await new Promise(r => setTimeout(r, 100))
+      initOutdoorMap()
+    } else if (oldV === 'outdoor') {
+      destroyOutdoorMap()
+    }
   }, { immediate: true })
 })
 </script>
@@ -441,6 +612,88 @@ onMounted(async () => {
   padding: 60px 20px; text-align: center; color: var(--text-3, #999);
 }
 .empty-hint { font-size: 12px; margin-top: 4px; }
+
+/* ── Phase B: 室外 GPS 模式 ───────────────────── */
+.outdoor-mode {
+  display: flex; gap: 12px;
+  height: calc(100vh - 280px); min-height: 400px;
+}
+.outdoor-list {
+  flex: 0 0 320px;
+  background: var(--white, #fff);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: var(--radius-md, 6px);
+  padding: 12px; display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.outdoor-list h4 {
+  margin: 0 0 12px; font-size: 14px; font-weight: 600;
+  display: flex; align-items: center; gap: 8px;
+}
+.outdoor-count {
+  background: var(--primary, #1976D2); color: #fff;
+  padding: 1px 8px; border-radius: 10px; font-size: 11px;
+}
+.outdoor-empty {
+  padding: 30px 12px; text-align: center; color: var(--text-3, #999);
+  font-size: 13px;
+}
+.outdoor-hint { font-size: 12px; margin-top: 6px; }
+.outdoor-list-items {
+  flex: 1; overflow-y: auto; list-style: none; padding: 0; margin: 0;
+}
+.outdoor-list-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 8px; border-bottom: 1px solid var(--border-light, #f0f0f0);
+  cursor: pointer; transition: background .15s;
+}
+.outdoor-list-item:hover { background: rgba(25,118,210,.05); }
+.outdoor-list-item:last-child { border-bottom: none; }
+.outdoor-fallback-icon { font-size: 22px; width: 28px; text-align: center; }
+.outdoor-item-meta { flex: 1; min-width: 0; }
+.outdoor-item-name {
+  font-size: 13px; font-weight: 500; color: var(--text, #333);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.outdoor-item-coords {
+  font-size: 11px; color: var(--text-3, #999);
+  font-family: var(--font-num, monospace);
+}
+.outdoor-item-status { flex-shrink: 0; }
+
+.outdoor-map-wrap {
+  flex: 1; position: relative;
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: var(--radius-md, 6px); overflow: hidden;
+}
+.outdoor-map-container { width: 100%; height: 100%; }
+.outdoor-tip {
+  position: absolute; top: 12px; right: 12px;
+  background: rgba(255,255,255,.95);
+  padding: 6px 14px; border-radius: 16px;
+  font-size: 12px; color: var(--text-2, #666);
+  box-shadow: 0 1px 3px rgba(0,0,0,.1);
+  z-index: 100; pointer-events: none;
+}
+
+/* AMap marker 自定义内容 */
+:global(.omap-marker) {
+  width: 36px; height: 36px;
+  display: flex; align-items: center; justify-content: center;
+  background: #fff; border: 2px solid var(--primary, #1976D2);
+  border-radius: 50%;
+  box-shadow: 0 2px 8px rgba(0,0,0,.2);
+  cursor: pointer;
+  transition: transform .15s;
+}
+:global(.omap-marker:hover) { transform: scale(1.15); }
+:global(.omap-marker img) {
+  width: 26px; height: 26px; object-fit: contain;
+}
+:global(.omap-marker-fallback) {
+  background: var(--primary, #1976D2); color: #fff;
+  font-size: 18px;
+}
 
 /* ── 其他模式占位 ─────────────────────────────── */
 .placeholder-content {
