@@ -317,6 +317,9 @@
               <div v-else class="ctx-item" @click="onCtxLock">
                 <span>🔒</span> 锁定位置
               </div>
+              <div class="ctx-item" @click="onCtxDeviceEditRemark">
+                <span>📝</span> 修改备注
+              </div>
               <div class="ctx-item ctx-danger" @click="onCtxCancelDevice">
                 <span>↩️</span> 取消标定
               </div>
@@ -919,6 +922,29 @@ function closeAllPopups() { infoCard.value = null; ctxMenu.value = null }
 // ============================================================
 // Phase 2/4: 取消标定 + bm-marker 编辑/锁定状态机
 // ============================================================
+
+// 设备 右键 [修改备注] — prompt 编辑 remark, PUT 更新 + 同步 calibrated[i]
+function onCtxDeviceEditRemark() {
+  if (!ctxMenu.value || !ctxMenu.value.device) return
+  const dev = ctxMenu.value.device
+  ctxMenu.value = null
+  const newRemark = window.prompt('修改备注', dev.remark || '')
+  if (newRemark === null) return
+  ;(async () => {
+    try {
+      await api.put(`/api/devices/${dev.id}`, { remark: newRemark.trim() || null })
+      const idx = calibrated.value.findIndex(x => x.id === dev.id)
+      if (idx >= 0) {
+        calibrated.value[idx] = { ...calibrated.value[idx], remark: newRemark.trim() || null }
+      }
+      showToast('备注已更新', 'success')
+    } catch (e) {
+      const code = e && e.status ? `[HTTP ${e.status}] ` : ''
+      const msg = (e && e.data && (e.data.message || e.data.error)) || (e && e.message) || String(e)
+      showToast(`修改失败: ${code}${msg}`, 'error')
+    }
+  })()
+}
 
 // 设备模式 — 取消标定 (清 floor_id + indoor_pos_x/y)
 async function onCtxCancelDevice() {
