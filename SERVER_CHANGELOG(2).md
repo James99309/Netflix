@@ -14,6 +14,155 @@
 
 ---
 
+## 2026-05-04 Sprint 2 真闭环 — outdoor GPS / BLE 锚点 / 全览 三模式 + DeviceLocateDialog 真抽组件 (4 commits)
+
+**抓手**: 承接 Sprint 1 16/16 + Issue 3 (commit 08f863a). DeviceMapView 已埋 4 mode 占位 (`device` / `outdoor` / `beacon` / `overview`), 仅 device 模式落地. T13 hotfix 留下"600 行 LocationModal 抽组件"的债. Sprint 2 4 task 一锅闭环, 4 commits 4 文件改动 (新增 2 + 修改 2).
+
+### 顶层分层 + Commit 链
+
+```
+Phase A  抽 DeviceLocateDialog 真组件 (T13 留的债, 顶层基础)
+  26f7c5f  feat(t13/sprint2-A): Devices.vue -718 行
+                        发现真因: 600 行 inline modal 是死代码 (无调用点)
+                        新建 DeviceLocateDialog.vue 742 (props/emit/expose 包装)
+                        Devices.vue 2131 → 1413 (-33%)
+
+Phase B  outdoor GPS 模式真落地
+  4469954  feat(sprint2-B): DeviceMapView +253 行
+                        镜像 MapView.vue 原生 AMap.Map + Marker + Polygon
+                        左 list + 右 Amap 双面板, marker click 复用 DeviceLocateDialog
+                        watch(mode) lifecycle: 切走 destroy 防内存泄漏
+
+Phase C  BLE 锚点双视图
+  3b1d42d  feat(sprint2-C): DeviceMapView +155 + FloorCalibrationView +47
+                        视图 1: DeviceMapView mode='beacon' 列表 (天线/信标 chip)
+                        视图 2: FloorCalibrationView showBeacons toggle
+                                (蓝色脉冲 marker overlay, 不影响标定操作)
+                        BLE filter: product_type_id IN (113, 121) 客户端过滤
+                                   (capability ble_locator, 后端未返字段)
+
+Phase D  已标定全览 + FloorOverviewPanel 抽组件
+  690bba3  feat(sprint2-D): + FloorOverviewPanel.vue 145 + DeviceMapView +242
+                        FloorOverviewPanel: 轻量只读 (静态 fit, 无 zoom/pan/drag)
+                                            米→px 公式镜像 markerImagePxStyle
+                        DeviceMapView overview: 4 stats 卡 + 楼层选择器 +
+                                                FloorOverviewPanel 渲染 +
+                                                <details> 折叠的户外 Amap section
+```
+
+### 三处复用 (DeviceLocateDialog 单一事实源)
+
+```
+DeviceLocateDialog.open(d)     ← Phase B outdoor marker click
+                                ← Phase C beacon list [编辑位置] 按钮
+                                ← Phase D overview marker click
+```
+
+### Phase A 真因修法
+
+**真因**: 600 行 inline LocationModal 在 Devices.vue (line 423-468 模板 + 965-1469 state/handler + 1885-2046 CSS) — **是死代码**. grep 整 frontend/ 确认 `openLocationModal` 无任何调用点. T11/T12 之后 [位置] 按钮调 `openLocationDialog` (readonly DeviceLocationDialog), inline modal 入口被绕过.
+
+**修法**: 抽组件不仅是减肥, 更是激活该能力作为 Phase B/D 的复用基础. 新建 `DeviceLocateDialog.vue` (742 行) 接收 `cachedAreas` prop, expose `open(device)/close()` API, emit `saved(deviceId)`. Devices.vue 三块 patch 切除:
+- 模板 41 行 (`<!-- Fullscreen Location Modal --> ... </Teleport>`)
+- 脚本 515 行 (`DEVICE LOCATION MODAL` section: state + 12 handlers)
+- CSS 161 行 (`.location-* + .loc-* + @keyframes pin-pulse`)
+- 顺手清 2 unused imports (Crosshair / metersPointToImgPct)
+
+命名规避: 现有 `DeviceLocationDialog.vue` (262 行只读) 不动, 新组件叫 `DeviceLocateDialog.vue` (Locate 动词 vs Location 名词).
+
+### Phase B 真因修法
+
+**Issue**: DeviceMapView outdoor mode 占位, 需要落地 GPS 编辑能力.
+
+**真因发现**: 数据底盘已贯通 — `device.position_lng/lat (double precision)` 已存在, `to_dict()` 输出 `pos: [lng,lat]`, POST/PUT 接 `data['pos']`. Sprint 2 不需要 DB schema 改动, 纯前端 UI 工作.
+
+**修法**: 镜像 `MapView.vue` 原生 AMap 用法 (`window.AMap.Map / Marker / Polygon`), 不引依赖. 双面板布局: 左侧设备列表 (IconAssetThumb + GPS 坐标 + status badge) + 右侧 Amap. marker icon 优先 device.icon_asset.url, fallback 默认蓝色圆点. 区域边界 polygon (轻量 fillOpacity 0.05). watch(mode) lifecycle 管理 — 进 outdoor init, 离 outdoor destroy 防内存泄漏.
+
+### Phase C 真因修法
+
+**Issue**: BLE 锚点 (天线 / 信标) 是已知位置的信号源, 需要可视化以辅助室内定位算法.
+
+**修法**:
+- 双视图设计 (按用户拍板"双视图推荐"):
+  - 视图 1 (DeviceMapView mode='beacon') — 列表全览, 4 stats 卡 + 类型 chip + [编辑位置]
+  - 视图 2 (FloorCalibrationView toggle) — 标定页可叠加显示锚点作参考, 不影响主流程
+- BLE 识别: 客户端过滤 `product_type_id IN (113, 121)` (capability `ble_locator`, 但后端 `/api/devices/positionable` 未返 capabilities 字段, 改后端可作 Sprint 3 优化)
+- 视觉差异化: 蓝色脉冲 marker (`@keyframes ble-pulse-ring` 0.6→1.8 缩放 + 透明度 0.85→0)
+
+### Phase D 真因修法
+
+**Issue**: 跨楼层全览模式 — 需要快速浏览所有 calibrated 设备分布, 包括跨楼层和室外.
+
+**修法**:
+- FloorOverviewPanel 抽组件 (~145 行 轻量) — 不带 zoom/pan/drag 状态机, 仅 props 驱动 fit + 渲染
+- 米→px 公式镜像 `FloorCalibrationView.markerImagePxStyle` (`indoor_pos_x * floor.scale`)
+- inverse-scale inner element (34x34 视觉恒定, 无论 fitScale)
+- 数据聚合: 并发拉 indoor + outdoor + both 三 status, both 同时算入两边 (Set 去重)
+- UX: 4 stats + 楼层选择器 (按 floor 设备数下钻) + FloorOverviewPanel + `<details>` 折叠 Amap
+- watch(ovOutdoorOpen): 折叠态时 destroy 户外 map, 节省资源
+
+### Sprint 2 累计变化
+
+| 文件 | 改动 |
+|---|---|
+| frontend/src/components/DeviceLocateDialog.vue | 新增 742 行 |
+| frontend/src/components/FloorOverviewPanel.vue | 新增 145 行 |
+| frontend/src/views/Devices.vue | 2131 → 1413 (-718) |
+| frontend/src/views/DeviceMapView.vue | 450 → 1100 (+650) |
+| frontend/src/views/FloorCalibrationView.vue | 1767 → 1814 (+47) |
+
+净增 ~866 行, Devices.vue 减肥 33%, 模块化提升 (DeviceLocateDialog 三处复用, FloorOverviewPanel 一处用但留下复用空间).
+
+### 部署 hash 链路对照表 (host=container 全验)
+
+| Phase | DeviceMapView | index | 验证 |
+|---|---|---|---|
+| A | (旧 D06bSZqI) | (旧 CbjLbynp) | 0 hits 残留 |
+| B | CVKxe1fK md5 7bc91ca6 | YoK-6y0d md5 e35923cc | locateDlg/outdoor-mode ✓ |
+| C | CsvRzlvJ md5 5a02d2be | Uuw-gxCD md5 6f13bd4d | beacon-mode/ble-anchor-marker ✓ |
+| D | B_Pn8ICO md5 e494244d | Ai7_f795 md5 286671d5 | overview-mode/FloorOverviewPanel ✓ |
+
+每 phase 一刀 commit, host=container 全验, build pass + curl md5 对比, 无任何 dist 不一致情况.
+
+### 派单决策 (delegation_policy.md)
+
+全程 **Opus 主线**:
+- Phase A: 移代码 + 改契约 (props/emit/expose), 易踩 race
+- Phase B: Amap lifecycle + 跨 ref 协调
+- Phase C: 双视图 + 跨文件 + CSS 动画
+- Phase D: 抽新组件 + 跨数据聚合 + lifecycle
+
+T6 教训后老页面增量 + 跨数据源 + 状态机扩展 — 一律 Opus 主线, 不派 Sonnet.
+
+### 颗粒度纠偏 (Sprint 2 期间踩过的坑)
+
+1. **Python f-string 不能含 backslash**: `f'{x.count(b"\\n")}'` 报 SyntaxError, 改先取 `n = x.count(NL)` 再 f-string. (沉淀至 patch_script_protocol)
+2. **CRLF 文件 patch 用 LF anchor 失败**: Devices.vue 是 CRLF (FCV/DMV 是 LF). 用 `EOL = b'\r\n' if b'\r\n' in src[:200] else b'\n'` 自动检测.
+3. **anchor 字符串 ASCII 错失中文 anchor**: T12 注释 `<!-- T12: 建筑标识物 markers -->` (中文) 我写成 `building_marker markers` (英文), F4 patch skip了, 第二刀小 patch 修正.
+4. **死代码识别需全 frontend grep**: 第一直觉 600 行 LocationModal 是活代码, grep `openLocationModal` 才发现是死代码 (Sprint 1 T11 之后被绕过). 教训: 抽组件前先 grep 所有调用点确认.
+
+### Sprint 2 真闭环 — 4/4 + 三处复用 ✓
+
+```
+Sprint 2 状态:
+  Phase A   抽 DeviceLocateDialog 真组件 (T13 留的债 ✓)
+  Phase B   outdoor GPS 模式真落地 (Amap + 双面板)
+  Phase C   BLE 锚点双视图 (DeviceMapView mode + FloorCalibrationView toggle)
+  Phase D   已标定全览 + FloorOverviewPanel 抽组件
+```
+
+**存量痛点全清**:
+- DeviceMapView 空占位 0 处 ✅ (5 mode 全真渲染)
+- DeviceLocateDialog 单一事实源 ✅ (三处复用, 新增/编辑位置统一)
+- 跨楼层全览能力 ✅ (Phase D)
+- BLE 锚点可视化 ✅ (Phase C 双视图)
+
+下一步 Sprint 3 候选: BLE 锚点信号范围圆圈 (按 tx_power_dbm + path_loss_n 估算) / BLE 设备特殊字段 (UUID/Major/Minor/MAC/TxPower) DB schema + UI / 后端 /api/devices/positionable 加 capabilities 字段返回.
+
+防 compact 后丢上下文, 全部归档.
+
+---
+
 ## 2026-05-04 Sprint 1 真闭环 — T6+T5+T12+T13 一锅 5 commits + Issue 3 ✅
 
 **抓手**: 承接 5 月 3 日 Layer A/B/C 三层闭环后, Sprint 1 余下 4 个 task (T5/T6/T12/T13) 拉通对齐 + Issue 3 验收. 颗粒度: 5 commits 5 文件, 不一锅大改, 每刀独立闭环 build pass + curl md5 + Playwright 实测打靶.
