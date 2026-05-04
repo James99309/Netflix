@@ -28,9 +28,6 @@
           <button :class="{active: activeTab === 'assets'}" @click="activeTab = 'assets'">
             图标资源
           </button>
-          <button :class="{active: activeTab === 'usage'}" @click="activeTab = 'usage'">
-            使用情况
-          </button>
         </div>
 
         <div class="drawer-body">
@@ -210,52 +207,77 @@
             <div v-if="loading" class="loading-hint">加载中...</div>
             <div v-else-if="loadError" class="error-hint">{{ loadError }}</div>
             <template v-else>
-              <div v-for="group in groupedAssets" :key="group.cat_id" class="asset-group">
-                <div class="group-label">
-                  <span class="dot" :style="{background: group.icon_color}" />
-                  {{ group.label }} ({{ group.items.length }})
-                </div>
-                <div class="asset-grid">
-                  <div v-for="asset in group.items" :key="asset.id"
-                       class="asset-card" :class="{system: asset.is_system, inactive: !asset.is_active}">
-                    <IconAssetThumb :asset="asset" :size="44" />
-                    <div class="asset-name">{{ asset.name }}</div>
-                    <div class="asset-fmt">{{ asset.file_format }}</div>
-                    <div class="asset-actions">
-                      <button class="btn-icon-sm" @click="startEditAsset(asset)" title="编辑">
-                        <Pencil :size="12" />
-                      </button>
-                      <button v-if="!asset.is_system" class="btn-icon-sm" @click="confirmDeleteAsset(asset)" title="删除">
-                        <Trash2 :size="12" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <table class="asset-table">
+                <colgroup>
+                  <col style="width: 32px" />
+                  <col style="width: 48px" />
+                  <col />
+                  <col style="width: 56px" />
+                  <col style="width: 56px" />
+                  <col style="width: 64px" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th><input type="checkbox" :checked="allAssetsSelected" @change="toggleSelectAllAssets" /></th>
+                    <th>图标</th>
+                    <th @click="sortAssetsBy('name')" class="sortable">
+                      名称<span v-if="assetSortBy === 'name'">{{ assetSortDir === 'asc' ? ' ▲' : ' ▼' }}</span>
+                    </th>
+                    <th @click="sortAssetsBy('file_format')" class="sortable">
+                      格式<span v-if="assetSortBy === 'file_format'">{{ assetSortDir === 'asc' ? ' ▲' : ' ▼' }}</span>
+                    </th>
+                    <th @click="sortAssetsBy('usage')" class="sortable" title="被建筑标识物实例使用的数量">
+                      使用<span v-if="assetSortBy === 'usage'">{{ assetSortDir === 'asc' ? ' ▲' : ' ▼' }}</span>
+                    </th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template v-for="group in groupedAssets" :key="group.cat_id">
+                    <tr class="group-header-row">
+                      <td colspan="6">
+                        <span class="dot" :style="{background: group.icon_color}" />
+                        {{ group.label }} <span class="g-count">({{ group.items.length }})</span>
+                      </td>
+                    </tr>
+                    <tr v-for="asset in group.items" :key="asset.id"
+                        class="asset-row" :class="{system: asset.is_system, inactive: !asset.is_active}">
+                      <td>
+                        <input type="checkbox" :value="asset.id" v-model="selectedAssetIds" />
+                      </td>
+                      <td><IconAssetThumb :asset="asset" :size="36" /></td>
+                      <td class="td-name">
+                        <span>{{ asset.name }}</span>
+                        <span v-if="asset.is_system" class="row-badge sys" title="系统预置">🔒</span>
+                        <span v-if="!asset.is_active" class="row-badge inact" title="已禁用">禁</span>
+                      </td>
+                      <td class="td-fmt"><span class="fmt-chip">{{ asset.file_format }}</span></td>
+                      <td class="td-usage">
+                        <span v-if="usageMap[asset.id]?.building_marker_count > 0"
+                              class="usage-count"
+                              :title="`此图标被 ${usageMap[asset.id].building_marker_count} 个建筑标识物使用`">
+                          {{ usageMap[asset.id].building_marker_count }}
+                        </span>
+                        <span v-else class="usage-zero" title="未被引用">—</span>
+                      </td>
+                      <td class="td-actions">
+                        <button class="btn-icon-sm" @click="startEditAsset(asset)" title="编辑">
+                          <Pencil :size="12" />
+                        </button>
+                        <button v-if="!asset.is_system" class="btn-icon-sm" @click="confirmDeleteAsset(asset)" title="删除">
+                          <Trash2 :size="12" />
+                        </button>
+                      </td>
+                    </tr>
+                  </template>
+                  <tr v-if="groupedAssets.length === 0">
+                    <td colspan="6" class="empty-row">暂无图标资源, 点 [上传新图标] 添加</td>
+                  </tr>
+                </tbody>
+              </table>
             </template>
           </section>
 
-          <!-- ============ Tab 3: 使用情况 ============ -->
-          <section v-if="activeTab === 'usage'">
-            <div class="usage-hint">
-              图标右上角角标 = 此图标被<strong>多少个建筑标识物实例</strong>使用 (各楼层图拖入的数量)。<br />
-              无角标 = 未被引用, 可安全删除。<br />
-              <span class="sub-hint">注: 单选模式下, 产品类型最多关联 1 个 (在编辑表单内已可见), 此处不再重复展示。</span>
-            </div>
-            <div v-if="loading" class="loading-hint">加载中...</div>
-            <div v-else class="asset-grid usage-grid">
-              <div v-for="asset in allAssets" :key="asset.id" class="asset-card usage-card">
-                <IconAssetThumb :asset="asset" :size="44" />
-                <div class="asset-name">{{ asset.name }}</div>
-                <!-- 角标: 仅当被标识物引用 ≥ 1 时显示 -->
-                <span v-if="usageMap[asset.id]?.building_marker_count > 0"
-                      class="usage-badge"
-                      :title="`此图标被 ${usageMap[asset.id].building_marker_count} 个建筑标识物使用`">
-                  {{ usageMap[asset.id].building_marker_count }}
-                </span>
-              </div>
-            </div>
-          </section>
         </div>
       </aside>
     </Transition>
@@ -295,6 +317,11 @@ const loadError = ref('')
 const allCategories = ref([])
 const allAssets = ref([])
 const usageMap = ref({})
+
+// Tab 2 list 排序 + 批量选中
+const assetSortBy = ref('name')        // 'name' | 'file_format' | 'usage'
+const assetSortDir = ref('asc')        // 'asc' | 'desc'
+const selectedAssetIds = ref([])
 
 const showCategoryForm = ref(false)
 const showAssetForm = ref(false)
@@ -338,6 +365,8 @@ const groupedCategories = computed(() => {
 })
 
 const groupedAssets = computed(() => {
+  const _sortKey = _assetSortKey
+  const _dir = assetSortDir.value === 'desc' ? -1 : 1
   const map = {}
   for (const a of allAssets.value) {
     const cid = a.category_id
@@ -353,7 +382,14 @@ const groupedAssets = computed(() => {
     }
     map[cid].items.push(a)
   }
-  return Object.values(map).sort((a, b) => a.sort_order - b.sort_order)
+  return Object.values(map)
+    .map(g => ({ ...g, items: [...g.items].sort((a, b) => {
+      const ka = _sortKey(a); const kb = _sortKey(b)
+      if (ka < kb) return -1 * _dir
+      if (ka > kb) return 1 * _dir
+      return 0
+    })}))
+    .sort((a, b) => a.sort_order - b.sort_order)
 })
 
 // ── Methods ──
@@ -385,6 +421,35 @@ function catDisplayLabel(c) {
 function catLabel(category) {
   const labels = { device: '设备', building_marker: '标识' }
   return labels[category] || category
+}
+
+// Tab 2: 排序 + 批量选中 helpers
+function sortAssetsBy(field) {
+  if (assetSortBy.value === field) {
+    assetSortDir.value = assetSortDir.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    assetSortBy.value = field
+    assetSortDir.value = 'asc'
+  }
+}
+
+const allAssetsSelected = computed(() => {
+  if (allAssets.value.length === 0) return false
+  return allAssets.value.every(a => selectedAssetIds.value.includes(a.id))
+})
+
+function toggleSelectAllAssets(e) {
+  if (e.target.checked) {
+    selectedAssetIds.value = allAssets.value.map(a => a.id)
+  } else {
+    selectedAssetIds.value = []
+  }
+}
+
+function _assetSortKey(a) {
+  if (assetSortBy.value === 'usage') return usageMap.value[a.id]?.building_marker_count || 0
+  if (assetSortBy.value === 'file_format') return (a.file_format || '').toLowerCase()
+  return (a.name || '').toLowerCase()
 }
 
 // Categories
@@ -605,7 +670,7 @@ async function loadAllUsage() {
 }
 
 // ── Lifecycle ──
-watch(() => props.visible, (v) => {
+watch(() => props.visible, async (v) => {
   if (v) {
     activeTab.value = 'categories'
     showCategoryForm.value = false
@@ -614,14 +679,18 @@ watch(() => props.visible, (v) => {
     editingAsset.value = {}
     selectedFile.value = null
     usageMap.value = {}
-    loadAll()
+    selectedAssetIds.value = []
+    await loadAll()
+    // Tab 3 已合并入 Tab 2, usage 进抽屉就预拉
+    if (allAssets.value.length > 0) loadAllUsage()
   }
 })
 
-// 切到使用情况 Tab 时, 自动批量加载 usage (而不是等用户点)
+// 切到 图标资源 Tab 时, 兜底拉缺失的 usage
 watch(activeTab, async (newTab) => {
-  if (newTab === 'usage' && allAssets.value.length > 0) {
-    await loadAllUsage()
+  if (newTab === 'assets' && allAssets.value.length > 0) {
+    const need = allAssets.value.filter(a => !usageMap.value[a.id])
+    if (need.length > 0) await loadAllUsage()
   }
 })
 
@@ -846,49 +915,74 @@ async function loadAssetLinkedPT(assetId) {
 
 /* Asset grid */
 .asset-group { margin-bottom: 18px; }
-.asset-grid {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+
+/* Sprint 2.1+: Tab 2 list table */
+.asset-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  table-layout: fixed;
 }
-.asset-card {
-  background: #fff; border: 1px solid var(--border-light, #e8e8e8);
-  border-radius: var(--radius-md, 6px); padding: 10px 6px;
-  text-align: center; position: relative;
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
+.asset-table thead th {
+  font-weight: 600; color: var(--text-2, #555);
+  font-size: 11px; text-align: left;
+  padding: 6px 6px;
+  border-bottom: 2px solid var(--border-light, #e0e0e0);
+  background: var(--surface, #fafafa);
+  user-select: none;
 }
-.asset-card.system { background: var(--surface, #f8f8f8); }
-.asset-card.inactive { opacity: 0.5; }
-.asset-card.clickable { cursor: pointer; transition: border-color 0.15s; }
-.asset-card.clickable:hover { border-color: var(--primary, #1976D2); }
-.asset-name { font-size: 11px; color: var(--text, #444); line-height: 1.2; }
-.asset-fmt {
-  font-size: 9px; background: var(--border-light, #e0e0e0); color: var(--text-3, #666);
-  padding: 1px 4px; border-radius: 2px; text-transform: uppercase;
+.asset-table thead th.sortable { cursor: pointer; }
+.asset-table thead th.sortable:hover { background: var(--border-light, #f0f0f0); }
+.asset-table tbody td { padding: 6px 6px; border-bottom: 1px solid var(--border-light, #f0f0f0); vertical-align: middle; }
+
+.group-header-row td {
+  background: var(--surface, #f7f7f7); font-weight: 500; color: var(--text-2, #555);
+  font-size: 11px; padding: 6px 8px;
 }
-.asset-actions {
-  position: absolute; top: 4px; right: 4px;
-  display: flex; gap: 2px;
-  opacity: 0; transition: opacity 0.15s;
+.group-header-row .dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 6px; vertical-align: middle;
 }
-.asset-card:hover .asset-actions { opacity: 1; }
-.asset-usage {
-  font-size: 11px; color: var(--text-3, #666); line-height: 1.4;
-  margin-top: 6px; width: 100%;
-  display: flex; flex-direction: column; gap: 2px;
-  padding: 4px 6px; background: var(--surface, #fafafa); border-radius: 3px;
+.group-header-row .g-count { color: var(--text-3, #999); font-weight: normal; margin-left: 4px; }
+
+.asset-row { transition: background 0.1s; }
+.asset-row:hover { background: rgba(25, 118, 210, 0.04); }
+.asset-row.system { background: var(--surface, #fafafa); }
+.asset-row.inactive { opacity: 0.5; }
+
+.td-name {
+  color: var(--text, #333); font-weight: 500;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.usage-line {
-  display: flex; justify-content: space-between; align-items: center;
+.td-name span:first-child { vertical-align: middle; }
+.row-badge {
+  display: inline-block; margin-left: 6px;
+  font-size: 10px; padding: 1px 5px; border-radius: 8px;
+  vertical-align: middle;
 }
-.usage-label { color: var(--text-3, #777); font-size: 10px; }
-.usage-num { font-weight: 600; color: var(--text, #333); font-variant-numeric: tabular-nums; }
-.usage-num.zero { color: var(--text-3, #aaa); font-weight: 400; }
-.usage-grid { /* 使用情况 grid 单独样式 */ }
-.usage-card { padding-bottom: 10px; }
-.usage-hint strong { color: var(--text, #333); }
-.usage-hint {
-  color: var(--text-3, #999); font-size: 12px; margin-bottom: 12px;
-  background: var(--surface, #f8f8f8); padding: 8px 12px; border-radius: 4px;
+.row-badge.sys { background: var(--border-light, #e0e0e0); color: var(--text-3, #666); }
+.row-badge.inact { background: var(--warning-bg, #fff3e0); color: var(--warning, #e65100); }
+
+.fmt-chip {
+  display: inline-block; padding: 1px 6px; border-radius: 3px;
+  background: var(--border-light, #e0e0e0); color: var(--text-3, #666);
+  font-size: 10px; text-transform: uppercase; font-weight: 500;
 }
+.td-fmt, .td-usage { text-align: center; }
+.usage-count {
+  display: inline-block; min-width: 20px; padding: 2px 6px;
+  background: var(--primary, #1976D2); color: #fff;
+  border-radius: 8px; font-size: 11px; font-weight: 600;
+  cursor: help;
+}
+.usage-zero { color: var(--text-3, #aaa); font-size: 11px; cursor: help; }
+.td-actions { white-space: nowrap; }
+.td-actions .btn-icon-sm { padding: 2px 4px; }
+
+.empty-row {
+  text-align: center; padding: 24px; color: var(--text-3, #999); font-size: 12px;
+}
+
 
 /* Transitions */
 .drawer-fade-enter-active, .drawer-fade-leave-active { transition: opacity 0.2s; }
@@ -933,23 +1027,6 @@ async function loadAssetLinkedPT(assetId) {
 .pt-meta { color: var(--text-3, #999); font-size: 11px; }
 .pt-empty-list { padding: 14px; text-align: center; color: var(--text-3, #999); font-size: 12px; }
 
-/* 使用情况 角标 (建筑标识物引用数) */
-.usage-card { position: relative; }
-.usage-badge {
-  position: absolute; top: 6px; right: 6px;
-  min-width: 22px; height: 22px;
-  padding: 0 6px;
-  background: var(--primary, #1976D2); color: #fff;
-  border-radius: 11px;
-  display: inline-flex; align-items: center; justify-content: center;
-  font-size: 11px; font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.15);
-  cursor: help;
-}
-.sub-hint {
-  display: block; margin-top: 4px;
-  color: var(--text-3, #999); font-size: 11px; font-style: italic;
-}
 
 .opacity-slider { flex: 1; max-width: 220px; accent-color: var(--primary, #1976D2); }
 .opacity-val { color: var(--text-3, #666); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 40px; }
