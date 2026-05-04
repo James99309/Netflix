@@ -625,11 +625,15 @@ const bmInnerStyle = computed(() => {
   }
 })
 
-// 备注气泡 inverse-scale (与 bm-inner 同样补偿 stage scale, 视觉大小恒定)
+// 备注气泡 inverse-scale + 锚点修正
+// marker 容器 layout 38x38 stage, inner 用 transform scale(inv) 让视觉 38px 居中
+// bm-note top 不能用 CSS 100% (= 38 stage = 38×scale visual, 随 zoom 拉远)
+// top 修法: 19 (marker 中心 stage) + 23×inv (inner 视觉半高 19 + gap 4 visual)
 const bmNoteStyle = computed(() => {
   const inv = view.scale > 0 ? (1 / view.scale) : 1
   return {
-    transform: `translate(-50%, 4px) scale(${inv})`,
+    top: `${19 + 23 * inv}px`,
+    transform: `translate(-50%, 0) scale(${inv})`,
     transformOrigin: 'top center',
   }
 })
@@ -2016,7 +2020,7 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 /* P3: bm-marker 备注气泡 (跟随 marker) */
 .bm-note {
   position: absolute;
-  top: 100%;
+  /* top 走 :style="bmNoteStyle" inverse-scale 计算 */
   left: 50%;
   /* transform 走 :style="bmNoteStyle" 计算 inverse-scale */
   background: rgba(255, 255, 255, 0.95);
