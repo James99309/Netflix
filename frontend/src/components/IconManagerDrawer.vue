@@ -947,7 +947,6 @@ async function loadAssetLinkedPT(assetId) {
   padding: 8px 12px; background: #fff;
   border: 1px solid var(--border-light, #e8e8e8); border-radius: var(--radius-sm, 4px);
 }
-.cat-item.system { background: var(--surface, #f8f8f8); }
 .cat-color-dot {
   width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0;
 }
@@ -990,18 +989,17 @@ async function loadAssetLinkedPT(assetId) {
 .asset-table tbody td { padding: 6px 6px; border-bottom: 1px solid var(--border-light, #f0f0f0); vertical-align: middle; }
 
 .group-header-row td {
-  background: var(--surface, #f7f7f7); font-weight: 500; color: var(--text-2, #555);
-  font-size: 11px; padding: 6px 8px;
+  background: transparent; font-weight: 600; color: var(--text, #333);
+  font-size: 14px; padding: 10px 8px 6px;
 }
 .group-header-row .dot {
-  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-  margin-right: 6px; vertical-align: middle;
+  display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+  margin-right: 8px; vertical-align: middle;
 }
-.group-header-row .g-count { color: var(--text-3, #999); font-weight: normal; margin-left: 4px; }
+.group-header-row .g-count { color: var(--text-3, #999); font-weight: normal; margin-left: 6px; font-size: 12px; }
 
 .asset-row { transition: background 0.1s; }
 .asset-row:hover { background: rgba(25, 118, 210, 0.04); }
-.asset-row.system { background: var(--surface, #fafafa); }
 .asset-row.inactive { opacity: 0.5; }
 
 .td-name {
