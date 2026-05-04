@@ -75,18 +75,6 @@
               <input v-model="form.device_ip" class="ctrl-input" placeholder="如：192.168.2.21" />
             </div>
 
-            <!-- 设备位置: 转正流程显示文案提示, 其他流程显示占位链接 -->
-            <div class="form-row">
-              <label>设备位置</label>
-              <div v-if="isPromote" class="loc-promote-hint">
-                <Info :size="14" />
-                <span>转正后可在<strong>详情抽屉</strong>中选择楼层并设置坐标</span>
-              </div>
-              <button v-else type="button" class="loc-link-btn" @click="onSetLocation">
-                <MapPin :size="14" /> 设置位置
-              </button>
-            </div>
-
             <!-- 产品规格 + 产品描述: 来自所选产品型号, 只读, 与详情抽屉同源 -->
             <div v-if="selectedProductType" class="pt-info-panel">
               <div class="pt-info-row">
@@ -96,6 +84,44 @@
               <div class="pt-info-row">
                 <span class="pt-info-label">产品描述</span>
                 <span class="pt-info-val">{{ selectedProductType.description || '—' }}</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- T5: 位置归属 (全类型, 单独 sect) -->
+          <section class="sect">
+            <div class="sect-title">位置归属</div>
+
+            <div class="form-row">
+              <label>区域 <span class="hint">(项目内可选)</span></label>
+              <NfSelect v-model="form.area_id" :options="areaOptions" placeholder="— 选择区域 —" clearable />
+            </div>
+
+            <div class="form-row">
+              <label>楼层 <span class="hint">(选区域后可选)</span></label>
+              <NfSelect v-model="form.floor_id" :options="floorOptions" placeholder="— 选择楼层 —" clearable :disabled="!form.area_id" />
+            </div>
+
+            <div class="form-row">
+              <label>位置描述 <span class="hint">(如 1F 大厅入口)</span></label>
+              <input v-model="form.location_desc" class="ctrl-input" placeholder="选填" maxlength="100" />
+            </div>
+
+            <div class="form-row">
+              <label>序列号 (SN)</label>
+              <input v-model="form.sn" class="ctrl-input mono" placeholder="选填" maxlength="64" />
+            </div>
+
+            <div v-if="form.floor_id" class="form-row">
+              <label>室内坐标</label>
+              <div class="loc-coord-hint">
+                <Info :size="14" />
+                <span v-if="form.indoor_pos_x != null && form.indoor_pos_y != null">
+                  当前 X={{ form.indoor_pos_x }}m  Y={{ form.indoor_pos_y }}m · 改坐标到 [楼层标定] 页拖拽
+                </span>
+                <span v-else>
+                  未设置 · 保存后到 [楼层标定] 页拖拽设置
+                </span>
               </div>
             </div>
           </section>
@@ -166,7 +192,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { X, Info, MapPin } from 'lucide-vue-next'
+import { X, Info } from 'lucide-vue-next'
 import { api } from '../api'
 import NfSelect from './NfSelect.vue'
 
@@ -177,6 +203,7 @@ const props = defineProps({
   productTypes: { type: Array,   default: () => [] },
   allDevices:   { type: Array,   default: () => [] },
   floors:       { type: Array,   default: () => [] },
+  areas:        { type: Array,   default: () => [] },
   typeOptions:  { type: Array,   default: () => [] },  // H.7+: 已废弃, 改用 productTypes 派生
   projectId:    { type: [Number, String], default: null },
   // Sprint H.5: 从陌生访问转正预填 (device_ip + type)
@@ -205,9 +232,11 @@ function emptyForm() {
     product_type_id: '',
     location_desc:   '',
     device_ip:       '',
+    area_id:         '',
     floor_id:        '',
     indoor_pos_x:    null,
     indoor_pos_y:    null,
+    sn:              '',
     major:           null,
     minor:           null,
     tx_power:        null,
@@ -229,9 +258,11 @@ watch(() => props.visible, (v) => {
         product_type_id: d.product_type_id || '',
         location_desc:   d.location_desc || '',
         device_ip:       d.device_ip || '',
+        area_id:         d.area_id ?? '',
         floor_id:        d.floor_id || '',
         indoor_pos_x:    d.indoor_pos_x ?? null,
         indoor_pos_y:    d.indoor_pos_y ?? null,
+        sn:              d.sn || '',
         major:           d.major ?? null,
         minor:           d.minor ?? null,
         tx_power:        d.tx_power ?? null,
@@ -248,6 +279,25 @@ watch(() => props.visible, (v) => {
         if (props.prefill.source) form.value.source = props.prefill.source
       }
     }
+  }
+})
+
+// T5: area + floor 联动选项
+const areaOptions = computed(() =>
+  (props.areas || []).map(a => ({ value: a.id, label: a.name }))
+)
+const filteredFloors = computed(() => {
+  if (!form.value.area_id) return []
+  return (props.floors || []).filter(f => f.area_id === form.value.area_id)
+})
+const floorOptions = computed(() =>
+  filteredFloors.value.map(f => ({ value: f.id, label: f.name }))
+)
+watch(() => form.value.area_id, () => {
+  // 切区域时清空已选楼层 (编辑回显守门: 仅清"无效"floor)
+  const cur = form.value.floor_id
+  if (cur && !filteredFloors.value.find(f => f.id === cur)) {
+    form.value.floor_id = ''
   }
 })
 
@@ -280,11 +330,6 @@ const selectedProductType = computed(() => {
   return (props.productTypes || []).find(p => p.id === form.value.product_type_id) || null
 })
 
-const floorOptions = computed(() => [
-  { value: '', label: '— 请选择楼层 —' },
-  ...(props.floors || []).map(f => ({ value: f.id, label: f.name })),
-])
-
 const caps = computed(() => {
   if (!form.value.product_type_id) return []
   const pt = (props.productTypes || []).find(p => p.id === form.value.product_type_id)
@@ -309,11 +354,6 @@ watch(() => form.value.type, () => {
 })
 
 function close() { emit('update:visible', false) }
-
-function onSetLocation() {
-  formError.value = '设置位置功能即将上线, 当前暂未启用'
-  setTimeout(() => { if (formError.value.includes('暂未启用')) formError.value = '' }, 2500)
-}
 
 async function handleSave() {
   formError.value = ''
@@ -366,18 +406,18 @@ async function handleSave() {
       payload.parent_id = form.value.parent_id || null
     }
 
-    // 楼层 + 室内坐标 (fixed_position)
-    if (hasCap('fixed_position')) {
-      if (form.value.floor_id) {
-        payload.floor_id = parseInt(form.value.floor_id)
-        // Sprint H.7 fix: v-model.number 空输入产 NaN, JSON 序列化变 null
-        // 后端 indoor=[null,null] 是 truthy 触发 scale 校验报错. 用 isFinite 兜底
-        const px = form.value.indoor_pos_x
-        const py = form.value.indoor_pos_y
-        if (Number.isFinite(px) && Number.isFinite(py)) {
-          payload.indoorPos = [Number(px), Number(py)]
-        }
-      }
+    // T5: area_id + sn (全类型可选)
+    if (form.value.area_id) {
+      payload.area_id = parseInt(form.value.area_id)
+    }
+    if (form.value.sn && form.value.sn.trim()) {
+      payload.sn = form.value.sn.trim()
+    }
+
+    // T5: floor_id (capability 解耦 — 全类型如 driver_managed/ble_locator/voice_talkie 均可绑楼层)
+    // indoor_pos_x/y 不再由 modal 提交, 由 T11 楼层标定页拖拽 PUT
+    if (form.value.floor_id) {
+      payload.floor_id = parseInt(form.value.floor_id)
     }
 
     // BLE 字段
@@ -578,19 +618,6 @@ textarea.ctrl-input:disabled { resize: none; }
 .drawer-slide-enter-active, .drawer-slide-leave-active { transition: transform 0.25s ease; }
 .drawer-slide-enter-from, .drawer-slide-leave-to { transform: translateX(100%); }
 /* 设置位置占位链接按钮 */
-.loc-link-btn {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 32px; padding: 0 12px;
-  background: transparent;
-  border: 1px dashed #d1d5db;
-  border-radius: 6px;
-  color: #2563eb;
-  font-size: 13px;
-  cursor: pointer;
-  font-family: inherit;
-  width: fit-content;
-}
-.loc-link-btn:hover { background: #f3f4f6; border-style: solid; }
 .pt-info-panel {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
@@ -609,17 +636,18 @@ textarea.ctrl-input:disabled { resize: none; }
   word-break: break-all; line-height: 1.5;
   white-space: pre-wrap;
 }
-.loc-promote-hint {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 8px 12px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+.loc-coord-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
   border-radius: 6px;
-  color: #1e40af;
-  font-size: 13px;
-  line-height: 1.4;
-  width: fit-content;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #0369a1;
 }
-.loc-promote-hint strong { color: #1e3a8a; }
+.loc-coord-hint :deep(svg) { flex: 0 0 auto; margin-top: 2px; }
 .mono { font-family: 'JetBrains Mono', Consolas, Monaco, 'SF Mono', monospace; font-size: 12px; }
 </style>

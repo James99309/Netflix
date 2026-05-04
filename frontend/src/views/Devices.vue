@@ -385,6 +385,7 @@
     :cap-dict="capDict"
     :product-types="cachedProductTypes"
     :floors="cachedFloors"
+    :areas="cachedAreas"
     :type-options="DEVICE_TYPES_RAW"
     :all-devices="allDevices"
     :project-id="projectStore.currentProjectId"
