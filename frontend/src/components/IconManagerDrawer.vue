@@ -46,20 +46,21 @@
               <div class="form-title">{{ editingCategory.id ? '编辑分类' : '新增分类' }}</div>
               <div class="form-row">
                 <label>大类</label>
-                <select v-model="editingCategory.category" :disabled="!!editingCategory.id">
+                <select v-model="editingCategory.category">
                   <option value="device">设备</option>
                   <option value="building_marker">建筑标识物</option>
-                  <option value="system">系统</option>
                 </select>
               </div>
               <div class="form-row">
                 <label>子类标识</label>
-                <input v-model="editingCategory.sub_category" placeholder="emergency_aid"
-                       :disabled="editingCategory.id && editingCategory.is_system" />
+                <input v-model="editingCategory.sub_category" readonly
+                       :placeholder="editingCategory.id ? '' : '(根据中文名自动生成)'"
+                       class="readonly-field" />
+                <span class="hint-readonly">系统生成, 不可修改</span>
               </div>
               <div class="form-row">
-                <label>中文名</label>
-                <input v-model="editingCategory.name" placeholder="应急救援" />
+                <label>中文名 <span class="required-mark">*</span></label>
+                <input v-model="editingCategory.name" placeholder="应急救援" required />
               </div>
               <div class="form-row">
                 <label>颜色</label>
@@ -259,6 +260,19 @@
       </aside>
     </Transition>
   </Teleport>
+
+  <NfConfirm
+    v-model:visible="confirmDialog.visible"
+    :title="confirmDialog.title"
+    :message="confirmDialog.message"
+    :confirm-text="confirmDialog.confirmText"
+    @confirm="handleConfirmAction"
+  />
+  <NfToast
+    v-model:visible="toast.visible"
+    :message="toast.message"
+    :type="toast.type"
+  />
 </template>
 
 <script setup>
@@ -266,6 +280,8 @@ import { ref, computed, watch } from 'vue'
 import { X, Plus, Pencil, Trash2 } from 'lucide-vue-next'
 import { api } from '../api'
 import IconAssetThumb from './IconAssetThumb.vue'
+import NfConfirm from './NfConfirm.vue'
+import NfToast from './NfToast.vue'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -286,12 +302,34 @@ const editingCategory = ref({})
 const editingAsset = ref({})
 const selectedFile = ref(null)
 
+// ── Sprint 2.1: 删除 / 提示 dialog 状态 ──
+const confirmDialog = ref({ visible: false, title: '', message: '', confirmText: '删除' })
+const toast = ref({ visible: false, message: '', type: 'error' })
+let _confirmAction = null
+
+function showToast(message, type = 'error') {
+  toast.value = { visible: true, message, type }
+}
+
+function showConfirmDialog({ title, message, confirmText = '删除', onConfirm }) {
+  confirmDialog.value = { visible: true, title, message, confirmText }
+  _confirmAction = onConfirm
+}
+
+function handleConfirmAction() {
+  const fn = _confirmAction
+  _confirmAction = null
+  if (fn) fn()
+}
+
+// 子类标识 拼音预览 (debounced 300ms, create mode only)
+let _slugPreviewTimer = null
+
 // ── Computed ──
 const groupedCategories = computed(() => {
   const groups = {
     device: { label: '设备类', items: [] },
     building_marker: { label: '建筑标识物', items: [] },
-    system: { label: '系统', items: [] },
   }
   for (const c of allCategories.value) {
     if (groups[c.category]) groups[c.category].items.push(c)
@@ -340,12 +378,12 @@ async function loadAll() {
 }
 
 function catDisplayLabel(c) {
-  const labels = { device: '设备', building_marker: '标识', system: '系统' }
+  const labels = { device: '设备', building_marker: '标识' }
   return `${labels[c.category] || c.category} / ${c.name}`
 }
 
 function catLabel(category) {
-  const labels = { device: '设备', building_marker: '标识', system: '系统' }
+  const labels = { device: '设备', building_marker: '标识' }
   return labels[category] || category
 }
 
@@ -364,38 +402,85 @@ function startEditCategory(cat) {
   editingCategory.value = { ...cat }
   showCategoryForm.value = true
 }
+
+// Sprint 2.1: 中文名变化时 debounced 拉拼音 preview (仅 create mode)
+watch(() => editingCategory.value.name, (name) => {
+  if (editingCategory.value.id) return  // edit mode 锁死 sub_category
+  if (!name) {
+    editingCategory.value.sub_category = ''
+    return
+  }
+  clearTimeout(_slugPreviewTimer)
+  _slugPreviewTimer = setTimeout(async () => {
+    try {
+      const r = await api.get(`/api/icon-categories/preview-slug?name=${encodeURIComponent(name)}`)
+      // 仅在 create mode + 仍然 anchor 当前 name 时才更新
+      if (!editingCategory.value.id && editingCategory.value.name === name) {
+        editingCategory.value.sub_category = r.sub_category || ''
+      }
+    } catch { /* silent */ }
+  }, 300)
+})
 function cancelCategoryForm() {
   showCategoryForm.value = false
   editingCategory.value = {}
 }
 async function saveCategory() {
   const c = editingCategory.value
-  if (!c.category || !c.sub_category || !c.name) {
-    alert('大类/子类标识/中文名必填')
+  if (!c.category || !c.name) {
+    showToast('请填写大类和中文名', 'error')
     return
   }
   try {
     if (c.id) {
+      // edit: 后端锁死 sub_category, 传不传都不影响
       await api.put(`/api/icon-categories/${c.id}`, c)
     } else {
-      await api.post('/api/icon-categories', c)
+      // create: 后端按 name 自动生成 sub_category, 不必前端传
+      await api.post('/api/icon-categories', { ...c, sub_category: undefined })
     }
     await loadAll()
     cancelCategoryForm()
     emit('changed')
+    showToast('保存成功', 'success')
   } catch (e) {
-    alert('保存失败: ' + (e.message || e))
+    showToast('保存失败: ' + (e.message || e), 'error')
   }
 }
 async function confirmDeleteCategory(cat) {
-  if (!confirm(`确定删除分类 "${cat.name}" ?`)) return
+  // 先查 usage — 有关联图标则仅提示, 不允许删
+  let usage = { icon_asset_count: 0 }
   try {
-    await api.delete(`/api/icon-categories/${cat.id}`)
-    await loadAll()
-    emit('changed')
-  } catch (e) {
-    alert('删除失败: ' + (e.message || e))
+    usage = await api.get(`/api/icon-categories/${cat.id}/usage`)
+  } catch { /* fallback to delete-time check */ }
+
+  if (usage.icon_asset_count > 0) {
+    showConfirmDialog({
+      title: '无法删除',
+      message: `分类「${cat.name}」下有 ${usage.icon_asset_count} 个图标资源, 删除前请先迁移或删除这些图标.`,
+      confirmText: '知道了',
+      onConfirm: () => {},
+    })
+    return
   }
+
+  showConfirmDialog({
+    title: '确认删除分类',
+    message: `确定删除分类「${cat.name}」吗?`,
+    confirmText: '删除',
+    onConfirm: async () => {
+      try {
+        await api.delete(`/api/icon-categories/${cat.id}`)
+        await loadAll()
+        emit('changed')
+        showToast('已删除', 'success')
+      } catch (e) {
+        // 服务端兜底 (并发场景: 查 usage 时为空, 删时刚加了 asset)
+        const msg = (e && e.data && e.data.message) || (e.message || e)
+        showToast('删除失败: ' + msg, 'error')
+      }
+    },
+  })
 }
 
 // Assets
@@ -886,4 +971,22 @@ async function loadAssetLinkedPT(assetId) {
   background: var(--bg-3); padding: 1px 6px; border-radius: 8px;
 }
 .pt-group-items { background: var(--bg-1); }
+
+/* Sprint 2.1: 必填指示 + readonly field + hint */
+.required-mark {
+  color: var(--danger, #e53935);
+  font-weight: 600;
+  margin-left: 2px;
+}
+.readonly-field {
+  background: var(--surface, #f5f5f5);
+  color: var(--text-3, #888);
+  cursor: not-allowed;
+}
+.hint-readonly {
+  font-size: 11px;
+  color: var(--text-3, #999);
+  margin-left: 8px;
+}
+
 </style>
