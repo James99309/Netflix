@@ -48,8 +48,6 @@
       <button :class="{active: mode === 'floor'}" @click="mode = 'floor'">楼层标定</button>
       <button :class="{active: mode === 'device'}" @click="mode = 'device'">设备视角</button>
       <button :class="{active: mode === 'outdoor'}" @click="mode = 'outdoor'">室外 GPS</button>
-      <button :class="{active: mode === 'beacon'}" @click="mode = 'beacon'">蓝牙节点</button>
-      <button :class="{active: mode === 'overview'}" @click="mode = 'overview'">已标定全览</button>
     </div>
 
     <!-- 模式 B: 设备视角 (T14) -->
@@ -189,17 +187,6 @@
           点击 marker 修改设备位置
         </div>
       </div>
-    </div>
-
-    <!-- beacon/overview 占位 (留 Phase C/D) -->
-    <div v-else class="placeholder-content">
-      <p>设备地图模块 - Sprint 2 进行中</p>
-      <p>当前模式: <strong>{{ modeLabel }}</strong></p>
-      <p style="color:#666;font-size:14px;">完整 UI 将在 Sprint 2 Phase C/D 中实现</p>
-      <ul style="text-align:left;display:inline-block;color:#666;font-size:13px;">
-        <li>Phase C: 蓝牙节点 (BLE 锚点) 双视图</li>
-        <li>Phase D: 已标定全览 (跨楼层)</li>
-      </ul>
     </div>
 
     <IconManagerDrawer v-model:visible="iconDrawerOpen" />
@@ -479,8 +466,6 @@ const modeLabel = computed(() => ({
   floor: '楼层标定 (拖拽)',
   device: '设备视角 (兜底)',
   outdoor: '室外 GPS',
-  beacon: '蓝牙节点',
-  overview: '已标定全览',
 }[mode.value]))
 
 // ── 初始化 ────────────────────────────────────────────────
@@ -695,9 +680,4 @@ onMounted(async () => {
   font-size: 18px;
 }
 
-/* ── 其他模式占位 ─────────────────────────────── */
-.placeholder-content {
-  background: var(--surface, #fafafa); border: 1px dashed #ccc;
-  border-radius: var(--radius-md, 6px); padding: 40px; text-align: center; color: #555;
-}
 </style>
