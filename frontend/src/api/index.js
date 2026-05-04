@@ -11,10 +11,23 @@ async function request(url, options = {}) {
   const resp = await fetch(BASE + url, { ...options, headers })
 
   if (resp.status === 401) {
-    localStorage.removeItem('netflex_token')
-    localStorage.removeItem('netflex_user')
-    window.location.href = '/login'
-    throw new Error('未授权')
+    // 后端 401: 先 throw 给上层 catch 显示错误, 延迟 redirect 给用户看清
+    let bodyMsg = '登录已过期, 即将跳回登录页'
+    try {
+      const ct = resp.headers.get('Content-Type') || ''
+      if (ct.includes('application/json')) {
+        const d = await resp.json()
+        bodyMsg = d.error || d.message || bodyMsg
+      }
+    } catch { /* ignore */ }
+    setTimeout(() => {
+      localStorage.removeItem('netflex_token')
+      localStorage.removeItem('netflex_user')
+      window.location.href = '/login'
+    }, 2500)
+    const err = new Error(bodyMsg)
+    err.status = 401
+    throw err
   }
 
   // 204 No Content / 205 Reset: 无 body, 成功直接 return null

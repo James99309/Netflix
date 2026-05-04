@@ -907,7 +907,10 @@ async function onCtxCancelDevice() {
         emit('calibrated')
         showToast('已取消标定', 'success')
       } catch (e) {
-        showToast('操作失败: ' + (e.message || e), 'error')
+        const code = e && e.status ? `[HTTP ${e.status}] ` : ''
+        const msg = (e && e.data && (e.data.message || e.data.error)) || (e && e.message) || String(e)
+        console.error('[cancel-calib]', e)
+        showToast(`取消标定失败: ${code}${msg}`, 'error')
       }
     },
   })
@@ -1007,12 +1010,22 @@ function onCtxBmCancel() {
     confirmText: '取消标定',
     onConfirm: async () => {
       try {
-        const r = await fetch(`/api/building-markers/${bm.id}`, { method: 'DELETE', credentials: 'include' })
-        if (!r.ok && r.status !== 204) throw new Error('delete failed: ' + r.status)
+        // 用 api.delete 替 fetch — 走 wrapper 自动加 token + 处理 204
+        if (typeof api.delete === 'function') {
+          await api.delete(`/api/building-markers/${bm.id}`)
+        } else {
+          const token = localStorage.getItem('netflex_token')
+          const headers = token ? { Authorization: 'Bearer ' + token } : {}
+          const r = await fetch(`/api/building-markers/${bm.id}`, { method: 'DELETE', credentials: 'include', headers })
+          if (!r.ok && r.status !== 204) throw new Error('delete failed: ' + r.status)
+        }
         buildingMarkers.value = buildingMarkers.value.filter(x => x.id !== bm.id)
         showToast('已取消标定', 'success')
       } catch (e) {
-        showToast('操作失败: ' + (e.message || e), 'error')
+        const code = e && e.status ? `[HTTP ${e.status}] ` : ''
+        const msg = (e && e.data && (e.data.message || e.data.error)) || (e && e.message) || String(e)
+        console.error('[bm-cancel]', e)
+        showToast(`取消标定失败: ${code}${msg}`, 'error')
       }
     },
   })
