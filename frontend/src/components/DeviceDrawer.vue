@@ -252,13 +252,20 @@ watch(() => props.visible, (v) => {
     formError.value = ''
     if (props.editing) {
       const d = props.editing
+      // T5 BugFix: 历史数据 area_id 空 + floor_id 有值 → 反推 area_id from floor.area_id
+      // 防 filteredFloors return [] 导致 NfSelect 找不到 option, 楼层框看着空白
+      let _effArea = d.area_id ?? ''
+      if (!_effArea && d.floor_id) {
+        const _f = (props.floors || []).find(ff => ff.id === d.floor_id)
+        if (_f && _f.area_id) _effArea = _f.area_id
+      }
       form.value = {
         name:            d.name || '',
         type:            d.type || '',
         product_type_id: d.product_type_id || '',
         location_desc:   d.location_desc || '',
         device_ip:       d.device_ip || '',
-        area_id:         d.area_id ?? '',
+        area_id:         _effArea,
         floor_id:        d.floor_id || '',
         indoor_pos_x:    d.indoor_pos_x ?? null,
         indoor_pos_y:    d.indoor_pos_y ?? null,
