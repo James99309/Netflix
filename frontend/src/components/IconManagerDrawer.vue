@@ -39,6 +39,7 @@
               </button>
             </div>
 
+            <Teleport to="body">
             <div v-if="showCategoryForm" class="form-card icon-form-modal">
               <div class="form-title">{{ editingCategory.id ? '编辑分类' : '新增分类' }}</div>
               <div class="form-row">
@@ -74,6 +75,7 @@
                 <button class="btn-primary" @click="saveCategory">保存</button>
               </div>
             </div>
+            </Teleport>
 
             <div v-if="loading" class="loading-hint">加载中...</div>
             <div v-else-if="loadError" class="error-hint">{{ loadError }}</div>
@@ -88,13 +90,9 @@
                       <div class="cat-key">{{ cat.sub_category }}</div>
                     </div>
                     <span class="tag-cat" :class="'tag-cat-' + cat.category">{{ catLabel(cat.category) }}</span>
-                    <span v-if="cat.is_system" class="tag-lock" title="系统预置, 不可删除">🔒</span>
                     <div class="row-actions">
                       <button class="btn-icon-sm" @click="startEditCategory(cat)" title="编辑">
                         <Pencil :size="14" />
-                      </button>
-                      <button v-if="!cat.is_system" class="btn-icon-sm" @click="confirmDeleteCategory(cat)" title="删除">
-                        <Trash2 :size="14" />
                       </button>
                     </div>
                   </div>
@@ -111,6 +109,7 @@
               </button>
             </div>
 
+            <Teleport to="body">
             <div v-if="showAssetForm" class="form-card icon-form-modal">
               <div class="form-title">{{ editingAsset.id ? '编辑图标' : '上传图标' }}</div>
               <div class="form-row">
@@ -205,6 +204,7 @@
                 </button>
               </div>
             </div>
+            </Teleport>
 
             <div v-if="loading" class="loading-hint">加载中...</div>
             <div v-else-if="loadError" class="error-hint">{{ loadError }}</div>
@@ -245,7 +245,6 @@
                       <td><IconAssetThumb :asset="asset" :size="36" /></td>
                       <td class="td-name">
                         <span>{{ asset.name }}</span>
-                        <span v-if="asset.is_system" class="row-badge sys" title="系统预置">🔒</span>
                         <span v-if="!asset.is_active" class="row-badge inact" title="已禁用">禁</span>
                       </td>
                       <td class="td-fmt"><span class="fmt-chip">{{ asset.file_format }}</span></td>
@@ -1015,7 +1014,6 @@ async function loadAssetLinkedPT(assetId) {
   font-size: 10px; padding: 1px 5px; border-radius: 8px;
   vertical-align: middle;
 }
-.row-badge.sys { background: var(--border-light, #e0e0e0); color: var(--text-3, #666); }
 .row-badge.inact { background: var(--warning-bg, #fff3e0); color: var(--warning, #e65100); }
 
 .fmt-chip {
