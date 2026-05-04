@@ -16,9 +16,35 @@
     <div class="cal-toolbar">
       <div class="tb-group">
         <label class="tb-label">楼层:</label>
-        <div class="floor-select-wrap">
-          <NfSelect v-model="selectedFloorId" :options="floorSelectOptions"
-                    placeholder="— 选择楼层 —" />
+        <div class="floor-tree-select" ref="floorTreeRef" tabindex="0" @blur="closeFloorTreeAfterDelay">
+          <button class="fts-trigger" @click="floorTreeOpen = !floorTreeOpen" type="button">
+            <span class="fts-label">{{ floorTriggerLabel }}</span>
+            <ChevronDown :size="14" class="fts-chev" :class="{ open: floorTreeOpen }" />
+          </button>
+          <div v-if="floorTreeOpen" class="fts-pop">
+            <div v-if="!areas.length" class="fts-empty">暂无区域</div>
+            <div v-for="a in areas" :key="a.id" class="fts-area-block">
+              <div class="fts-area-row" @click="toggleAreaExpand(a.id)">
+                <span class="fts-chev-mini" :class="{ open: expandedAreas.has(a.id) }">
+                  <ChevronDown :size="13" />
+                </span>
+                <Building2 :size="14" class="fts-area-icon" />
+                <span class="fts-area-name">{{ a.name }}</span>
+                <span class="fts-count">{{ (a.floors || []).length }}</span>
+              </div>
+              <div v-if="expandedAreas.has(a.id)" class="fts-floor-list">
+                <div v-if="!(a.floors || []).length" class="fts-floor-empty">暂无楼层</div>
+                <div v-for="f in (a.floors || [])" :key="f.id"
+                     class="fts-floor-row"
+                     :class="{ disabled: !f.scale, active: selectedFloorId === f.id }"
+                     @click="onFloorPick(a, f)">
+                  <Layers :size="12" class="fts-floor-icon" />
+                  <span class="fts-floor-name">{{ f.name }}</span>
+                  <span v-if="!f.scale" class="fts-floor-warn">未配比例</span>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -429,10 +455,9 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { useProjectStore } from '../stores/project'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
-import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import NfToast from '../components/NfToast.vue'
-import { ChevronDown } from 'lucide-vue-next'
+import { ChevronDown, Building2, Layers } from 'lucide-vue-next'
 import { fitTransform, screenToMeters, screenToContainer, zoomAtPoint } from '../utils/floor-coords.js'
 
 const router = useRouter()
@@ -449,25 +474,64 @@ const projectStore = useProjectStore()
 const areas = ref([])               // [{id, name, floors: [...]}]
 const selectedFloorId = ref(null)   // 当前楼层 id
 
-// Phase 1: NfSelect 拍平 area×floor → 一维选项
-const floorSelectOptions = computed(() => {
-  const opts = []
+// Floor tree-select state (取代 NfSelect, 提供层级折叠 UX)
+const floorTreeRef = ref(null)
+const floorTreeOpen = ref(false)
+const expandedAreas = ref(new Set())
+
+// 触发按钮显示文本: 当前选中楼层 = '区域名 · 楼层名', 否则 '— 选择楼层 —'
+const floorTriggerLabel = computed(() => {
+  if (!selectedFloorId.value) return '— 选择楼层 —'
   for (const a of (areas.value || [])) {
-    for (const f of (a.floors || [])) {
-      opts.push({
-        value: f.id,
-        label: `${a.name} · ${f.name}${!f.scale ? ' ⚠ 未配比例尺' : ''}`,
-        disabled: !f.scale,
-      })
-    }
+    const f = (a.floors || []).find(x => x.id === selectedFloorId.value)
+    if (f) return `${a.name} · ${f.name}`
   }
-  return opts
+  return '— 选择楼层 —'
 })
 
-// NfSelect v-model 替 @change — 监听 selectedFloorId 变化触发 onFloorChange
+function toggleAreaExpand(areaId) {
+  const s = new Set(expandedAreas.value)
+  if (s.has(areaId)) s.delete(areaId); else s.add(areaId)
+  expandedAreas.value = s
+}
+
+function onFloorPick(area, floor) {
+  if (!floor.scale) return  // 未配比例尺楼层不可选
+  selectedFloorId.value = floor.id
+  floorTreeOpen.value = false
+}
+
+// 切楼层时触发 onFloorChange (替原 NfSelect @change)
 watch(selectedFloorId, async (newVal) => {
   if (newVal) await onFloorChange()
 })
+
+// 选中楼层后, 自动展开该楼层所属区域 (UX 友好)
+watch(selectedFloorId, (fid) => {
+  if (!fid) return
+  for (const a of (areas.value || [])) {
+    if ((a.floors || []).some(f => f.id === fid)) {
+      const s = new Set(expandedAreas.value)
+      s.add(a.id)
+      expandedAreas.value = s
+      break
+    }
+  }
+}, { immediate: true })
+
+// click-outside: 点 popover 外关闭 (tabindex + blur 简化版)
+function closeFloorTreeAfterDelay() {
+  // 延迟关闭, 让 popover 内 click 先触发
+  setTimeout(() => { floorTreeOpen.value = false }, 200)
+}
+
+// 点 ESC 关闭
+function _onFtsEsc(e) {
+  if (e.key === 'Escape' && floorTreeOpen.value) floorTreeOpen.value = false
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', _onFtsEsc)
+}
 const floor = ref(null)             // 当前楼层完整对象
 const imageUrl = ref(null)          // Blob object URL
 const loading = ref(false)
@@ -2051,13 +2115,6 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 }
 
 
-/* P1: 楼层下拉 wrap — 宽度 = pending-pane (280) - tb-label (~38) - 间距 ≈ 230 */
-.floor-select-wrap {
-  width: 230px;
-  max-width: 230px;
-  flex-shrink: 0;
-}
-.floor-select-wrap :deep(.nf-select) { width: 100%; }
 
 /* P3: bm-marker 备注气泡 (跟随 marker) */
 .bm-note {
@@ -2099,6 +2156,110 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+
+/* 楼层 tree-select (替 NfSelect 提供层级折叠 UX) */
+.floor-tree-select {
+  position: relative;
+  width: 230px;
+  flex-shrink: 0;
+  outline: none;
+}
+.fts-trigger {
+  width: 100%;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px;
+  background: var(--white, #fff);
+  border: 1px solid var(--border, #ddd);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text, #333);
+  transition: border-color 0.15s;
+}
+.fts-trigger:hover { border-color: var(--primary, #d97757); }
+.fts-label {
+  flex: 1; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fts-chev { transition: transform 0.15s; flex-shrink: 0; color: var(--text-3, #999); }
+.fts-chev.open { transform: rotate(180deg); }
+
+.fts-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 100%;
+  min-width: 240px;
+  max-height: 360px;
+  overflow-y: auto;
+  background: #1f2937;
+  color: #f3f4f6;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  z-index: 800;
+  padding: 4px 0;
+}
+.fts-empty {
+  padding: 14px; text-align: center; color: #9ca3af; font-size: 12px;
+}
+.fts-area-block { padding: 0; }
+.fts-area-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  transition: background 0.1s;
+  user-select: none;
+}
+.fts-area-row:hover { background: rgba(255, 255, 255, 0.06); }
+.fts-chev-mini {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px;
+  transition: transform 0.15s;
+  color: #9ca3af;
+  transform: rotate(-90deg);
+}
+.fts-chev-mini.open { transform: rotate(0deg); }
+.fts-area-icon { color: #fbbf24; flex-shrink: 0; }
+.fts-area-name { flex: 1; font-weight: 500; }
+.fts-count {
+  background: rgba(255, 255, 255, 0.1);
+  color: #d1d5db;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+}
+
+.fts-floor-list { padding: 0 0 4px; }
+.fts-floor-empty {
+  padding: 8px 14px 8px 36px;
+  color: #9ca3af; font-size: 12px; font-style: italic;
+}
+.fts-floor-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 12px 7px 36px;
+  cursor: pointer;
+  font-size: 13px;
+  transition: background 0.1s;
+}
+.fts-floor-row:hover { background: rgba(255, 255, 255, 0.08); }
+.fts-floor-row.active {
+  background: rgba(217, 119, 87, 0.18);
+  color: #fbbf24;
+}
+.fts-floor-row.active::before {
+  content: '✓'; color: #fbbf24; font-weight: 700; margin-right: 2px;
+}
+.fts-floor-row.disabled {
+  color: #6b7280; cursor: not-allowed;
+}
+.fts-floor-row.disabled:hover { background: transparent; }
+.fts-floor-icon { color: #60a5fa; flex-shrink: 0; }
+.fts-floor-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fts-floor-warn {
+  color: #fb923c; font-size: 11px;
 }
 
 </style>
