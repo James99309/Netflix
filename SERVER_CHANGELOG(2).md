@@ -14,6 +14,202 @@
 
 ---
 
+## 2026-05-04 Sprint 1 真闭环 — T6+T5+T12+T13 一锅 5 commits + Issue 3 ✅
+
+**抓手**: 承接 5 月 3 日 Layer A/B/C 三层闭环后, Sprint 1 余下 4 个 task (T5/T6/T12/T13) 拉通对齐 + Issue 3 验收. 颗粒度: 5 commits 5 文件, 不一锅大改, 每刀独立闭环 build pass + curl md5 + Playwright 实测打靶.
+
+### 顶层分层 + Commit 链
+
+```
+T6  Excel 三接口 Sprint 1 字段增量
+  8e69970  feat(t6):     export+template+import 加 area_id/floor_id/sn/location/indoor_pos_x_y
+                         (3 刀 patch 不替业务, 保留 capability 校验/alias 探测/op_log)
+
+T5  设备 modal area+floor+sn+location 补齐 + 编辑回显反推
+  f98df4b  feat(t5):     DeviceDrawer 加位置归属 sect (area+floor+sn+location)
+                         capability 解耦 (任何类型可绑楼层) + 删旧 onSetLocation
+  07e29b9  fix(t5):      编辑回显历史数据 area_id 空 + floor_id 有值 → 反推 area_id
+                         (DB 实测 4 条历史脏数据 ID 10845/10844/10842/10839)
+
+T12 楼层标定页 — 建筑标识物模式切换 + 模板池 + 双层 markers
+  99edd71  feat(t12):    18 anchor patch 单文件 +426 -9
+                         模式 radio + IconResource 同源数据 + bm-marker 双层 + ctx 分流
+
+T13 doCalibrate 跳 T11 标定页 + 高亮设备 (Sprint 1 收口)
+  f9c9777  feat(t13):    DeviceMapView.doCalibrate 替 alert → 跳 floor + props 联动
+  ad6a0e6  fix(t13):     race + highlight 时序两连击 (Playwright t 序列实测取证)
+
+存量 Issue
+  Issue 3 ✅ DB 实测: product_type 113(MA12)→icon_asset 2 / 121(iBeacon-01)→icon_asset 1
+                  + UI 渲染验证 (Playwright 截图 📶/📡 已显示)
+```
+
+### Layer T6 真因 + 修法 (8e69970)
+
+**Issue T6**: Excel 导入/导出/模板下载 三接口缺 Sprint 1 关键字段 (area_id, floor_id, indoor_pos_x/y, sn, location)
+
+**真因**: 之前派给 Sonnet 第一次落地把现有业务**整段替换**, 丢了 multi-sheet 模板 / capability 校验 / alias dedup / soft-delete restore / parent_alias / op_log. 用户拍板"全部回滚, 不再派 Sonnet". Opus 主线接刀.
+
+**修法**: 3 刀增量 patch, 每刀独立 anchor (不大段重写):
+- 刀 1: `_BASE_COLS` 末尾 +6 可选列 (sn / area_id / floor_id / indoor_pos_x / indoor_pos_y / location)
+- 刀 2: `device_export()` +3 filter (area_id/floor_id/search) + 12 字段输出 (8→20 列)
+- 刀 3: `device_import()` 解析 6 新字段 + soft-delete restore 路径条件覆盖 (`if v is not None`) 不覆写
+
+**验证**: docker cp + restart, host=container md5 fb9f5c3..., curl 三接口实测落库 (sn=SN-T6-001, x=3.14, y=2.71, location='T6 测试位置'), capability 校验保留 ("BLE 信标 UUID 必填"测试通过).
+
+### Layer T5 真因 + 修法 (f98df4b + 07e29b9)
+
+**Issue T5 主体**: DeviceDrawer 缺 area_id (无 state/UI), 缺 sn (T6 已加 Excel 但 modal 缺), floor_id/indoor_pos_x_y form state 有但**模板没渲染** (死代码), 转正提示"转正后到详情抽屉设位置"流程断裂.
+
+**修法 1 (f98df4b, 5 改点)**:
+- props +areas / state +area_id+sn / watch 回填同步
+- 新增"位置归属" sect (area + floor + 位置描述 + SN + 室内坐标提示)
+- 删旧"设备位置"占位行 + onSetLocation 函数 + 不用的 MapPin import
+- payload +area_id+sn, **floor_id capability 解耦** (任何类型可绑楼层, 不再限 fixed_position)
+- CSS 替 .loc-link-btn/.loc-promote-hint → .loc-coord-hint, **回填**误删的 .pt-info-* 4 项
+
+**Issue T5 BugFix (07e29b9, 用户复测命中)**:
+- 现象: "编辑中没有标定位置设备的位置信息回显"
+- DB 实测: 4 条设备 area_id=NULL 但 floor_id=18, floor 18 自带 area_id=8
+- 真因链路: filteredFloors area_id 空时 return [] → NfSelect 找不到 floor option → 楼层框看着空白
+- 修法: editing 回显时反推 `_effArea = floor.area_id when !d.area_id && d.floor_id`
+- 副作用: 用户保存时 payload 带新 area_id, 顺手补脏数据 (无需 DB UPDATE 脚本)
+
+**验证**: f98df4b hash Devices-BWHINeVH md5 f29dfc8f.., 07e29b9 hash Devices-mx-_dGWY md5 2217c586..
+
+### Layer T12 真因 + 修法 (99edd71)
+
+**Issue T12**: 楼层标定页仅支持设备模式, 无法标记楼梯/电梯/出口/消防设施等参考物.
+
+**底盘红利**: 后端表 building_markers + 路由 4 端点 + 8 个 IconAsset (4 子类) **全部就绪**. T12 = 纯前端, 18 anchor patch 单文件 +426 -9.
+
+**顶层逻辑** (用户提问驱动): "图标是否以资源管理中配置的保持一致" — 是, 单一事实源.
+- 模板池数据 = `GET /api/icon-categories` + `GET /api/icon-assets` (与 IconAssetPicker.vue 同源)
+- 子类名/颜色不前端 hardcode, 来自 IconCategory 表过滤
+- 用户在 [图标资源管理] 页加 building_marker 类资源 → 标定页模板池实时反映
+
+**修法**: 18 个独立 anchor 替换/插入 (state/computed/handlers/template/CSS 5 块):
+- state +mode/iconCategories/iconAssets/buildingMarkers/collapsedGroups
+- computed +templateGroups (镜像 IconAssetPicker.filteredGroups) +bmImagePxStyle/bmInnerStyle
+- 7 个 handler: loadIconResources / loadBuildingMarkers / onAssetPointerDown / toggleGroup / onBmContextMenu / onBmEdit / onBmDelete
+- drag.kind/asset 字段扩展 (兼容旧 device 分支)
+- toolbar +模式 radio / aside 双模式条件渲染 / canvas +bm-marker 双层 / ctx +bm 分流 / confirm +bm 确认卡
+
+**复盘**: Python `b"中文"` 字面量 SyntaxError (T5 已踩同坑没固化). 修法: 全部 `str + .encode('utf-8')` helper, **`b"..."` 仅 ASCII**. 后续 patch 一律此模式.
+
+**验证**: hash DeviceMapView-CLHAY4XH md5 dceffc24.., bundle 含 building_marker / bm-template / 模式 / 建筑标识物 / /api/building-markers 五字符串.
+
+### Layer T13 真因 + 修法 (f9c9777 + ad6a0e6)
+
+**Issue T13 主体**: DeviceMapView.doCalibrate 仍是 alert 占位.
+
+**修法 1 (f9c9777)**: 不重抽 600 行 LocationModal (留 Sprint 2). 顺势用 T11 主战场 — doCalibrate 跳楼层标定页 + props 传 targetFloorId/highlightDeviceId, FloorCalibrationView watch + CSS @keyframes highlight-pulse-anim 红色脉冲 1.2s × 2.
+
+**Issue T13 BugFix (ad6a0e6, 用户 Playwright 复测命中两条 bug)**:
+
+复测现象: "设备视角点 [标定] → 不再 alert + 设备已分配楼层自动选 + 红色脉冲 — 以上两条没看到实现"
+
+Playwright 实测打靶证据 (3 轮取证):
+1. **hash 链路 OK**: index → DeviceMapView 新版, bundle 含期望字符串
+2. **race 实测**: 切设备视角 → 点标定 → mode 切到 floor + selectedFloorId 设到 'Default1' ✓ 但 blockTitle="请先选择楼层", floor.value=null ❌
+3. **highlight 时序实测** (race fix 后): markerCount t=200ms=0 / t=600ms+=4 ✓ 但 highlightCount=0 持续 3s ❌
+
+**双真因**:
+- #1 race: `watch(props.targetFloorId, immediate:true)` 在 onMounted loadAreas() 之前跑, areas=[] → onFloorChange() 找不到 floor 对象 → floor.value 留 null
+- #2 时序: `watch(props.highlightDeviceId)` 缺 immediate:true + 即使 watch 跑了, marker 还没渲染 → class 无法挂上
+
+**合并修法**: highlight 折进 applyTargetFloor 流, 在 onFloorChange 之后再 trigger:
+```js
+async function applyTargetFloor() {
+  if (!fid || areas.value.length === 0) return
+  if (selectedFloorId.value === fid && floor.value && floor.value.id === fid) {
+    triggerHighlight(did); return
+  }
+  selectedFloorId.value = fid
+  await onFloorChange()
+  triggerHighlight(did)  // floor + marker 都加载完才触发
+}
+watch(() => props.targetFloorId, applyTargetFloor, { immediate: true })
+watch(() => props.highlightDeviceId, applyTargetFloor)
+watch(() => areas.value.length, applyTargetFloor)
+```
+
+**Playwright 闭环验证 (t 序列硬证据)**:
+| t (ms) | markerCount | highlightCount | title              |
+|--------|-------------|----------------|--------------------|
+| 300    | 0           | 0              | loading            |
+| 800    | 4           | 1 ✓            | 1#定位天线 (87.19m, 70.96m) |
+| 1500   | 4           | 1              | 持续动画           |
+| 2200   | 4           | 1              | 持续动画           |
+| 3500   | 4           | 0              | 2.4s 后自动清 ✓    |
+
+**验证**: hash DeviceMapView-B4XjgFIM md5 42c37088.., 截图 t13_highlight_2dingweitianxian.png 存档.
+
+### Issue 3 验收 ✅ (DB + UI 双证据)
+
+**DB 实测**:
+```sql
+SELECT pt.id, pt.product_type, pt.name, pt.model, pt.icon_asset_id, ia.name AS icon_name
+FROM product_types pt LEFT JOIN icon_assets ia ON ia.id = pt.icon_asset_id
+WHERE pt.id IN (113, 121);
+-- 113 | 天线 | 智能室内蓝牙全向吸顶天线 | MA12       | 2 | 蓝牙天线
+-- 121 | 信标 | 蓝牙定位信标             | iBeacon-01 | 1 | iBeacon 信标
+```
+
+**UI 渲染验证** (Playwright 截图证据):
+- 设备视角表 `1/2/3#定位天线` → 📶 (icon_asset_id=2 蓝牙天线 ✅)
+- 设备视角表 `1/2/3#蓝牙信标` → 📡 (icon_asset_id=1 iBeacon 信标 ✅)
+- 同步映射到 T11 标定页 marker 渲染 (走同一 IconAsset 链路)
+
+### 派单决策 (全程 Opus 主线, 不派 Sonnet)
+
+按 `delegation_policy.md` 严格执行 — T6 派 Sonnet 替业务被回滚后, 写入血泪教训:
+- **老接口/老组件扩字段一律 Opus 主线**, 不派 Sonnet
+- T5/T12/T13 三个 task 都涉及多文件 / 多状态 / 多 watch 联动, 复杂度中高
+- T13 hotfix 涉及 race + 时序双修, 必须 Opus 拉通
+
+### 部署 hash 链路 (host = container 全链路一致)
+
+| commit  | 文件                   | hash                  | host md5      | container md5 |
+|---------|------------------------|-----------------------|---------------|---------------|
+| 8e69970 | app/routes/devices.py  | (后端)                | fb9f5c36..    | fb9f5c36..    |
+| f98df4b | DeviceDrawer.vue       | Devices-BWHINeVH      | f29dfc8f..    | f29dfc8f..    |
+| 07e29b9 | DeviceDrawer.vue       | Devices-mx-_dGWY      | 2217c586..    | 2217c586..    |
+| 99edd71 | FloorCalibrationView   | DeviceMapView-CLHAY4XH| dceffc24..    | dceffc24..    |
+| f9c9777 | DM + FCV               | DeviceMapView-BCMGff5s| c2848fd4..    | c2848fd4..    |
+| ad6a0e6 | FloorCalibrationView   | DeviceMapView-B4XjgFIM| 42c37088..    | 42c37088..    |
+
+### 复盘清单 (本期颗粒度纠偏 4 次)
+
+1. **T5 第 1 次** — build redeclaration: 原文件已有 floorOptions, 新加重定义. **教训**: patch 前全名 grep, 不只看模板用法.
+2. **T5 第 2 次** — CSS regex `.*?` + DOTALL 误吞 .pt-info-* 4 项 (产品规格面板模板还在用). **教训**: 改 CSS 必须 grep 模板确认 class 是否还在用 (`feedback_ui_class_with_css.md` 反面).
+3. **T12** — Python `b"中文"` 字面量 SyntaxError. **教训**: T5 patch 时已踩同坑, T12 重写脚本骨架 — 全部 `str + .encode('utf-8')` helper, `b"..."` 仅 ASCII. **后续 patch 一律此模式**.
+4. **T13** — race + highlight 时序双坑. **教训**: 顶层逻辑应该把"用户期望 X" 拆到时序级 (areas 加载是异步 + marker 渲染是 await 之后), 不能停在"watch 加 immediate". 用 Playwright t 序列实测取证, 不再凭推理修.
+
+### Sprint 1 真闭环 — 16/16 + Issue 3 ✅
+
+```
+T1-T11   数据底盘 + 后端 + T11 楼层标定主战场 (Layer A/B/C)
+T5      设备 modal Sprint 1 字段补齐 + 反推 BugFix
+T6      Excel 三接口 Sprint 1 字段增量
+T12     建筑标识物模式 + 模板池 + 双层 markers
+T13     doCalibrate 跳 T11 + 高亮 + race/时序 hotfix
+T14     设备视角兜底
+T15     DeviceMapStats 统计卡
+
+Issue 3  product_type 113/121 icon_asset_id 已绑 ✅
+```
+
+**存量痛点全清**:
+- alert 占位 0 处 ✅ (T13 收口)
+- 死代码 0 处 ✅ (T5 显式渲染)
+- 数据底盘单一事实源 ✅ (T12 IconResource 同源)
+- icon_asset 关联 100% (核心 product_type) ✅ (Issue 3)
+
+防 compact 后丢上下文, 全部归档. 下一步 Sprint 2 启动: 室外 GPS / 蓝牙节点 / 已标定全览 三模式 + DeviceLocateDialog 真抽组件 (T13 留的债).
+
+---
+
 ## 2026-05-03 Layer A/B/C 三层闭环 — 设备地图 7 大需求一锅交付 (10 commits)
 
 **抓手**: 用户列出 7 大需求 (#1-7), 跨数据底盘 + T11 UX + 增量功能 三个层次. 顶层设计颗粒度: 分 3 Layer 拉通对齐, 不一锅端. owner 意识: 改完发现底层数据不对会返工, 数据底盘必须先扎实.
