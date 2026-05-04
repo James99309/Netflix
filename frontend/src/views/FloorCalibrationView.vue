@@ -17,7 +17,7 @@
       <div class="tb-group">
         <label class="tb-label">楼层:</label>
         <NfSelect v-model="selectedFloorId" :options="floorSelectOptions"
-                  placeholder="— 选择楼层 —" @change="onFloorChange" />
+                  placeholder="— 选择楼层 —" />
       </div>
 
       <!-- T12: 模式切换 -->
@@ -442,6 +442,11 @@ const floorSelectOptions = computed(() => {
     }
   }
   return opts
+})
+
+// NfSelect v-model 替 @change — 监听 selectedFloorId 变化触发 onFloorChange
+watch(selectedFloorId, async (newVal) => {
+  if (newVal) await onFloorChange()
 })
 const floor = ref(null)             // 当前楼层完整对象
 const imageUrl = ref(null)          // Blob object URL
