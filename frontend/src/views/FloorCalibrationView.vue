@@ -49,6 +49,10 @@
           <input type="checkbox" v-model="showCalibrated" />
           显示已标定 ({{ calibrated.length }})
         </label>
+        <label class="tb-checkbox">
+          <input type="checkbox" v-model="showBeacons" />
+          显示蓝牙锚点 ({{ bleAnchors.length }})
+        </label>
       </div>
 
       <!-- Layer C: 聚合开关 + 阈值 -->
@@ -225,6 +229,15 @@
               <div class="cluster-inner" :style="clusterInnerStyle">{{ c.count }}</div>
             </div>
           </template>
+          <!-- Phase C: BLE 锚点 overlay (蓝色波纹) -->
+          <div v-for="ba in bleAnchors" :key="'ble-' + ba.id"
+               class="ble-anchor-marker"
+               :style="markerImagePxStyle(ba)"
+               :title="ba.name + ' (' + (ba.product_type_id === 113 ? '天线' : '信标') + ')'">
+            <div class="ble-anchor-pulse"></div>
+            <div class="ble-anchor-core"></div>
+          </div>
+
           <!-- T12: 建筑标识物 markers -->
           <div
             v-for="bm in buildingMarkers"
@@ -423,7 +436,11 @@ const mode = ref('device')                  // 'device' | 'building_marker'
 const iconCategories = ref([])              // 全部 IconCategory (含 device/system)
 const iconAssets = ref([])                  // 全部 IconAsset (单一事实源, 与 IconResource 管理页同源)
 const buildingMarkers = ref([])             // 当前楼层已落 markers
-const collapsedGroups = ref({})             // {[catId]: true} 折叠状态
+const collapsedGroups = ref({})
+
+// Phase C: BLE 锚点 overlay
+const showBeacons = ref(false)
+const BLE_PRODUCT_IDS = [113, 121]             // {[catId]: true} 折叠状态
 
 // T13: 高亮 marker (从 doCalibrate 跳来时点亮 2s 引导用户)
 const highlightId = ref(null)
@@ -555,6 +572,12 @@ const templateGroups = computed(() => {
     .filter(g => g.items.length > 0)
 })
 const tplTotal = computed(() => templateGroups.value.reduce((s, g) => s + g.items.length, 0))
+
+// Phase C: BLE 锚点列表 (filter calibrated by product_type_id)
+const bleAnchors = computed(() => {
+  if (!showBeacons.value || !floor.value) return []
+  return calibrated.value.filter(d => BLE_PRODUCT_IDS.includes(d.product_type_id))
+})
 
 // T12: building_marker 米 → 像素 样式 (镜像 markerImagePxStyle)
 function bmImagePxStyle(bm) {
@@ -1763,5 +1786,30 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 .marker.highlight-pulse .marker-inner {
   border-color: #dc2626 !important;
   box-shadow: 0 0 12px rgba(220, 38, 38, 0.8);
+}
+
+/* Phase C: BLE 锚点 overlay (蓝色波纹) */
+.ble-anchor-marker {
+  position: absolute;
+  width: 28px; height: 28px;
+  transform: translate(-50%, -50%);
+  z-index: 25;
+  pointer-events: none;
+}
+.ble-anchor-pulse {
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  background: rgba(33, 150, 243, 0.35);
+  animation: ble-pulse-ring 1.8s ease-out infinite;
+}
+.ble-anchor-core {
+  position: absolute; inset: 8px;
+  border-radius: 50%;
+  background: #2196F3;
+  box-shadow: 0 0 12px rgba(33, 150, 243, 0.7);
+}
+@keyframes ble-pulse-ring {
+  0%   { transform: scale(0.6); opacity: 0.85; }
+  100% { transform: scale(1.8); opacity: 0; }
 }
 </style>

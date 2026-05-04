@@ -191,15 +191,100 @@
       </div>
     </div>
 
-    <!-- beacon/overview 占位 (留 Phase C/D) -->
+    <!-- 模式 D: 蓝牙节点 (Phase C) -->
+    <div v-else-if="mode === 'beacon'" class="beacon-mode">
+      <div class="beacon-stats">
+        <div class="bs-card">
+          <span class="bs-label">全部锚点</span>
+          <span class="bs-value">{{ beaconStats.total }}</span>
+        </div>
+        <div class="bs-card">
+          <span class="bs-label">已标定</span>
+          <span class="bs-value bs-ok">{{ beaconStats.calibrated }}</span>
+        </div>
+        <div class="bs-card">
+          <span class="bs-label">未标定</span>
+          <span class="bs-value bs-warn">{{ beaconStats.uncalibrated }}</span>
+        </div>
+        <div class="bs-card">
+          <span class="bs-label">类别</span>
+          <span class="bs-value bs-mini">天线 / 信标</span>
+        </div>
+      </div>
+      <div class="beacon-tip">
+        <strong>说明:</strong> BLE 锚点是已知位置的信号源, 用于辅助室内定位算法.
+        点击锚点行可调整位置 (复用统一定位 dialog).
+      </div>
+      <div class="table-wrap">
+        <table v-if="beaconDevices.length > 0" class="device-table">
+          <thead>
+            <tr>
+              <th>图标</th>
+              <th>锚点名</th>
+              <th>类型</th>
+              <th>项目</th>
+              <th>区域 · 楼层</th>
+              <th>室内 (X, Y) 米</th>
+              <th>GPS</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="d in beaconDevices" :key="d.id">
+              <td>
+                <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="28" :color="d.display_color" />
+                <span v-else class="no-icon">📡</span>
+              </td>
+              <td class="td-name">{{ d.name }}</td>
+              <td>
+                <span class="beacon-type-badge" :class="d.product_type_id === 113 ? 'bt-antenna' : 'bt-beacon'">
+                  {{ beaconTypeLabel(d) }}
+                </span>
+              </td>
+              <td class="td-muted">{{ d.project_name || '—' }}</td>
+              <td class="td-muted">
+                <template v-if="d.floor_name">
+                  <span v-if="d.area_name">{{ d.area_name }} · </span>{{ d.floor_name }}
+                </template>
+                <template v-else>—</template>
+              </td>
+              <td class="td-muted td-num">
+                <template v-if="d.indoorPos">
+                  ({{ d.indoorPos[0].toFixed(2) }}, {{ d.indoorPos[1].toFixed(2) }})
+                </template>
+                <template v-else>—</template>
+              </td>
+              <td class="td-muted td-num">
+                <template v-if="d.pos">
+                  {{ d.pos[0].toFixed(5) }}, {{ d.pos[1].toFixed(5) }}
+                </template>
+                <template v-else>—</template>
+              </td>
+              <td>
+                <span class="badge" :class="'badge-' + (d.calibration_status || 'untagged')">
+                  {{ calibrationLabel(d.calibration_status) }}
+                </span>
+              </td>
+              <td>
+                <button class="action-btn" @click="locateDlg && locateDlg.open(d)">编辑位置</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else-if="!beaconLoading" class="empty-state">
+          <p>暂无蓝牙锚点设备</p>
+          <p class="empty-hint">(在产品库添加 product_type_id IN (113, 121) 的设备)</p>
+        </div>
+        <div v-else class="empty-state">加载中...</div>
+      </div>
+    </div>
+
+    <!-- overview 占位 (留 Phase D) -->
     <div v-else class="placeholder-content">
       <p>设备地图模块 - Sprint 2 进行中</p>
       <p>当前模式: <strong>{{ modeLabel }}</strong></p>
-      <p style="color:#666;font-size:14px;">完整 UI 将在 Sprint 2 Phase C/D 中实现</p>
-      <ul style="text-align:left;display:inline-block;color:#666;font-size:13px;">
-        <li>Phase C: 蓝牙节点 (BLE 锚点) 双视图</li>
-        <li>Phase D: 已标定全览 (跨楼层)</li>
-      </ul>
+      <p style="color:#666;font-size:14px;">已标定全览 模式将在 Phase D 实现</p>
     </div>
 
     <IconManagerDrawer v-model:visible="iconDrawerOpen" />
@@ -230,6 +315,11 @@ const outdoorMapEl = ref(null)
 let outdoorMap = null
 let outdoorMarkerObjs = []
 const locateDlg = ref(null)
+
+// ── Phase C: 蓝牙节点 (BLE 锚点) ──
+const BLE_PRODUCT_IDS = [113, 121]   // 113=天线, 121=信标 (capability ble_locator)
+const beaconDevices = ref([])
+const beaconLoading = ref(false)
 
 // ── T15: 统计卡 ──────────────────────────────────────────
 const stats = ref({ total: 0, tagged: 0, untagged: 0, rate: 0 })
@@ -460,6 +550,33 @@ async function onLocateSaved(deviceId) {
   await initOutdoorMap()
 }
 
+// ── Phase C: BLE 锚点 handlers ──
+async function loadBeaconDevices() {
+  beaconLoading.value = true
+  try {
+    const r = await api.get('/api/devices/positionable')
+    const all = r.items ?? []
+    beaconDevices.value = all.filter(d => BLE_PRODUCT_IDS.includes(d.product_type_id))
+  } catch (e) {
+    console.error('beacon devices load error', e)
+    beaconDevices.value = []
+  } finally {
+    beaconLoading.value = false
+  }
+}
+
+function beaconTypeLabel(d) {
+  return d.product_type_id === 113 ? '天线' : (d.product_type_id === 121 ? '信标' : '未知')
+}
+
+const beaconStats = computed(() => {
+  const total = beaconDevices.value.length
+  const calibrated = beaconDevices.value.filter(d =>
+    ['indoor', 'outdoor', 'both'].includes(d.calibration_status)
+  ).length
+  return { total, calibrated, uncalibrated: total - calibrated }
+})
+
 // T11 子组件保存标定后, 顶部 stats 同步刷新
 async function onCalibrated() {
   await loadStats()
@@ -496,6 +613,9 @@ onMounted(async () => {
       initOutdoorMap()
     } else if (oldV === 'outdoor') {
       destroyOutdoorMap()
+    }
+    if (v === 'beacon' && beaconDevices.value.length === 0) {
+      loadBeaconDevices()
     }
   }, { immediate: true })
 })
@@ -694,6 +814,41 @@ onMounted(async () => {
   background: var(--primary, #1976D2); color: #fff;
   font-size: 18px;
 }
+
+/* ── Phase C: 蓝牙节点模式 ───────────────────── */
+.beacon-mode {}
+.beacon-stats {
+  display: flex; gap: 12px; margin-bottom: 16px;
+}
+.bs-card {
+  flex: 1; background: var(--white, #fff);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: var(--radius-md, 6px); padding: 12px 16px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.bs-label { font-size: 12px; color: var(--text-3, #999); }
+.bs-value { font-size: 22px; font-weight: 600; color: var(--text, #333); }
+.bs-value.bs-ok { color: #2E7D32; }
+.bs-value.bs-warn { color: #E68A00; }
+.bs-value.bs-mini { font-size: 14px; font-weight: 500; }
+
+.beacon-tip {
+  background: #E8F4FD; color: #1565C0;
+  border-left: 3px solid #1976D2;
+  padding: 10px 14px; border-radius: 4px;
+  font-size: 13px; line-height: 1.6;
+  margin-bottom: 16px;
+}
+.beacon-tip strong { font-weight: 600; }
+
+.beacon-type-badge {
+  display: inline-block; padding: 2px 10px; border-radius: 10px;
+  font-size: 11px; font-weight: 500;
+}
+.beacon-type-badge.bt-antenna { background: #FFF3E0; color: #E65100; }
+.beacon-type-badge.bt-beacon { background: #E1F5FE; color: #0277BD; }
+
+.td-num { font-family: var(--font-num, monospace); }
 
 /* ── 其他模式占位 ─────────────────────────────── */
 .placeholder-content {
