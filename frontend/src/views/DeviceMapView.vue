@@ -153,7 +153,7 @@
     </div>
 
     <!-- 模式 A 楼层标定 (T11) -->
-    <FloorCalibrationView v-else-if="mode === 'floor'" @calibrated="onCalibrated" />
+    <FloorCalibrationView v-else-if="mode === 'floor'" :target-floor-id="targetFloorId" :highlight-device-id="highlightDeviceId" @calibrated="onCalibrated" />
 
     <!-- 其他模式占位 (outdoor/beacon/overview) -->
     <div v-else class="placeholder-content">
@@ -161,8 +161,7 @@
       <p>当前模式: <strong>{{ modeLabel }}</strong></p>
       <p style="color:#666;font-size:14px;">完整 UI 将在后续 task 中实现</p>
       <ul style="text-align:left;display:inline-block;color:#666;font-size:13px;">
-        <li>T12 模式 A 楼层标定 (建筑标识物模式)</li>
-        <li>T13 抽 DeviceLocationDialog 共用组件</li>
+        <li>Sprint 2: 室外 GPS / 蓝牙节点 / 已标定全览三模式落地</li>
       </ul>
     </div>
 
@@ -179,6 +178,9 @@ import FloorCalibrationView from './FloorCalibrationView.vue'
 
 // ── 全局状态 ─────────────────────────────────────────────
 const mode = ref('floor')
+// T13: doCalibrate 跳楼层标定页时携带的目标楼层 + 高亮设备
+const targetFloorId = ref(null)
+const highlightDeviceId = ref(null)
 const iconDrawerOpen = ref(false)
 
 // ── T15: 统计卡 ──────────────────────────────────────────
@@ -303,13 +305,11 @@ async function onCalibrated() {
 }
 
 function doCalibrate(device) {
-  // T13 占位: 拖拽 + 弹窗两种标定方式留待下一阶段实现
-  const msg = '【标定 ' + device.name + '】\n\n' +
-    '此功能将在下一阶段 (T13) 实现, 提供两种标定方式:\n' +
-    '  • 模式 A 楼层标定: 拖动设备 marker 到楼层图位置\n' +
-    '  • 模式 B 弹窗标定: 选区域→楼层→点选坐标\n\n' +
-    '【临时方案】进 [设备管理] 页面, 找到此设备, 点行操作 [设备定位] 按钮即可标定室内/室外坐标。'
-  alert(msg)
+  // T13: 跳 T11 楼层标定页, 自动定位楼层 + 高亮该设备
+  // 设备无 floor_id 时仍切 mode (用户可手选楼层后拖)
+  targetFloorId.value = device.floor_id || null
+  highlightDeviceId.value = device.id || null
+  mode.value = 'floor'
 }
 
 // ── modeLabel (非设备模式用) ─────────────────────────────

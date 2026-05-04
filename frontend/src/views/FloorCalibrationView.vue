@@ -198,6 +198,7 @@
                 'is-editing': editingId === m.id,
                 'is-following': editingId === m.id && following,
                 'inactive': mode !== 'device',
+                'highlight-pulse': highlightId === m.id,
               }"
               :style="markerImagePxStyle(m)"
               :title="markerTitle(m)"
@@ -394,6 +395,12 @@ import { ChevronDown } from 'lucide-vue-next'
 import { fitTransform, screenToMeters, screenToContainer, zoomAtPoint } from '../utils/floor-coords.js'
 
 const router = useRouter()
+const props = defineProps({
+  // T13: doCalibrate 跳来时的目标楼层 + 高亮设备 (可选)
+  targetFloorId: { type: [Number, null], default: null },
+  highlightDeviceId: { type: [Number, null], default: null },
+})
+
 const emit = defineEmits(['calibrated'])
 const projectStore = useProjectStore()
 
@@ -417,6 +424,10 @@ const iconCategories = ref([])              // 全部 IconCategory (含 device/s
 const iconAssets = ref([])                  // 全部 IconAsset (单一事实源, 与 IconResource 管理页同源)
 const buildingMarkers = ref([])             // 当前楼层已落 markers
 const collapsedGroups = ref({})             // {[catId]: true} 折叠状态
+
+// T13: 高亮 marker (从 doCalibrate 跳来时点亮 2s 引导用户)
+const highlightId = ref(null)
+let highlightTimer = null
 
 const pending = ref([])             // 未标定 (本楼层未标定 + 项目内未分楼层)
 const calibrated = ref([])          // 本楼层已标定
@@ -1177,6 +1188,25 @@ onBeforeUnmount(() => {
   document.removeEventListener('mousemove', onEditFollowMove)
 })
 
+// T13: props.targetFloorId 变化 → 自动选该楼层
+watch(() => props.targetFloorId, async (fid) => {
+  if (fid && fid !== selectedFloorId.value) {
+    selectedFloorId.value = fid
+    await onFloorChange()
+  }
+}, { immediate: true })
+
+// T13: props.highlightDeviceId 变化 → 触发高亮动画 (2s)
+watch(() => props.highlightDeviceId, (did) => {
+  if (!did) return
+  highlightId.value = did
+  if (highlightTimer) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => {
+    highlightId.value = null
+    highlightTimer = null
+  }, 2400)
+})
+
 // 项目切换 → 重新拉 areas, 清空当前楼层
 watch(() => projectStore.currentProjectId, async () => {
   selectedFloorId.value = null
@@ -1699,4 +1729,28 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 /* T12: 右键菜单 危险项 */
 .ctx-item.ctx-danger { color: #dc2626; }
 .ctx-item.ctx-danger:hover { background: #fef2f2; }
+
+/* T13: 高亮脉冲动画 (doCalibrate 跳来时点亮 marker 2.4s) */
+@keyframes highlight-pulse-anim {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0);
+    transform: translate(-50%, -50%) scale(1);
+  }
+  20% {
+    box-shadow: 0 0 0 14px rgba(220, 38, 38, 0.55);
+    transform: translate(-50%, -50%) scale(1.18);
+  }
+  60% {
+    box-shadow: 0 0 0 22px rgba(220, 38, 38, 0);
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+}
+.marker.highlight-pulse {
+  z-index: 50;
+  animation: highlight-pulse-anim 1.2s ease-out 2;
+}
+.marker.highlight-pulse .marker-inner {
+  border-color: #dc2626 !important;
+  box-shadow: 0 0 12px rgba(220, 38, 38, 0.8);
+}
 </style>
