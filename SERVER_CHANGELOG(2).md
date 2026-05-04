@@ -14,6 +14,77 @@
 
 ---
 
+## 2026-05-04 Sprint 2 修正版 — 彻底删除 [蓝牙节点] + [已标定全览] (-3 commits)
+
+**抓手**: 用户拍板下线两个 Phase, 不只关 tab, 全清代码 + 入口 + CSS + 文件 + 历史. 顶层逻辑: 这两 Phase 在用户业务上属于 over-engineering, Sprint 2 最终交付收窄到 A+B (DeviceLocateDialog 抽组件 + outdoor GPS).
+
+### Commit 链 (3 commits)
+
+```
+99b2fdd  Revert "feat(sprint2-D): 已标定全览模式 + FloorOverviewPanel 抽组件"
+         -430 行 (含删 FloorOverviewPanel.vue 145 行文件)
+
+f412450  Revert "feat(sprint2-C): BLE 锚点双视图"
+         -210 行 (DMV + FCV 两处复原)
+
+0faa83c  feat(sprint2-cleanup): 彻底删除 [蓝牙节点] 和 [已标定全览] 模块
+         -20 行 残留 (Sprint 2 之前就在的占位 tab + placeholder div + modeLabel + CSS)
+```
+
+### 残留清理 (revert 不能覆盖的部分)
+
+revert 仅撤销 commit 中的改动. 但 [蓝牙节点] / [已标定全览] tab 按钮在 Sprint 2 之前就埋了占位 (line 51-52 of original), revert 后还在. 必须二刀手动清:
+
+- Tab 按钮: `<button mode='beacon'>蓝牙节点</button>` + `<button mode='overview'>已标定全览</button>` 全删
+- v-else placeholder div (引用 "Phase C/D 中实现" 已过时)
+- modeLabel computed 的 `beacon: '蓝牙节点'` + `overview: '已标定全览'` key
+- `.placeholder-content` CSS (无 v-else 调用即孤儿)
+
+### Sprint 2 最终态 (修正)
+
+```
+Phase A   抽 DeviceLocateDialog 真组件 (T13 留的债 ✓)         commit 26f7c5f
+Phase B   outdoor GPS 模式真落地 (Amap + 双面板 + dialog 复用)   commit 4469954
+─────────────────────────────────────────
+Phase C   BLE 锚点双视图                                       (已下线)
+Phase D   已标定全览                                           (已下线)
+```
+
+3 tab (楼层标定 / 设备视角 / 室外 GPS), 从原 5 tab 缩到 3.
+
+### 文件清单 (Sprint 2 最终)
+
+| 文件 | 改动 | 备注 |
+|---|---|---|
+| frontend/src/components/DeviceLocateDialog.vue | 新增 742 行 | Phase A 抽出, outdoor marker click 复用 |
+| frontend/src/views/Devices.vue | 2131 → 1413 (-718) | Phase A 死代码切除 |
+| frontend/src/views/DeviceMapView.vue | 450 → 683 (+233) | Phase B outdoor + cleanup 后净增 |
+| frontend/src/views/FloorCalibrationView.vue | 1767 (无变化) | Sprint 1 终态 |
+| frontend/src/components/FloorOverviewPanel.vue | (已删) | Phase D revert 删除 |
+
+净增 ~257 行 (vs 之前的 ~866), Devices.vue 减肥 33% 不变.
+
+### 部署 hash
+
+- DeviceMapView-C2BAvp6p.js  md5 `2356fdc38e2264d10461d3e64f83937b`  host=container ✓
+- index-BX6s1nhX.js          md5 `f87056525f2b0ef1c2c840471eb36ce2`  host=container ✓
+
+Bundle grep `beacon|overview|蓝牙节点|已标定全览|FloorOverviewPanel|ble-anchor|placeholder-content` = **0 命中**.
+
+### 颗粒度: revert + 二刀清残留
+
+**真因**: revert 是 atomic 但只覆盖原 commit 的 diff, Sprint 2 之前埋下的占位代码 (tab 按钮等) 不在 revert 范围. 不二刀清就会留 ghost 入口 (用户点了什么也不显示).
+
+**修法**: revert + 全文 grep 残留关键词 + 二刀 patch + 0 命中验证.
+
+### owner 意识
+
+用户说"彻底删除", 意思是连 tab 入口都不要看到, 不是改 mode router. 颗粒度对齐: 全删才叫闭环.
+
+下一步: 上一 entry "Sprint 2 真闭环 4 commits" (63015db) 历史不准确, 但不 amend 既往 commit (按 git safety rule). 本 entry 作为修正记录, 阅读时倒序看到本 entry 即知最新状态.
+
+---
+
 ## 2026-05-04 Sprint 2 真闭环 — outdoor GPS / BLE 锚点 / 全览 三模式 + DeviceLocateDialog 真抽组件 (4 commits)
 
 **抓手**: 承接 Sprint 1 16/16 + Issue 3 (commit 08f863a). DeviceMapView 已埋 4 mode 占位 (`device` / `outdoor` / `beacon` / `overview`), 仅 device 模式落地. T13 hotfix 留下"600 行 LocationModal 抽组件"的债. Sprint 2 4 task 一锅闭环, 4 commits 4 文件改动 (新增 2 + 修改 2).
