@@ -14,6 +14,88 @@
 
 ---
 
+## 2026-05-05 4c00053 Sprint 2.3 — 设备白名单 4 项拉通 (operator/oplog/编辑/字段)
+
+**抓手**: 用户测设备白名单转回管理后台界面, 4 项痛点 1 commit 一锅端: ① 操作记录显示账户ID `user:1` 不友好+刷新看到一堆"重复"老记录; ② 设备详情区域/楼层信息常显 "—" 即便地图标定过; ③ 设备编辑打开时产品型号字段被静默清空; ④ 设备地图"备注"和设备管理"位置描述"是不同字段, 用户不理解.
+
+### 真因速览 (4 个 issue 都是冰山, 都跨 2-3 层)
+
+#### I1 — 操作人员显示账户ID + 刷新"重复"
+
+- 真因 A: 后端 `_current_user_label()` 写死 `f'user:{uid}'`, 写日志时不查 User 表
+- 真因 B: 同设备短时间多次 PUT 都 INSERT 一条 op_log (eg. 10 分钟内同"2#定位天线" 5 条 update)
+- 修法: A 改查 `User.realname || account`; B 后端 SELECT 时 30s 窗口相邻去重 + `collapsed_count` 字段返给前端
+
+#### I2 — 设备详情区域/楼层显示空 (3 层冰山)
+
+- 真因 A (写入侧): FloorCalibrationView 标定 PUT 只传 `floor_id` 不传 `area_id`, DB 历史 area_id 留空
+- 真因 B (读取侧): DeviceDetailDrawer `floorName` computed 短路 `if (!area_id || !floor_id) return ''`, 即便 floor_id 有值, 没 area_id 也不显
+- 真因 C (后端兜底缺): `Device.to_dict()` 直接返 raw `area_id`, 没 floor 反推
+- 修法 (3 处都改才闭环):
+  1. 写入侧 FloorCalibrationView 3 处 PUT 加 `area_id: getAreaIdByFloorId(floor.value.id)`
+  2. 读取侧 floorName/areaName 解短路 + floor → area 反推
+  3. 后端 Device.to_dict() 加 `_eff_area_id()` helper, area_id 空时查 Floor 反推
+  4. DB 一次性 backfill: `UPDATE devices SET area_id=f.area_id FROM floors f WHERE devices.floor_id=f.id AND devices.area_id IS NULL`. 实测回填 3 行 (10844/10845/测试转正)
+
+#### I3 — 编辑打开产品型号被清空 (race condition)
+
+- 真因: DeviceDrawer init 时 `form.value = { type: d.type, product_type_id: d.product_type_id, ... }` 整体替换触发 watch type, watch 内 `form.value.product_type_id = ''` (filtered.length !== 1) 把刚赋的清掉
+- UI 现象: NfSelect `:disabled="!!editing"` 看着 disabled 但底下 product_type_id 已空, PUT 必丢字段
+- 修法: watch 加 `if (props.editing) return` 门控, 编辑模式下 product_type_id 已从 device 取, 不再重置
+
+**教训沉淀**: Vue watch 组合 reactive 整体替换时, 所有依赖字段都会触发. 编辑模式不能把 watch 当"用户操作触发"用 — 必须区分初始化 vs 用户交互.
+
+#### I4 — 设备字段 remark vs location_desc 拉通
+
+- 现状: 两个字段并存. `device.location` (API location_desc, varchar 200) 用于"位置描述"; `device.remark` (varchar 255) 用于地图标定备注. 用户不理解为何同一设备两份位置文本
+- 用户拍板: 全部"备注"改"位置描述", 共用 `location_desc` 一个字段
+- 改造范围 (端到端 6 处):
+  1. FloorCalibrationView marker 下气泡 `m.remark` → `m.location_desc`
+  2. infoCard `device.notes` → `device.location_desc` (顺手修一个潜在 bug, notes 字段后端不返回, 永远为空)
+  3. confirm card label "备注" → "位置描述", v-model `confirm.remark` → `confirm.location_desc`
+  4. 右键菜单 [修改备注] → [修改位置描述] (设备 + 标识物 都改文案, 字段层面 device 改 location_desc, bm 仍用 notes 字段)
+  5. saveConfirm payload `remark` → `location_desc`, 乐观更新 create + update 两分支同步
+  6. onCtxDeviceEditRemark prompt + PUT 字段 + showToast 文案
+- DB 一次性迁移: `UPDATE devices SET location = remark WHERE remark 有值 AND location 空 AND deleted_at IS NULL`
+
+### 验证证据
+
+| 抓手 | 取证 |
+|---|---|
+| operator 改名 | `User.query.get(1).realname='管理员'`, helper 返 `'管理员'` (新 PUT 触发后才生效, 历史 op_log 保留 user:1) |
+| 30s 去重 | 后端 SELECT 后 Python 端 dedup, 同 device+action+result 折叠 |
+| Device.to_dict | id 10845: `area_id=8 floor_id=18 location_desc='2#定位天线'` (反推 + 迁移双重生效) |
+| DB migration 启动日志 | `[migrate] Sprint 2.3: device.area_id backfill + location<-remark done (area_id rows: 3)` |
+| host=container md5 | DeviceMapView-CiyB5Qda.js: 02483dbe... 一致 |
+
+### 部署链路
+
+`make build-fe` → `docker cp dist/.` (frontend) + `docker cp app/__init__.py + routes/devices.py + models/device.py` (backend, 容器 baked image 必须 cp 不能依赖 bind mount) → `docker restart`. 启动日志确认 Sprint 2.3 migration 执行成功 (3 行 area_id 回填).
+
+### 颗粒度纠偏沉淀 (本期 2 次)
+
+1. **patch script 中插 helper 找 'def to_dict(' 第 1 处** — 命中 ProductType 而非 Device, helper 错插. 修法: 必须先定位 `class Device(db.Model):` 再找该范围内 to_dict
+2. **容器 baked image, backend 改了不 cp 不生效** — 第一次 restart 没看到 Sprint 2.3 migrate log, 一查发现容器内 `/app/app/__init__.py` 还是老版本. memory 里 deploy_verify 一直强调 "host=container md5 双验" 但只针对 frontend dist, **backend 也得 docker cp**. 顶层设计应该把 deploy 流程做成 makefile target, 一条命令同步前+后端 + restart, 不靠人工记忆.
+
+### 文件变动 (1 commit, 6 文件, +142/-30)
+
+| 文件 | 改动 |
+|---|---|
+| app/__init__.py | +20 (Sprint 2.3 启动迁移块) |
+| app/models/device.py | +13 (`_eff_area_id` helper + to_dict 反推) |
+| app/routes/devices.py | +44 (operator User 表查询 / 30s 去重 SQL+Python / PUT floor→area 反推) |
+| frontend/src/components/DeviceDetailDrawer.vue | +18 (floorName/areaName 解短路 + 反推) |
+| frontend/src/components/DeviceDrawer.vue | +1 (watch editing 门控) |
+| frontend/src/views/FloorCalibrationView.vue | +52/-40 (6 处 remark→location_desc + 文案 + 3 处 area_id PUT + getAreaIdByFloorId helper) |
+
+### 下一步候选
+
+- frontend 设备列表 (Devices.vue) 还是显示 `remark` 字段? grep 一遍是否需要切到 location_desc — **TODO 用户驱动**
+- op log 加 `collapsed_count` 字段, 前端如何展示 (eg. "× 3次") — 现版本前端不知道这个字段, 显示和单条无差别. **TODO 待用户反馈是否需要前端可视化**
+- DB.devices.remark 列保留作历史, 不再写入. 若长期不用可考虑迁数据 + drop 列 (Sprint 后期重构再处理)
+
+---
+
 ## 2026-05-04 Sprint 2.2 — 楼层标定页 UX 拉通 (8 commits, FloorCalibrationView 1767→2104)
 
 **抓手**: 用户在 IconManagerDrawer polish (commit 0f3a5ad) 之后转向楼层标定页. 用户痛点 3 大类: ① 控件风格不统一 ② 标识物 UX 与设备割裂 ③ 备注/取消标定/编辑能力缺失. 一周累计 8 commits 把 FloorCalibrationView.vue 从 1767 行扩到 ~2104 行 (+337), 设备 + 标识物两类 marker UX 完全拉通.
