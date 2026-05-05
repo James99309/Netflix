@@ -78,10 +78,9 @@ def _validate_device_by_capabilities(data, current_device=None):
             return (f'设备能力为移动定位 (mobile_position), 不能填写室内固定位置 indoor_pos. '
                     f'对讲机等设备的位置由蓝牙 SDK 实时计算', 400)
 
-    # 规则 2: fixed_position + floor_id 时必须有 indoor_pos
-    if 'fixed_position' in caps and floor_id:
-        if indoor_x is None or indoor_y is None:
-            return (f'设备能力为固定位置 (fixed_position), 关联了楼层但未提供 indoor_pos 米点', 400)
+    # 规则 2 (移除): fixed_position 设备允许 floor_id 单独存在 (待标定状态),
+    # indoor_pos 由楼层标定页后续拖拽设置 — 与前端 DeviceDrawer 渐进流程对齐.
+    # 正向约束 (indoor_pos 必填 floor_id) 由 _validate_indoor_floor 已做.
 
     # 规则 3: ble_locator -> major + minor 必填
     if 'ble_locator' in caps:
