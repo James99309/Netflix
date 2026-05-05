@@ -48,23 +48,16 @@
         </div>
       </div>
 
-      <!-- T12: 模式切换 -->
+      <!-- 图层显隐 (设备 + 标识物 同图层显示, 复选框控制) -->
       <div class="tb-group" v-if="floor && floor.scale">
-        <span class="tb-label">模式:</span>
-        <label class="tb-radio">
-          <input type="radio" value="device" v-model="mode" />
-          设备
+        <span class="tb-label">显示:</span>
+        <label class="tb-checkbox">
+          <input type="checkbox" v-model="showDevicesLayer" />
+          设备 ({{ calibrated.length }})
         </label>
-        <label class="tb-radio">
-          <input type="radio" value="building_marker" v-model="mode" />
+        <label class="tb-checkbox">
+          <input type="checkbox" v-model="showBuildingMarkersLayer" />
           建筑标识物 ({{ buildingMarkers.length }})
-        </label>
-      </div>
-
-      <div class="tb-group" v-if="floor && floor.scale">
-        <label class="tb-label">
-          <input type="checkbox" v-model="showCalibrated" />
-          显示已标定 ({{ calibrated.length }})
         </label>
       </div>
 
@@ -104,107 +97,104 @@
     <div class="cal-body">
       <!-- 左侧: T12 双模式 (设备 / 建筑标识物模板池) -->
       <aside class="pending-pane">
-      <!-- mode=device: 双 Tab — 本楼层 / 未分配 -->
-      <template v-if="mode === 'device'">
-        <div v-if="!floor" class="pane-empty">先选择楼层</div>
-        <template v-else>
-          <div class="pane-tabs">
-            <button class="pane-tab" :class="{ active: activeListTab === 'floor' }"
-                    @click="activeListTab = 'floor'" type="button">
-              本楼层 <span class="count-badge">{{ floorListItems.length }}</span>
-            </button>
-            <button class="pane-tab" :class="{ active: activeListTab === 'unassigned' }"
-                    @click="activeListTab = 'unassigned'" type="button">
-              未分配 <span class="count-badge">{{ unassignedListItems.length }}</span>
-            </button>
-          </div>
-
-          <!-- Tab 1: 本楼层 -->
-          <template v-if="activeListTab === 'floor'">
-            <div v-if="floorListItems.length === 0" class="pane-empty">本楼层暂无设备</div>
-            <ul v-else class="pending-list">
-              <li
-                v-for="d in floorListItems" :key="d.id"
-                class="pending-item"
-                :class="{
-                  'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id,
-                  'is-calibrated': d._calibrated,
-                }"
-                @pointerdown="onPendingPointerDown(d, $event)"
-              >
-                <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
-                <span v-else class="pending-icon-empty">📍</span>
-                <div class="pending-info">
-                  <div class="pending-name">{{ d.name }}</div>
-                  <div class="pending-meta">
-                    {{ d.type || d.device_type || '—' }}
-                    <span class="status-chip" :class="d._calibrated ? 'chip-ok' : 'chip-warn'">
-                      {{ d._calibrated ? '✓ 已标定' : '未标定' }}
-                    </span>
-                  </div>
-                </div>
-              </li>
-            </ul>
-          </template>
-
-          <!-- Tab 2: 未分配楼层 -->
-          <template v-else>
-            <div v-if="unassignedListItems.length === 0" class="pane-empty">无未分配设备</div>
-            <ul v-else class="pending-list">
-              <li
-                v-for="d in unassignedListItems" :key="d.id"
-                class="pending-item"
-                :class="{ 'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id }"
-                @pointerdown="onPendingPointerDown(d, $event)"
-              >
-                <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
-                <span v-else class="pending-icon-empty">📍</span>
-                <div class="pending-info">
-                  <div class="pending-name">{{ d.name }}</div>
-                  <div class="pending-meta">
-                    {{ d.type || d.device_type || '—' }}
-                    <span class="status-chip chip-warn">未分配楼层</span>
-                  </div>
-                </div>
-              </li>
-            </ul>
-          </template>
-        </template>
-      </template>
-
-      <!-- mode=building_marker: 模板池 -->
+      <!-- 三 Tab — 本楼层 / 未分配 / 建筑标识物 (设备 + 标识物 同图层显示, mode 概念已废) -->
+      <div v-if="!floor" class="pane-empty">先选择楼层</div>
       <template v-else>
-        <h4 class="pane-title">
-          建筑标识物模板
-          <span class="count-badge">{{ tplTotal }}</span>
-        </h4>
-        <div v-if="!floor" class="pane-empty">先选择楼层</div>
-        <div v-else-if="templateGroups.length === 0" class="pane-empty">
-          暂无标识物模板<br/>
-          <small>请到 [图标资源管理] 添加 building_marker 类图标</small>
+        <div class="pane-tabs">
+          <button class="pane-tab" :class="{ active: activeListTab === 'floor' }"
+                  @click="activeListTab = 'floor'" type="button">
+            本楼层 <span class="count-badge">{{ floorListItems.length }}</span>
+          </button>
+          <button class="pane-tab" :class="{ active: activeListTab === 'unassigned' }"
+                  @click="activeListTab = 'unassigned'" type="button">
+            未分配 <span class="count-badge">{{ unassignedListItems.length }}</span>
+          </button>
+          <button class="pane-tab" :class="{ active: activeListTab === 'building_marker' }"
+                  @click="activeListTab = 'building_marker'" type="button">
+            标识物 <span class="count-badge">{{ tplTotal }}</span>
+          </button>
         </div>
-        <ul v-else class="pending-list">
-          <template v-for="g in templateGroups" :key="g.id">
-            <li class="bm-group-header" @click="toggleGroup(g.id)">
-              <ChevronDown :size="14" class="bm-chev" :class="{ collapsed: collapsedGroups[g.id] }" />
-              <span class="bm-group-dot" :style="{ background: g.icon_color || '#94a3b8' }"></span>
-              <span class="bm-group-name">{{ g.name }}</span>
-              <span class="bm-group-count">({{ g.items.length }})</span>
-            </li>
-            <template v-if="!collapsedGroups[g.id]">
-              <li v-for="a in g.items" :key="a.id"
-                  class="pending-item bm-item"
-                  :class="{ 'is-dragging': drag.kind === 'bm-template' && drag.asset && drag.asset.id === a.id }"
-                  :title="a.name"
-                  @pointerdown="onAssetPointerDown(a, $event)">
-                <IconAssetThumb :asset="a" :size="22" />
-                <div class="pending-info">
-                  <div class="pending-name">{{ a.name }}</div>
+
+        <!-- Tab 1: 本楼层 -->
+        <template v-if="activeListTab === 'floor'">
+          <div v-if="floorListItems.length === 0" class="pane-empty">本楼层暂无设备</div>
+          <ul v-else class="pending-list">
+            <li
+              v-for="d in floorListItems" :key="d.id"
+              class="pending-item"
+              :class="{
+                'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id,
+                'is-calibrated': d._calibrated,
+              }"
+              @pointerdown="onPendingPointerDown(d, $event)"
+            >
+              <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
+              <span v-else class="pending-icon-empty">📍</span>
+              <div class="pending-info">
+                <div class="pending-name">{{ d.name }}</div>
+                <div class="pending-meta">
+                  {{ d.type || d.device_type || '—' }}
+                  <span class="status-chip" :class="d._calibrated ? 'chip-ok' : 'chip-warn'">
+                    {{ d._calibrated ? '✓ 已标定' : '未标定' }}
+                  </span>
                 </div>
+              </div>
+            </li>
+          </ul>
+        </template>
+
+        <!-- Tab 2: 未分配楼层 -->
+        <template v-else-if="activeListTab === 'unassigned'">
+          <div v-if="unassignedListItems.length === 0" class="pane-empty">无未分配设备</div>
+          <ul v-else class="pending-list">
+            <li
+              v-for="d in unassignedListItems" :key="d.id"
+              class="pending-item"
+              :class="{ 'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id }"
+              @pointerdown="onPendingPointerDown(d, $event)"
+            >
+              <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
+              <span v-else class="pending-icon-empty">📍</span>
+              <div class="pending-info">
+                <div class="pending-name">{{ d.name }}</div>
+                <div class="pending-meta">
+                  {{ d.type || d.device_type || '—' }}
+                  <span class="status-chip chip-warn">未分配楼层</span>
+                </div>
+              </div>
+            </li>
+          </ul>
+        </template>
+
+        <!-- Tab 3: 建筑标识物模板池 -->
+        <template v-else>
+          <div v-if="templateGroups.length === 0" class="pane-empty">
+            暂无标识物模板<br/>
+            <small>请到 [图标资源管理] 添加 building_marker 类图标</small>
+          </div>
+          <ul v-else class="pending-list">
+            <template v-for="g in templateGroups" :key="g.id">
+              <li class="bm-group-header" @click="toggleGroup(g.id)">
+                <ChevronDown :size="14" class="bm-chev" :class="{ collapsed: collapsedGroups[g.id] }" />
+                <span class="bm-group-dot" :style="{ background: g.icon_color || '#94a3b8' }"></span>
+                <span class="bm-group-name">{{ g.name }}</span>
+                <span class="bm-group-count">({{ g.items.length }})</span>
               </li>
+              <template v-if="!collapsedGroups[g.id]">
+                <li v-for="a in g.items" :key="a.id"
+                    class="pending-item bm-item"
+                    :class="{ 'is-dragging': drag.kind === 'bm-template' && drag.asset && drag.asset.id === a.id }"
+                    :title="a.name"
+                    @pointerdown="onAssetPointerDown(a, $event)">
+                  <IconAssetThumb :asset="a" :size="22" />
+                  <div class="pending-info">
+                    <div class="pending-name">{{ a.name }}</div>
+                  </div>
+                </li>
+              </template>
             </template>
-          </template>
-        </ul>
+          </ul>
+        </template>
       </template>
       </aside>
 
@@ -245,8 +235,8 @@
             @load="onImageLoad"
             @dragstart.prevent
           />
-          <!-- 已标定 markers + 聚合 bubbles -->
-          <template v-if="showCalibrated">
+          <!-- 已标定 markers + 聚合 bubbles (设备图层) -->
+          <template v-if="showDevicesLayer">
             <!-- 单点 marker -->
             <div
               v-for="m in clustersData.singles"
@@ -255,7 +245,6 @@
               :class="{
                 'is-editing': editingId === m.id,
                 'is-following': editingId === m.id && following,
-                'inactive': mode !== 'device',
                 'highlight-pulse': highlightId === m.id,
               }"
               :style="markerImagePxStyle(m)"
@@ -284,13 +273,13 @@
               <div class="cluster-inner" :style="clusterInnerStyle">{{ c.count }}</div>
             </div>
           </template>
-          <!-- T12: 建筑标识物 markers (P4: 加编辑/锁定状态机) -->
+          <!-- 建筑标识物 markers (与设备同图层) -->
           <div
+            v-if="showBuildingMarkersLayer"
             v-for="bm in buildingMarkers"
             :key="'bm-' + bm.id"
             class="bm-marker"
             :class="{
-              inactive: mode !== 'building_marker',
               'is-editing': editingBmId === bm.id,
               'is-following': editingBmId === bm.id && bmFollowing,
             }"
@@ -583,7 +572,9 @@ if (typeof window !== 'undefined') {
 const floor = ref(null)             // 当前楼层完整对象
 const imageUrl = ref(null)          // Blob object URL
 const loading = ref(false)
-const showCalibrated = ref(true)
+// 图层显隐 (替代旧 mode + showCalibrated)
+const showDevicesLayer = ref(true)
+const showBuildingMarkersLayer = ref(true)
 
 // Layer C: 聚合显示 — state + computed
 const clusterEnabled = ref(false)        // 使能开关 (默认关)
@@ -591,8 +582,7 @@ const clusterRadiusM = ref(30)           // 聚合距离 (米), grid cell 边长
 const clusterMinPxPerM = ref(10)         // 触发聚合的 px/m 阈值 (例: 100px=10m → 10)
 const canvasRef = ref(null)
 
-// T12: 模式 + 建筑标识物 + 模板池
-const mode = ref('device')                  // 'device' | 'building_marker'
+// T12: 建筑标识物 + 模板池 (mode 已废, 改用 activeListTab + 图层显隐 ref)
 const iconCategories = ref([])              // 全部 IconCategory (含 device/system)
 const iconAssets = ref([])                  // 全部 IconAsset (单一事实源, 与 IconResource 管理页同源)
 const buildingMarkers = ref([])             // 当前楼层已落 markers
@@ -665,7 +655,7 @@ const shouldCluster = computed(() => {
 // cx/cy 单位米 (marker indoorPos 同空间)
 const clustersData = computed(() => {
   if (!shouldCluster.value || !floor.value) {
-    return { singles: showCalibrated.value ? calibrated.value : [], clusters: [] }
+    return { singles: showDevicesLayer.value ? calibrated.value : [], clusters: [] }
   }
   const cellSize = clusterRadiusM.value
   const grid = new Map()
@@ -1104,7 +1094,7 @@ async function onCtxCancelDevice() {
 
 // bm-marker click — 模仿 onMarkerClick (左键 toggle follow)
 function onBmClick(bm, e) {
-  if (mode.value !== 'building_marker') return
+  if (!showBuildingMarkersLayer.value) return  // 图层隐藏时不响应
   if (editingBmId.value === bm.id) {
     bmFollowing.value = !bmFollowing.value
     ctxMenu.value = null
@@ -1276,7 +1266,7 @@ function handleConfirmAction() {
 // ── Phase B: 拖拽事件 ─────────────────────────
 function onPendingPointerDown(d, e) {
   if (e.button !== 0) return        // 仅左键
-  if (mode.value !== 'device') return  // T12: 仅设备模式
+  if (activeListTab.value === 'building_marker') return  // 标识物 Tab 不响应设备拖拽
   if (!floor.value || !floor.value.scale) return
   e.preventDefault()
   drag.mode = 'list-to-canvas'
@@ -1475,7 +1465,7 @@ async function loadBuildingMarkers() {
 
 function onAssetPointerDown(asset, e) {
   if (e.button !== 0) return
-  if (mode.value !== 'building_marker') return
+  if (activeListTab.value !== 'building_marker') return
   if (!floor.value || !floor.value.scale) return
   e.preventDefault()
   drag.mode = 'list-to-canvas'
@@ -1495,7 +1485,7 @@ function toggleGroup(catId) {
 }
 
 function onBmContextMenu(bm, e) {
-  if (mode.value !== 'building_marker') return
+  if (!showBuildingMarkersLayer.value) return
   ctxMenu.value = {
     device: {
       id: 'bm-' + bm.id,
@@ -2391,5 +2381,17 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 }
 .pending-item.is-calibrated:hover {
   background: rgba(76, 175, 80, 0.08);
+}
+
+/* Sprint 2.4 v2: tb-checkbox 样式 (复用 tb-radio 视觉) */
+.tb-checkbox {
+  display: inline-flex; align-items: center; gap: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text, #333);
+  margin-right: 8px;
+}
+.tb-checkbox input[type="checkbox"] {
+  cursor: pointer;
 }
 </style>
