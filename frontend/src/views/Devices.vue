@@ -351,7 +351,7 @@
         </header>
         <div class="dlg-body">
           <div v-if="opLogLoading" class="dlg-loading">加载中…</div>
-          <table v-data-table="'devices-op-log'" v-else-if="opLogList.length" class="ir-table">
+          <table v-else-if="opLogList.length" class="ir-table">
             <thead>
               <tr><th>时间</th><th>动作</th><th>对象</th><th>结果</th><th>详情</th><th>操作人</th></tr>
             </thead>
@@ -372,7 +372,7 @@
           <div v-else class="dlg-empty">暂无记录</div>
         </div>
         <footer class="dlg-footer">
-          <button class="ctrl ctrl-ghost" @click="openOpLog">刷新</button>
+          <button class="ctrl ctrl-ghost" @click="refreshOpLog" :disabled="opLogLoading">刷新</button>
           <button class="ctrl ctrl-ghost" @click="opLogVisible=false">关闭</button>
         </footer>
       </div>
@@ -935,6 +935,33 @@ async function openOpLog() {
   } catch (e) {
     opLogList.value = []
   } finally { opLogLoading.value = false }
+}
+
+// 增量刷新: 拿最新一条的 created_at 做 since 基线, 查新增的写 prepend (拆到顶部)
+async function refreshOpLog() {
+  if (opLogLoading.value) return
+  // 空 list 退化为全量加载
+  if (!opLogList.value.length) { return openOpLog() }
+  opLogLoading.value = true
+  try {
+    const pid = projectStore.currentProjectId
+    const since = opLogList.value[0]?.created_at  // 头部是最新
+    const params = new URLSearchParams()
+    if (pid) params.append('project_id', pid)
+    params.append('limit', '200')
+    if (since) params.append('since', since)
+    const list = await api.get('/api/device-op-logs?' + params.toString())
+    if (Array.isArray(list) && list.length) {
+      // 后端 since 是 >=, 可能包含第一条, 按 id 去重
+      const seen = new Set(opLogList.value.map(x => x.id))
+      const fresh = list.filter(x => !seen.has(x.id))
+      if (fresh.length) opLogList.value = [...fresh, ...opLogList.value]
+    }
+  } catch (e) {
+    // refresh 失败坐着看, 不处理
+  } finally {
+    opLogLoading.value = false
+  }
 }
 
 function fmtTs(s) {
