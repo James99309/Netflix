@@ -167,20 +167,25 @@
         </div>
         <ul v-else class="outdoor-list-items">
           <li v-for="d in outdoorDevices" :key="d.id"
-              @click="focusOutdoorDevice(d)"
-              @pointerdown="onOutdoorListPointerDown(d, $event)"
+              @click="onOutdoorListItemClick(d, $event)"
+              @dblclick="onOutdoorListItemDblClick(d, $event)"
               class="outdoor-list-item"
-              :class="{ 'is-dragging': outdoorDrag.active && outdoorDrag.device?.id === d.id }">
+              :class="{
+                'is-dragging': outdoorDrag.active && outdoorDrag.device?.id === d.id,
+                'is-calibrated': !!d.pos,
+              }"
+              :title="d.pos ? '单击地图定位 / 右键编辑' : '双击启动标定'">
             <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="28" :color="d.display_color" />
             <span v-else class="outdoor-fallback-icon">📍</span>
             <div class="outdoor-item-meta">
               <div class="outdoor-item-name">{{ d.name }}</div>
               <div class="outdoor-item-coords">
-                {{ d.pos ? `${d.pos[0].toFixed(5)}, ${d.pos[1].toFixed(5)}` : '—' }}
+                {{ d.pos ? `${d.pos[0].toFixed(5)}, ${d.pos[1].toFixed(5)}` : '坐标: 未标定' }}
               </div>
+              <div v-if="d.location_desc" class="outdoor-item-loc-desc">📍 {{ d.location_desc }}</div>
             </div>
-            <span class="outdoor-item-status badge" :class="'badge-' + (d.calibration_status || 'untagged')">
-              {{ calibrationLabel(d.calibration_status) }}
+            <span class="status-chip" :class="d.pos ? 'chip-ok' : 'chip-warn'">
+              {{ d.pos ? '✓ 已标定' : '未标定' }}
             </span>
           </li>
         </ul>
@@ -213,6 +218,7 @@
              :class="{
                'is-editing': outdoorEditingId === m.id,
                'is-following': outdoorEditingId === m.id && outdoorFollowing,
+               'highlight-pulse': outdoorHighlightId === m.id,
              }"
              :style="{ left: m.x + 'px', top: m.y + 'px' }"
              @click.stop="onOutdoorMarkerClick(m, $event)"
@@ -608,6 +614,41 @@ const outdoorOverlayPositions = computed(() => {
   }
   return out
 })
+
+// Sprint 2.4: outdoor highlight 闪烁
+const outdoorHighlightId = ref(null)
+let outdoorHighlightTimer = null
+function triggerOutdoorHighlight(id) {
+  outdoorHighlightId.value = id
+  if (outdoorHighlightTimer) clearTimeout(outdoorHighlightTimer)
+  outdoorHighlightTimer = setTimeout(() => {
+    outdoorHighlightId.value = null
+    outdoorHighlightTimer = null
+  }, 2400)
+}
+
+let outdoorClickTimer = null
+function onOutdoorListItemClick(d, e) {
+  if (outdoorClickTimer) {
+    clearTimeout(outdoorClickTimer)
+    outdoorClickTimer = null
+    return
+  }
+  outdoorClickTimer = setTimeout(() => {
+    outdoorClickTimer = null
+    if (d.pos && outdoorMap && window.AMap) {
+      outdoorMap.setCenter(new window.AMap.LngLat(d.pos[0], d.pos[1]))
+      outdoorMap.setZoom(18)
+      triggerOutdoorHighlight(d.id)
+    } else {
+      alert('双击设备启动标定 (拖到地图位置)')
+    }
+  }, 250)
+}
+function onOutdoorListItemDblClick(d, e) {
+  if (outdoorClickTimer) { clearTimeout(outdoorClickTimer); outdoorClickTimer = null }
+  onOutdoorListPointerDown(d, e)
+}
 
 // outdoor list 拖拽起点
 function onOutdoorListPointerDown(d, e) {
@@ -1275,4 +1316,41 @@ onMounted(async () => {
 }
 .outdoor-ctx-menu .ctx-item.ctx-danger { color: #dc2626; }
 .outdoor-ctx-menu .ctx-item.ctx-danger:hover { background: #fee2e2; }
+
+/* Sprint 2.4: outdoor 列表位置描述 + highlight + chip */
+.outdoor-item-loc-desc {
+  font-size: 11px;
+  color: var(--text-2, #888);
+  margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.status-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 500;
+}
+.chip-ok {
+  background: rgba(76, 175, 80, 0.15);
+  color: #2e7d32;
+}
+.chip-warn {
+  background: rgba(255, 152, 0, 0.15);
+  color: #e65100;
+}
+.outdoor-list-item.is-calibrated {
+  background: rgba(76, 175, 80, 0.04);
+}
+.outdoor-list-item.is-calibrated:hover {
+  background: rgba(76, 175, 80, 0.08);
+}
+@keyframes outdoor-highlight-pulse {
+  0%, 100% { transform: translate(-50%, -100%) scale(1); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+  50% { transform: translate(-50%, -100%) scale(1.4); box-shadow: 0 0 0 8px rgba(217, 119, 87, 0.4); }
+}
+.outdoor-marker.highlight-pulse {
+  animation: outdoor-highlight-pulse 0.6s ease-in-out 4;
+  z-index: 200 !important;
+}
 </style>

@@ -126,7 +126,9 @@
                 'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id,
                 'is-calibrated': d._calibrated,
               }"
-              @pointerdown="onPendingPointerDown(d, $event)"
+              :title="d._calibrated ? '单击地图定位 / 右键编辑' : '双击启动标定'"
+              @click="onListItemClick(d, $event)"
+              @dblclick="onListItemDblClick(d, $event)"
             >
               <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
               <span v-else class="pending-icon-empty">📍</span>
@@ -138,6 +140,7 @@
                     {{ d._calibrated ? '✓ 已标定' : '未标定' }}
                   </span>
                 </div>
+                <div v-if="d.location_desc" class="pending-loc-desc">📍 {{ d.location_desc }}</div>
               </div>
             </li>
           </ul>
@@ -151,7 +154,9 @@
               v-for="d in unassignedListItems" :key="d.id"
               class="pending-item"
               :class="{ 'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id }"
-              @pointerdown="onPendingPointerDown(d, $event)"
+              title="双击启动标定"
+              @click="onListItemClick(d, $event)"
+              @dblclick="onListItemDblClick(d, $event)"
             >
               <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
               <span v-else class="pending-icon-empty">📍</span>
@@ -161,6 +166,7 @@
                   {{ d.type || d.device_type || '—' }}
                   <span class="status-chip chip-warn">未分配楼层</span>
                 </div>
+                <div v-if="d.location_desc" class="pending-loc-desc">📍 {{ d.location_desc }}</div>
               </div>
             </li>
           </ul>
@@ -184,8 +190,9 @@
                 <li v-for="a in g.items" :key="a.id"
                     class="pending-item bm-item"
                     :class="{ 'is-dragging': drag.kind === 'bm-template' && drag.asset && drag.asset.id === a.id }"
-                    :title="a.name"
-                    @pointerdown="onAssetPointerDown(a, $event)">
+                    :title="a.name + ' (双击启动添加)'"
+                    @click="onAssetItemClick(a, $event)"
+                    @dblclick="onAssetItemDblClick(a, $event)">
                   <IconAssetThumb :asset="a" :size="22" />
                   <div class="pending-info">
                     <div class="pending-name">{{ a.name }}</div>
@@ -1259,6 +1266,91 @@ function handleConfirmAction() {
   const fn = _confirmAction
   _confirmAction = null
   if (fn) fn()
+}
+
+// Sprint 2.4: 单/双击区分 + tap-drag 模式
+let pendingClickTimer = null
+
+function onListItemClick(d, e) {
+  if (pendingClickTimer) {
+    clearTimeout(pendingClickTimer)
+    pendingClickTimer = null
+    return
+  }
+  pendingClickTimer = setTimeout(() => {
+    pendingClickTimer = null
+    if (d._calibrated) {
+      centerOnDevice(d)
+      triggerHighlight(d.id)
+    } else {
+      showToast('双击设备启动标定 (拖到地图位置)', 'info')
+    }
+  }, 250)
+}
+
+function onListItemDblClick(d, e) {
+  if (pendingClickTimer) { clearTimeout(pendingClickTimer); pendingClickTimer = null }
+  startListTapDrag(d, e)
+}
+
+function onAssetItemClick(a, e) {
+  if (pendingClickTimer) {
+    clearTimeout(pendingClickTimer)
+    pendingClickTimer = null
+    return
+  }
+  pendingClickTimer = setTimeout(() => {
+    pendingClickTimer = null
+    showToast('双击模板启动添加 (拖到地图位置)', 'info')
+  }, 250)
+}
+
+function onAssetItemDblClick(a, e) {
+  if (pendingClickTimer) { clearTimeout(pendingClickTimer); pendingClickTimer = null }
+  startAssetTapDrag(a, e)
+}
+
+function centerOnDevice(d) {
+  const x = d.indoorPos ? d.indoorPos[0] : d.indoor_pos_x
+  const y = d.indoorPos ? d.indoorPos[1] : d.indoor_pos_y
+  if (x == null || !floor.value || !canvasRef.value) return
+  const px = x * floor.value.scale
+  const py = y * floor.value.scale
+  const rect = canvasRef.value.getBoundingClientRect()
+  view.tx = rect.width / 2 - px * view.scale
+  view.ty = rect.height / 2 - py * view.scale
+}
+
+function startListTapDrag(d, e) {
+  if (activeListTab.value === 'building_marker') return
+  if (!floor.value || !floor.value.scale) return
+  drag.mode = 'list-to-canvas'
+  drag.kind = 'device'
+  drag.asset = null
+  drag.device = d
+  drag.ghost = { x: e.clientX, y: e.clientY }
+  window.addEventListener('pointermove', onGlobalPointerMove)
+  setTimeout(() => {
+    window.addEventListener('click', onTapDropOnce, { capture: true, once: true })
+  }, 100)
+}
+
+function startAssetTapDrag(asset, e) {
+  if (!floor.value || !floor.value.scale) return
+  drag.mode = 'list-to-canvas'
+  drag.kind = 'bm-template'
+  drag.device = null
+  drag.asset = asset
+  drag.ghost = { x: e.clientX, y: e.clientY }
+  window.addEventListener('pointermove', onGlobalPointerMove)
+  setTimeout(() => {
+    window.addEventListener('click', onTapDropOnce, { capture: true, once: true })
+  }, 100)
+}
+
+function onTapDropOnce(e) {
+  window.removeEventListener('pointermove', onGlobalPointerMove)
+  onGlobalPointerUp(e)
 }
 
 // ── Phase B: 拖拽事件 ─────────────────────────
@@ -2392,5 +2484,13 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 }
 .tb-checkbox input[type="checkbox"] {
   cursor: pointer;
+}
+
+/* Sprint 2.4: 列表项位置描述 */
+.pending-loc-desc {
+  font-size: 11px;
+  color: var(--text-2, #888);
+  margin-top: 2px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 </style>
