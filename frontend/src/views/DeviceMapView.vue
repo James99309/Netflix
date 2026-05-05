@@ -46,8 +46,8 @@
     <!-- Tab 切换 -->
     <div class="mode-tabs">
       <button :class="{active: mode === 'floor'}" @click="mode = 'floor'">楼层标定</button>
+      <button :class="{active: mode === 'outdoor'}" @click="mode = 'outdoor'">室外标定</button>
       <button :class="{active: mode === 'device'}" @click="mode = 'device'">设备视角</button>
-      <button :class="{active: mode === 'outdoor'}" @click="mode = 'outdoor'">室外 GPS</button>
     </div>
 
     <!-- 模式 B: 设备视角 (T14) -->
@@ -157,7 +157,7 @@
     <div v-else-if="mode === 'outdoor'" class="outdoor-mode">
       <aside class="outdoor-list">
         <h4>
-          室外 GPS 设备
+          室外标定 设备
           <span class="outdoor-count">{{ outdoorDevices.length }}</span>
         </h4>
         <div v-if="outdoorLoading" class="outdoor-empty">加载中...</div>
@@ -166,7 +166,11 @@
           <p class="outdoor-hint">在地图区域 / 设备地图标定页设置位置</p>
         </div>
         <ul v-else class="outdoor-list-items">
-          <li v-for="d in outdoorDevices" :key="d.id" @click="focusOutdoorDevice(d)" class="outdoor-list-item">
+          <li v-for="d in outdoorDevices" :key="d.id"
+              @click="focusOutdoorDevice(d)"
+              @pointerdown="onOutdoorListPointerDown(d, $event)"
+              class="outdoor-list-item"
+              :class="{ 'is-dragging': outdoorDrag.active && outdoorDrag.device?.id === d.id }">
             <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="28" :color="d.display_color" />
             <span v-else class="outdoor-fallback-icon">📍</span>
             <div class="outdoor-item-meta">
@@ -181,10 +185,45 @@
           </li>
         </ul>
       </aside>
-      <div class="outdoor-map-wrap">
+      <div class="outdoor-map-wrap" @pointermove="onOutdoorMouseMove" @pointerup="onOutdoorDrop">
         <div ref="outdoorMapEl" class="outdoor-map-container"></div>
-        <div class="outdoor-tip" v-if="outdoorDevices.length > 0">
-          点击 marker 修改设备位置
+        <!-- 楼层图层叠加 (复用 MapManagement layerTransform/cropPolygon) -->
+        <div v-for="ov in outdoorOverlayPositions" :key="ov.areaId"
+             class="outdoor-floor-overlay"
+             :style="ov.style">
+          <img :src="ov.imgUrl"
+               :style="{ transform: `rotate(${ov.rotate}deg)`, clipPath: ov.clipPath, WebkitClipPath: ov.clipPath }"
+               class="outdoor-floor-overlay-img"
+               draggable="false" />
+          <!-- 黄色虚线轮廓 -->
+          <div class="outdoor-floor-outline" :style="{ clipPath: ov.clipPath, WebkitClipPath: ov.clipPath }"></div>
+        </div>
+        <!-- 拖拽 ghost 跟随 -->
+        <div v-if="outdoorDrag.active && outdoorDrag.device" class="outdoor-drag-ghost"
+             :class="{ 'in-restricted': outdoorDrag.inRestrictedZone }"
+             :style="{ left: outdoorDrag.ghostX + 'px', top: outdoorDrag.ghostY + 'px' }">
+          <IconAssetThumb v-if="outdoorDrag.device.icon_asset" :asset="outdoorDrag.device.icon_asset" :size="32" />
+          <span v-else>📍</span>
+          <div class="outdoor-drag-name">{{ outdoorDrag.device.name }}</div>
+          <div v-if="outdoorDrag.inRestrictedZone" class="outdoor-drag-warn">⚠ 室内区域不可标定</div>
+        </div>
+        <!-- 落地 confirm card -->
+        <div v-if="outdoorConfirm" class="outdoor-confirm-card"
+             :style="{ left: outdoorConfirm.screenX + 'px', top: outdoorConfirm.screenY + 'px' }"
+             @pointerdown.stop>
+          <h4 class="cc-title">确认室外标定</h4>
+          <div class="cc-row"><span class="cc-label">设备</span><strong>{{ outdoorConfirm.device.name }}</strong></div>
+          <div class="cc-row"><span class="cc-label">经度</span><span class="mono">{{ outdoorConfirm.lng.toFixed(6) }}</span></div>
+          <div class="cc-row"><span class="cc-label">纬度</span><span class="mono">{{ outdoorConfirm.lat.toFixed(6) }}</span></div>
+          <div class="cc-actions">
+            <button class="cc-btn" @click="outdoorConfirm = null" :disabled="outdoorConfirmSaving">取消</button>
+            <button class="cc-btn primary" @click="saveOutdoorConfirm" :disabled="outdoorConfirmSaving">
+              {{ outdoorConfirmSaving ? '保存中...' : '保存' }}
+            </button>
+          </div>
+        </div>
+        <div class="outdoor-tip" v-if="outdoorDevices.length > 0 && !outdoorDrag.active">
+          拖拽列表中设备到地图标定 · 点击已标定 marker 修改位置 · 黄色虚线区域为室内, 不可标定
         </div>
       </div>
     </div>
@@ -195,7 +234,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { api } from '../api'
 import IconManagerDrawer from '../components/IconManagerDrawer.vue'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
@@ -346,16 +385,8 @@ async function loadCachedAreas() {
 async function loadOutdoorDevices() {
   outdoorLoading.value = true
   try {
-    const r = await api.get('/api/devices/positionable?mode=outdoor')  // Sprint 2.4: 显式 mode 字段
+    const r = await api.get('/api/devices/positionable?mode=outdoor')  // Sprint 2.4: 仅 outdoor mode 设备
     outdoorDevices.value = r.items ?? []
-    // outdoor 含 lng/lat 必非空
-    const r2 = await api.get('/api/devices/positionable?status=both')
-    const both = r2.items ?? []
-    // 合并 outdoor + both, both 也参与户外渲染
-    const seen = new Set(outdoorDevices.value.map(d => d.id))
-    for (const d of both) {
-      if (!seen.has(d.id)) outdoorDevices.value.push(d)
-    }
   } catch (e) {
     console.error('outdoor devices load error', e)
     outdoorDevices.value = []
@@ -391,6 +422,13 @@ async function initOutdoorMap() {
   outdoorMap = new window.AMap.Map(outdoorMapEl.value, {
     center, zoom: 15, viewMode: '2D', resizeEnable: true, zooms: [3, 22],
   })
+  // 监听地图变化重算 overlay 位置
+  outdoorMap.on('zoomchange', () => { outdoorMapVersion.value++ })
+  outdoorMap.on('mapmove', () => { outdoorMapVersion.value++ })
+  outdoorMap.on('moveend', () => { outdoorMapVersion.value++ })
+  // 加载楼层叠加层
+  await loadOutdoorAreaOverlays()
+  outdoorMapVersion.value++
 
   // 区域边界 (轻量, 仅 fill 不打字)
   cachedAreas.value.forEach(area => {
@@ -438,6 +476,192 @@ function focusOutdoorDevice(d) {
   if (!outdoorMap || !d.pos) return
   outdoorMap.setCenter(new window.AMap.LngLat(d.pos[0], d.pos[1]))
   outdoorMap.setZoom(18)
+}
+
+// Sprint 2.4: 楼层图层 + 拖拽落地 状态
+const areaOverlays = ref(new Map())  // areaId → { imgUrl, sw, ne, rotate, cropPolygon, imgW, imgH }
+const outdoorMapVersion = ref(0)     // 触发 outdoorOverlayPositions 重算的依赖
+const outdoorDrag = reactive({
+  active: false, device: null, ghostX: 0, ghostY: 0,
+  inRestrictedZone: false,
+})
+const outdoorConfirm = ref(null)     // { device, lng, lat, screenX, screenY }
+const outdoorConfirmSaving = ref(false)
+
+// 加载楼层叠加图 (复用 MapManagement 逻辑)
+async function loadOutdoorAreaOverlays() {
+  const token = localStorage.getItem('netflex_token')
+  for (const area of cachedAreas.value) {
+    const lt = area.layerTransform
+    if (!Array.isArray(lt?.sw) || !Array.isArray(lt?.ne)) continue
+    const floors = area.floors || []
+    if (!floors.length) continue
+    if (areaOverlays.value.has(area.id)) continue
+    const sorted = [...floors].sort((a, b) => (a.floor_num ?? 999) - (b.floor_num ?? 999))
+    const basis = sorted.find(f => f.is_basis) || sorted.find(f => f.floor_num === 1) || sorted[0]
+    if (!basis) continue
+    try {
+      const resp = await fetch(`/api/floors/${basis.id}/image`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
+      if (!resp.ok) continue
+      const blob = await resp.blob()
+      const imgUrl = URL.createObjectURL(blob)
+      const _img = new Image()
+      await new Promise((res) => { _img.onload = res; _img.onerror = res; _img.src = imgUrl })
+      const imgW = _img.naturalWidth || basis.image_width || 1000
+      const imgH = _img.naturalHeight || basis.image_height || 1000
+      const next = new Map(areaOverlays.value)
+      next.set(area.id, {
+        imgUrl, sw: lt.sw, ne: lt.ne, rotate: lt.rotate || 0,
+        boundaryPolygon: area.boundaryPolygon || [],
+        cropPolygon: basis.crop_polygon || null,
+        imgW, imgH,
+      })
+      areaOverlays.value = next
+    } catch { /* skip */ }
+  }
+}
+
+// 计算楼层叠加层屏幕坐标 (依赖 outdoorMap zoom/pan, 通过 outdoorMapVersion 触发重算)
+const outdoorOverlayPositions = computed(() => {
+  // 触发依赖
+  // eslint-disable-next-line no-unused-vars
+  const _ver = outdoorMapVersion.value
+  if (!outdoorMap || !window.AMap) return []
+  const out = []
+  for (const [areaId, od] of areaOverlays.value) {
+    const sw = outdoorMap.lngLatToContainer(new window.AMap.LngLat(od.sw[0], od.sw[1]))
+    const ne = outdoorMap.lngLatToContainer(new window.AMap.LngLat(od.ne[0], od.ne[1]))
+    const left = Math.min(sw.x, ne.x)
+    const top  = Math.min(sw.y, ne.y)
+    const w = Math.abs(ne.x - sw.x)
+    const h = Math.abs(ne.y - sw.y)
+    let clipPath = 'none'
+    const cp = od.cropPolygon
+    if (Array.isArray(cp) && cp.length >= 3 && od.imgW && od.imgH) {
+      const pts = cp.map(p => {
+        const px = p.x ?? p[0]
+        const py = p.y ?? p[1]
+        return `${(px / od.imgW * 100).toFixed(2)}% ${(py / od.imgH * 100).toFixed(2)}%`
+      })
+      clipPath = `polygon(${pts.join(', ')})`
+    }
+    out.push({
+      areaId, imgUrl: od.imgUrl, rotate: od.rotate || 0, clipPath,
+      style: { position: 'absolute', left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', pointerEvents: 'none', zIndex: 50 },
+    })
+  }
+  return out
+})
+
+// outdoor list 拖拽起点
+function onOutdoorListPointerDown(d, e) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  outdoorDrag.active = true
+  outdoorDrag.device = d
+  outdoorDrag.ghostX = e.clientX
+  outdoorDrag.ghostY = e.clientY
+  outdoorDrag.inRestrictedZone = false
+}
+
+// 拖拽中 (在 outdoor-map-wrap 上)
+function onOutdoorMouseMove(e) {
+  if (!outdoorDrag.active) return
+  outdoorDrag.ghostX = e.clientX
+  outdoorDrag.ghostY = e.clientY
+  // 检测当前位置是否在禁区 (cropPolygon)
+  if (outdoorMap && outdoorMapEl.value) {
+    const rect = outdoorMapEl.value.getBoundingClientRect()
+    const px = e.clientX - rect.left
+    const py = e.clientY - rect.top
+    const ll = outdoorMap.containerToLngLat(new window.AMap.Pixel(px, py))
+    outdoorDrag.inRestrictedZone = isLngLatInRestrictedZone(ll.lng, ll.lat)
+  }
+}
+
+// 落地
+async function onOutdoorDrop(e) {
+  if (!outdoorDrag.active) return
+  const dev = outdoorDrag.device
+  outdoorDrag.active = false
+  outdoorDrag.device = null
+  if (!outdoorMap || !outdoorMapEl.value) return
+  const rect = outdoorMapEl.value.getBoundingClientRect()
+  const px = e.clientX - rect.left
+  const py = e.clientY - rect.top
+  if (px < 0 || py < 0 || px > rect.width || py > rect.height) return  // 拖出地图
+  const ll = outdoorMap.containerToLngLat(new window.AMap.Pixel(px, py))
+  // 禁区检测
+  if (isLngLatInRestrictedZone(ll.lng, ll.lat)) {
+    alert('该位置在室内区域 (黄色虚线范围), 不可标定为室外位置. 请将设备拖到楼层范围外.')
+    return
+  }
+  // 弹 confirm
+  outdoorConfirm.value = {
+    device: dev,
+    lng: ll.lng, lat: ll.lat,
+    screenX: e.clientX, screenY: e.clientY,
+  }
+}
+
+// 保存室外标定
+async function saveOutdoorConfirm() {
+  if (!outdoorConfirm.value || outdoorConfirmSaving.value) return
+  outdoorConfirmSaving.value = true
+  try {
+    const c = outdoorConfirm.value
+    await api.put(`/api/devices/${c.device.id}`, {
+      pos: [c.lng, c.lat],
+      location_mode: 'outdoor',
+    })
+    outdoorConfirm.value = null
+    await loadOutdoorDevices()
+    // 重画 outdoor 地图 markers
+    if (outdoorMap) {
+      destroyOutdoorMap()
+      await initOutdoorMap()
+    }
+  } catch (e) {
+    alert('保存失败: ' + (e?.message || e))
+  } finally {
+    outdoorConfirmSaving.value = false
+  }
+}
+
+// 落点禁区检测 — 简单版: cropPolygon → GPS 多边形 → 点在内
+function isLngLatInRestrictedZone(lng, lat) {
+  for (const [, od] of areaOverlays.value) {
+    if (!Array.isArray(od.cropPolygon) || od.cropPolygon.length < 3) continue
+    if (!Array.isArray(od.sw) || !Array.isArray(od.ne)) continue
+    const swLng = od.sw[0], swLat = od.sw[1]
+    const neLng = od.ne[0], neLat = od.ne[1]
+    const polygon = od.cropPolygon.map(p => {
+      const px = p.x ?? p[0]
+      const py = p.y ?? p[1]
+      // 像素 → 比例 → GPS (简化, 忽略 rotate)
+      const cx = px / od.imgW
+      const cy = py / od.imgH
+      const plng = swLng + cx * (neLng - swLng)
+      const plat = neLat + cy * (swLat - neLat)  // y=0 是图片顶部 = ne.lat (地图北), y=imgH 是底部 = sw.lat
+      return [plng, plat]
+    })
+    if (pointInPolygon(lng, lat, polygon)) return true
+  }
+  return false
+}
+
+// 标准 ray casting 点在多边形内
+function pointInPolygon(x, y, polygon) {
+  let inside = false
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i][0], yi = polygon[i][1]
+    const xj = polygon[j][0], yj = polygon[j][1]
+    const intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+    if (intersect) inside = !inside
+  }
+  return inside
 }
 
 async function onLocateSaved(deviceId) {
@@ -680,4 +904,106 @@ onMounted(async () => {
   font-size: 18px;
 }
 
+
+/* Sprint 2.4: outdoor 楼层叠加 + 拖拽 ghost + confirm card */
+.outdoor-floor-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 50;
+}
+.outdoor-floor-overlay-img {
+  width: 100%; height: 100%;
+  opacity: 0.85;
+  object-fit: fill;
+}
+.outdoor-floor-outline {
+  position: absolute;
+  inset: 0;
+  border: 2px dashed #f59e0b;  /* 黄色虚线 */
+  pointer-events: none;
+  z-index: 51;
+}
+.outdoor-drag-ghost {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  z-index: 9999;
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.95);
+  border: 2px solid var(--primary, #d97757);
+  border-radius: 8px;
+  padding: 4px 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  font-size: 12px;
+}
+.outdoor-drag-ghost.in-restricted {
+  border-color: #ef4444;
+  background: rgba(254, 226, 226, 0.95);
+}
+.outdoor-drag-name {
+  font-size: 11px;
+  color: #555;
+  white-space: nowrap;
+}
+.outdoor-drag-warn {
+  font-size: 10px;
+  color: #dc2626;
+  font-weight: 600;
+}
+.outdoor-list-item.is-dragging {
+  opacity: 0.4;
+}
+.outdoor-confirm-card {
+  position: fixed;
+  transform: translate(10px, 10px);
+  background: #fff;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  padding: 12px 16px;
+  z-index: 10000;
+  min-width: 240px;
+}
+.outdoor-confirm-card .cc-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #222);
+}
+.outdoor-confirm-card .cc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.outdoor-confirm-card .cc-label {
+  color: var(--text-2, #666);
+  min-width: 40px;
+}
+.outdoor-confirm-card .cc-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-light, #eee);
+}
+.outdoor-confirm-card .cc-btn {
+  padding: 4px 12px;
+  border: 1px solid var(--border, #ddd);
+  background: #fff;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.outdoor-confirm-card .cc-btn.primary {
+  background: var(--primary, #d97757);
+  color: #fff;
+  border-color: var(--primary, #d97757);
+}
+.outdoor-confirm-card .cc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 </style>
