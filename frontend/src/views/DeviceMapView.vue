@@ -155,6 +155,23 @@
 
     <!-- 模式 C: 室外标定 (Sprint 2.5: 双 Tab — 设备 / 标识物) -->
     <div v-else-if="mode === 'outdoor'" class="outdoor-mode">
+      <!-- 工具栏: 图层显隐 + 聚合 -->
+      <div class="outdoor-toolbar">
+        <span class="otb-label">显示:</span>
+        <label class="otb-checkbox">
+          <input type="checkbox" v-model="outdoorShowDevicesLayer" />
+          设备 ({{ outdoorDevices.filter(d => d.pos).length }})
+        </label>
+        <label class="otb-checkbox">
+          <input type="checkbox" v-model="outdoorShowBmLayer" />
+          标识物 ({{ outdoorBuildingMarkers.length }})
+        </label>
+        <label class="otb-checkbox">
+          <input type="checkbox" v-model="outdoorClusterEnabled" />
+          聚合显示
+        </label>
+        <span v-if="outdoorClusterEnabled" class="otb-hint muted sm">缩小到 zoom &lt; 16 时折叠</span>
+      </div>
       <aside class="outdoor-list">
         <div class="pane-tabs">
           <button class="pane-tab" :class="{ active: outdoorListTab === 'device' }"
@@ -261,7 +278,8 @@
           <div v-if="outdoorDrag.inRestrictedZone" class="outdoor-drag-warn">⚠ 室内区域不可标定</div>
         </div>
         <!-- 设备 markers (DOM 渲染, 与楼层标定一致) -->
-        <div v-for="m in outdoorMarkersScreen" :key="'om-' + m.id"
+        <div v-if="outdoorShowDevicesLayer && !shouldClusterOutdoor"
+             v-for="m in outdoorMarkersScreen" :key="'om-' + m.id"
              class="outdoor-marker"
              :class="{
                'is-editing': outdoorEditingId === m.id,
@@ -278,7 +296,8 @@
         </div>
 
         <!-- 标识物 markers (Sprint 2.5: outdoor bm DOM 渲染) -->
-        <div v-for="m in outdoorBmMarkersScreen" :key="'obm-' + m.id"
+        <div v-if="outdoorShowBmLayer && !shouldClusterOutdoor"
+             v-for="m in outdoorBmMarkersScreen" :key="'obm-' + m.id"
              class="outdoor-marker outdoor-bm-marker"
              :class="{
                'is-editing': outdoorBmEditingId === m.id,
@@ -290,6 +309,13 @@
           <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="32" />
           <span v-else class="outdoor-marker-fallback">◆</span>
           <div v-if="m.notes" class="outdoor-marker-note">{{ m.notes }}</div>
+        </div>
+
+        <!-- 聚合气泡 (Sprint 2.5: 简化版 — zoom 阈值聚合) -->
+        <div v-if="shouldClusterOutdoor && outdoorClusterCount > 0" class="outdoor-cluster-bubble"
+             @click="onOutdoorClusterClick">
+          <div class="outdoor-cluster-inner">{{ outdoorClusterCount }}</div>
+          <div class="outdoor-cluster-label">点击放大查看</div>
         </div>
 
         <!-- infoCard (左键 marker) -->
@@ -327,7 +353,7 @@
 
         <!-- 落地 confirm card (设备或 bm 模板) -->
         <div v-if="outdoorConfirm" class="outdoor-confirm-card"
-             :style="{ left: outdoorConfirm.screenX + 'px', top: outdoorConfirm.screenY + 'px' }"
+             :style="outdoorConfirmCardStyle"
              @pointerdown.stop>
           <h4 class="cc-title">{{ outdoorConfirm.kind === 'bm' ? '确认添加标识物' : '确认室外标定' }}</h4>
           <div v-if="outdoorConfirm.kind === 'bm'" class="cc-row">
@@ -729,6 +755,25 @@ function onOutdoorListItemDblClick(d, e) {
   onOutdoorListPointerDown(d, e)
 }
 
+// confirm card 视口边界校正 (与 FloorCalibrationView confirmCardStyle 一致)
+const outdoorConfirmCardStyle = computed(() => {
+  if (!outdoorConfirm.value) return {}
+  const cardW = 280
+  const cardH = 280  // outdoor bm 含 输入框 略高
+  const margin = 16
+  let left = outdoorConfirm.value.screenX + 16
+  let top = outdoorConfirm.value.screenY + 16
+  if (left + cardW > window.innerWidth - margin) {
+    left = outdoorConfirm.value.screenX - cardW - 16
+  }
+  if (top + cardH > window.innerHeight - margin) {
+    top = outdoorConfirm.value.screenY - cardH - 16
+  }
+  if (left < margin) left = margin
+  if (top < margin) top = margin
+  return { left: left + 'px', top: top + 'px' }
+})
+
 // outdoor list 拖拽起点
 function onOutdoorListPointerDown(d, e) {
   if (e.button !== 0) return
@@ -843,6 +888,28 @@ const outdoorBuildingMarkers = ref([])         // 已落点的 outdoor bm
 const outdoorBmCollapsed = ref({})             // 模板池分组折叠
 const outdoorBmEditingId = ref(null)
 const outdoorBmFollowing = ref(false)
+// Sprint 2.5: 图层显隐 + 聚合
+const outdoorShowDevicesLayer = ref(true)
+const outdoorShowBmLayer = ref(true)
+const outdoorClusterEnabled = ref(false)
+// 聚合判定: enabled + zoom < 16
+const shouldClusterOutdoor = computed(() => {
+  // eslint-disable-next-line no-unused-vars
+  const _ver = outdoorMapVersion.value
+  if (!outdoorClusterEnabled.value) return false
+  if (!outdoorMap || !outdoorMap.getZoom) return false
+  return outdoorMap.getZoom() < 16
+})
+const outdoorClusterCount = computed(() => {
+  let n = 0
+  if (outdoorShowDevicesLayer.value) n += (outdoorDevices.value || []).filter(d => d.pos).length
+  if (outdoorShowBmLayer.value) n += (outdoorBuildingMarkers.value || []).length
+  return n
+})
+function onOutdoorClusterClick() {
+  if (!outdoorMap) return
+  outdoorMap.setZoom(Math.max(16, outdoorMap.getZoom() + 2))
+}
 
 // 模板池: 复用 cachedIconCategories + iconAssets, 过滤 building_marker 类
 const outdoorIconCategories = ref([])
@@ -940,11 +1007,18 @@ function onOutdoorBmTemplateDblClick(a, e) {
   outdoorDrag.inRestrictedZone = false
 }
 
-// outdoor bm marker click → infoCard
+// outdoor bm marker click → infoCard (加 type/pos 拉通显示字段)
 function onOutdoorBmMarkerClick(m, e) {
   outdoorCtxMenu.value = null
   outdoorInfoCard.value = {
-    device: { ...m, name: m.name || (m.icon_asset && m.icon_asset.name) || '标识物', _bm: true },
+    device: {
+      ...m,
+      name: m.name || (m.icon_asset && m.icon_asset.name) || '标识物',
+      type: '建筑标识物',
+      pos: m.outdoor_pos,
+      location_desc: m.notes || '',
+      _bm: true,
+    },
     screenX: e.clientX, screenY: e.clientY,
   }
 }
@@ -1623,4 +1697,65 @@ onMounted(async () => {
   background: var(--surface-hover, #f0f0f0);
   color: var(--text-3, #999);
 }
+
+/* Sprint 2.5: outdoor 标识物列表 bm-group-* 样式 (与 FloorCalibrationView 一致) */
+.outdoor-list .bm-group-header {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 10px; cursor: pointer;
+  font-weight: 500; color: var(--text-2, #555);
+  font-size: 12px;
+  background: var(--surface, #f7f7f7);
+  border-radius: 4px; margin: 4px 6px 2px;
+  user-select: none;
+}
+.outdoor-list .bm-group-header:hover { background: var(--border-light, #f0f0f0); }
+.outdoor-list .bm-chev {
+  transition: transform 0.15s; flex-shrink: 0;
+}
+.outdoor-list .bm-chev.collapsed { transform: rotate(-90deg); }
+.outdoor-list .bm-group-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  flex-shrink: 0;
+}
+.outdoor-list .bm-group-name { flex: 1; }
+.outdoor-list .bm-group-count { color: var(--text-3, #999); font-size: 11px; }
+.outdoor-list .outdoor-list-item.bm-item { padding-left: 24px; }
+
+/* 室外工具栏 */
+.outdoor-toolbar {
+  display: flex; align-items: center; gap: 12px;
+  padding: 6px 14px;
+  background: #fafbfc;
+  border-bottom: 1px solid var(--border-light, #e0e0e0);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.otb-label { color: var(--text-2, #666); font-weight: 500; }
+.otb-checkbox {
+  display: inline-flex; align-items: center; gap: 4px;
+  cursor: pointer;
+  color: var(--text, #333);
+}
+.otb-hint { color: var(--text-3, #999); font-size: 11px; }
+.outdoor-mode { display: flex; flex-direction: column; }
+.outdoor-mode > .outdoor-list { /* aside 占据 left */ }
+
+/* 聚合气泡 */
+.outdoor-cluster-bubble {
+  position: absolute;
+  left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 110;
+  cursor: pointer;
+  background: rgba(217, 119, 87, 0.92);
+  color: #fff;
+  border-radius: 50px;
+  padding: 8px 16px;
+  display: flex; flex-direction: column; align-items: center;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+.outdoor-cluster-bubble:hover { background: rgba(217, 119, 87, 1); }
+.outdoor-cluster-inner { font-size: 18px; }
+.outdoor-cluster-label { font-size: 10px; font-weight: 400; opacity: 0.9; }
 </style>
