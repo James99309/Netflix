@@ -172,6 +172,7 @@
         </label>
         <span v-if="outdoorClusterEnabled" class="otb-hint muted sm">缩小到 zoom &lt; 16 时折叠</span>
       </div>
+      <div class="outdoor-content">
       <aside class="outdoor-list">
         <div class="pane-tabs">
           <button class="pane-tab" :class="{ active: outdoorListTab === 'device' }"
@@ -382,6 +383,7 @@
         <div class="outdoor-tip" v-if="outdoorDevices.length > 0 && !outdoorDrag.active">
           拖拽列表中设备到地图标定 · 点击已标定 marker 修改位置 · 黄色虚线区域为室内, 不可标定
         </div>
+      </div>
       </div>
     </div>
 
@@ -1335,10 +1337,7 @@ onMounted(async () => {
 .empty-hint { font-size: 12px; margin-top: 4px; }
 
 /* ── Phase B: 室外 GPS 模式 ───────────────────── */
-.outdoor-mode {
-  display: flex; gap: 12px;
-  height: calc(100vh - 280px); min-height: 400px;
-}
+/* (Sprint 2.5: outdoor-mode 由 outdoor-content 接管 flex row, 工具栏占据顶部) */
 .outdoor-list {
   flex: 0 0 320px;
   background: var(--white, #fff);
@@ -1737,8 +1736,14 @@ onMounted(async () => {
   color: var(--text, #333);
 }
 .otb-hint { color: var(--text-3, #999); font-size: 11px; }
-.outdoor-mode { display: flex; flex-direction: column; }
-.outdoor-mode > .outdoor-list { /* aside 占据 left */ }
+/* outdoor-mode 原本是 flex row (aside + map), 加 toolbar 后用 outdoor-content 包裹保持左右 */
+.outdoor-mode {
+  display: flex; flex-direction: column;
+  height: calc(100vh - 280px); min-height: 400px;
+}
+.outdoor-content {
+  flex: 1; display: flex; gap: 12px; min-height: 0;
+}
 
 /* 聚合气泡 */
 .outdoor-cluster-bubble {
