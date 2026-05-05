@@ -14,6 +14,142 @@
 
 ---
 
+## 2026-05-05 Sprint 2.3 续 / 2.4 / 2.5 — 设备地图深度重构 (20 commits, 7f77540→78aacb3)
+
+**抓手**: Sprint 2.3 入库 (d9bfc27) 后用户连续驱动深度重构. 20 commits 跨设备白名单/楼层标定/室外标定 三大模块, 完成顶层设计 location_mode 字段重构 + 室内外 UX 完全对齐.
+
+### Commit 链 (倒序)
+
+```
+78aacb3  fix:  outdoor 布局还原 — 与室内一致 (左 aside + 右地图)
+c197932  fix:  4 bug 一锅 — confirm 边界 + 列表样式 + bm infoCard + 显隐聚合
+8d6b2b5  fix:  outdoor Tab 样式 + 标识物模板 0 条 双修
+3a0db6f  feat: Sprint 2.5 outdoor 建筑标识物 (schema + API + UI 全套)
+e4df55e  feat: 单/双击拉通 + 列表 location_desc 显示
+29ec103  feat: 室外交互拉通 (DOM marker + 状态机) + fitView + overlay 校正
+efa14e1  feat: 室外标定 — Tab 重命名/重排 + 楼层叠加 + 拖拽落地 + 禁区检测
+6adb2bd  feat: Sprint 2.4 location_mode 互斥重构
+8b72fdc  fix:  pending/calibrated 过滤改 indoor_pos 真值 (outdoor 设备掉链子)
+603cb15  style: pane 320px + tab nowrap
+711d623  feat: 同图层 + 三 Tab + 删 mode 互斥
+29e5e10  feat: pending pane 双 Tab 重构 — 标定不移除
+c444079  fix:  fixed_position 允许 floor_id 单独存在 (待标定)
+20c461d  feat: Sprint 2.3 Q123 — 测试数据清理 + product_types 去重 + 后端兜底
+5da0553  feat: op-log 刷新加完成 NfToast
+5444323  fix:  refresh 闪烁 — 增量不触发 v-if 切换
+d357766  fix:  op-log 真彻底修 — 去 directive + 刷新增量
+1c2806c  fix:  hotfix — 表头复制 + operator 历史回填
+4c00053  feat: Sprint 2.3 设备白名单 4 项拉通
+7f77540  feat: 楼层下拉树形 popover
+```
+
+---
+
+### 顶层设计变更
+
+#### Sprint 2.4: `location_mode` 显式互斥字段 (commit 6adb2bd)
+
+**底层逻辑**: 弃用 `calibration_status` 派生 4 态 (untagged/indoor/outdoor/both) — 它依赖多字段组合做语义判断, 永远会有边界遗漏 (如 outdoor 状态被前端两边过滤都不收的真因). 改为**显式字段** `devices.location_mode VARCHAR(10) ∈ {indoor, outdoor}` 互斥单选, 一处真值, 全链路对齐.
+
+- DB: `ALTER TABLE devices ADD COLUMN location_mode`
+- 启动迁移: 派生规则 (有 floor_id → indoor, 仅 GPS → outdoor, 全空默认 indoor, 冲突 floor_id 优先清 GPS)
+- POST/PUT 互斥: indoor 清 GPS / outdoor 清 floor+area+indoor_pos
+- DeviceDrawer 加位置归属单选 + 切换 NfConfirm 警告清反向字段
+- DeviceDetailDrawer 加 mode 徽章 + 互斥字段块
+- 13 设备迁移: 6 indoor + 0 outdoor + 7 默认 indoor + 1 冲突 GPS 清
+
+#### Sprint 2.5: `building_markers` schema 扩展 (commit 3a0db6f)
+
+**抓手**: 设备已支持 outdoor, 标识物也必须对齐.
+
+- DB: `floor_id NULL 化 + 加 project_id + location_mode + outdoor_pos_lng/lat`
+- 启动迁移: 老 bm 全 `location_mode='indoor'`, project_id 从 floor→area→project 反推
+- POST 双分支互斥 (indoor 必 floor_id+indoor_pos / outdoor 必 project_id+outdoor_pos)
+- PUT 加 location_mode 切换互斥
+- 新接口 `GET /api/projects/{pid}/outdoor-building-markers`
+- `list_floor_markers` 加 `location_mode='indoor'` 过滤拉通
+
+---
+
+### 三大模块改造
+
+#### 模块 1: 设备白名单 (Devices.vue + DeviceDrawer.vue + DeviceDetailDrawer.vue)
+
+| 抓手 | 真因 + 修法 |
+|---|---|
+| op-log 弹窗表头复制 | v-data-table directive autoWrap MutationObserver 在 reactive 更新时 wrap 二次, 删 directive |
+| op-log 刷新闪烁 | refreshOpLog 触发 opLogLoading=true → v-if 切 table 销毁/重建. 加 opLogRefreshing 独立 flag, 不动 opLogLoading |
+| op-log 完成提示 | 复用 NfToast: `刷新成功, 新增 N 条` / `已是最新` / `刷新失败` |
+| operator 显示账户ID | _current_user_label 改查 User.realname \|\| account; 历史 40 条 SQL 一次性 backfill |
+| product_types 重复 (信道机 Mark1000 MAX × 3) | DB 7 组 dup, 14 条软删, partial unique index `uq_product_types_active` 防再发, POST/PUT 加 4-tuple 拦截 |
+| 转正后产品型号空 | watch type 在编辑模式不重置 product_type_id; 后端 create_device 加必填兜底 |
+| 编辑产品型号丢失 | watch type 加 `if (props.editing) return` 门控, 防初始化时清空 |
+| 区域楼层 + 室内坐标 校验冲突 | _validate_device_by_capabilities 规则 2 (fixed_position+floor 必 indoor_pos) 与渐进 UX 冲突, 删 |
+| 字段拉通 | device.remark 弃用统一 location_desc (6 处 frontend + DB 迁移) |
+| area_id 自动反推 | floor_id 变更时 PUT 自动反推 area_id, Device.to_dict() 兜底反推 |
+
+#### 模块 2: 楼层标定 (FloorCalibrationView.vue)
+
+| 抓手 | 实现 |
+|---|---|
+| 楼层下拉 | inline 树形 popover (区域可折叠, 楼层缩进, 镜像 MapManagement 区域树) |
+| pending pane 三 Tab | 本楼层 (未标定+已标定 chip 区分) / 未分配 / 建筑标识物 (模板池) |
+| 标定不消失列表 | 双 ref pending+calibrated 维护, Tab 1 floorListItems computed 合并显示, 切 chip 状态而非移除 |
+| 同图层显示 | 删 mode='device'/'building_marker' 互斥, 加 showDevicesLayer/showBuildingMarkersLayer 双 checkbox 控显隐 |
+| 取消标定 UX | 只清 indoor_pos 不清 floor_id, 设备保留在本楼层切 untagged |
+| 真值过滤 | pending/calibrated 改用 indoor_pos 真值, 不依赖 calibration_status 派生 (修 outdoor 设备掉链子) |
+| 单/双击区分 | 250ms timer 区分: 单击 → 居中+highlight pulse / 双击 → tap-drag (绑 window pointermove + click 释放) |
+| 列表 location_desc | 加 .pending-loc-desc 11px muted 显示 "📍 描述" |
+| pane 加宽 | 280→320 防 "标识物" 换行, tab 加 nowrap |
+
+#### 模块 3: 室外标定 (DeviceMapView.vue outdoor)
+
+| 抓手 | 实现 |
+|---|---|
+| Tab 改名 | "室外 GPS" → "室外标定" (含标题 + tab) |
+| Tab 顺序 | 楼层标定 → 室外标定 → 设备视角 |
+| 楼层图层叠加 | 复用 MapManagement DOM overlay+clipPath: layerTransform.sw/ne 算屏幕 px + cropPolygon 转 clip-path 黄色虚线轮廓 |
+| 缩小 overlay 错位 | zoom < 12 时返空数组隐藏 overlay, 防极端缩放屏幕坐标飘移 |
+| DOM marker 替高德 | 删高德原生 Marker (click 跳 DeviceLocateDialog 旧路径), 改 DOM div + lngLatToContainer 算坐标, 监听 zoom/move 重算 |
+| 状态机镜像 device | outdoorEditingId/Following/InfoCard/CtxMenu refs + click→infoCard / contextmenu→菜单 [编辑位置/锁定/修改位置描述/取消标定] / pointerdown→follow |
+| fitView 默认全貌 | 用 cachedAreas.boundaryPolygon 顶点 + outdoorDevices.pos 算 AMap.Bounds, setBounds 加 [40,40,40,40] padding |
+| 拖拽落地 | tap-drag 模式: dblclick 启动, ghost 跟随 + 落点禁区检测 + 弹 confirm card → PUT pos+location_mode=outdoor |
+| 禁区检测 | cropPolygon 像素 → 比例 → GPS lerp (sw/ne) → ray-casting 点在多边形内, ghost 红边 + drop 拒绝 |
+| outdoor 标识物 | list 双 Tab (设备 + 标识物模板池) + 地图 DOM bm marker 紫边渲染 + 拖拽到地图 → POST building-markers location_mode=outdoor + bm marker 状态机 |
+| 图层显隐 | 加 outdoor-toolbar 含 设备/标识物 双 checkbox + 聚合 toggle |
+| 聚合简版 | shouldClusterOutdoor (zoom < 16) 时聚合气泡居中显示总数 + 点击 zoom+2 |
+| 单/双击拉通 | outdoor list item: 单击 → 已标定 setCenter+zoom 18 + outdoor highlight pulse / 双击 → tap-drag |
+| confirm 边界校正 | outdoorConfirmCardStyle computed 镜像 FloorCalibrationView, 超右/下边缘翻转锚点 + 不足夹紧 margin |
+| bm infoCard 字段 | onOutdoorBmMarkerClick spread m 时派生 type='建筑标识物' + pos=outdoor_pos + location_desc=notes |
+| 列表样式拉通 | 加 .outdoor-list .bm-group-header / .bm-chev / .bm-group-dot 等 CSS, 与 FloorCalibrationView 视觉一致 |
+| 布局还原 | outdoor-mode flex column (toolbar 顶部) + outdoor-content flex row (aside left + map right), 修上下堆叠 bug |
+
+---
+
+### 颗粒度纠偏沉淀 (本期累计 13 次踩坑)
+
+1. **patch script sys.exit 前必 write back** (踩 6 次, 浪费 3 轮交付)
+2. **CRLF/LF EOL 检测必加** — Devices.vue CRLF, FloorCalib LF, 写 EOL helper
+3. **bytes literal 不支持中文** — 用 `.encode('utf-8')` 替 `b"""..."""`
+4. **triple-quote 与 vue `}"` 边界冲突** — escape `\"` (踩 2 次)
+5. **helper 错插类** — `find first def to_dict(` 命中 ProductType 而非 Device, 必先定位 `class Device`
+6. **容器 baked image, backend 必 docker cp** — 不只 frontend dist, deploy 流程缺顶层设计
+7. **跨组件 scoped CSS 复用断** — class 名相同样式无效, 必每组件加同样 CSS 或全局抽
+8. **抄逻辑必抄 API 解包** — `(cr && cr.items) || []` 不能省 `.items`
+9. **加新元素覆盖容器 CSS 前必看原 CSS** — 盲改 `.outdoor-mode flex-direction:column` 把左右分屏改上下堆叠
+
+### Sprint 2.3-2.5 真闭环
+
+- **数据层**: devices.location_mode + building_markers.location_mode 互斥, 一处真值
+- **后端 API**: POST/PUT 互斥清反向字段, GET ?mode 过滤, 数据迁移自洽
+- **室内 UX**: 三 Tab + 同图层 + 双 checkbox + 标定不消失 + 单/双击拉通
+- **室外 UX**: DOM marker + 状态机 + fitView + 楼层叠加 + 禁区 + 标识物 + 显隐 + 聚合 + 布局对齐室内
+- **共同抓手**: location_desc 字段拉通 + 单/双击交互拉通 + 列表样式拉通
+
+防 compact 后丢上下文, 全部归档.
+
+---
+
 ## 2026-05-05 4c00053 Sprint 2.3 — 设备白名单 4 项拉通 (operator/oplog/编辑/字段)
 
 **抓手**: 用户测设备白名单转回管理后台界面, 4 项痛点 1 commit 一锅端: ① 操作记录显示账户ID `user:1` 不友好+刷新看到一堆"重复"老记录; ② 设备详情区域/楼层信息常显 "—" 即便地图标定过; ③ 设备编辑打开时产品型号字段被静默清空; ④ 设备地图"备注"和设备管理"位置描述"是不同字段, 用户不理解.
