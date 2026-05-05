@@ -425,6 +425,9 @@ def create_device():
     for req in ('name', 'type'):
         if not data.get(req):
             return jsonify({'error': f'{req} required'}), 400
+    # Q2 hotfix: product_type_id 必填 (后端兜底, 防前端绕过)
+    if not data.get('product_type_id'):
+        return jsonify({'error': 'product_type_id required', 'message': '请选择产品型号'}), 400
     pos = data.get('pos', [None, None])
     indoor = data.get('indoorPos')
     err = _validate_indoor_floor(data.get('floor_id'), indoor)
@@ -1132,6 +1135,20 @@ def list_product_types():
 @role_required('admin')
 def create_product_type():
     data = request.get_json()
+    # Q3 hotfix: (product_type, model, name, brand) 4-tuple 去重拦截
+    dup = ProductType.query.filter(
+        ProductType.product_type == data['product_type'],
+        ProductType.model == data.get('model'),
+        ProductType.name == data['name'],
+        ProductType.brand == data.get('brand'),
+        ProductType.deleted_at.is_(None),
+    ).first()
+    if dup:
+        return jsonify({
+            'error': 'product_type_duplicate',
+            'message': f'已存在相同型号 (id={dup.id}): {dup.product_type} / {dup.model} / {dup.name}',
+            'conflict_id': dup.id,
+        }), 409
     pt = ProductType(
         product_type=data['product_type'],
         name=data['name'],
@@ -1163,6 +1180,22 @@ def update_product_type(pt_id):
     for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power', 'positionable', 'device_category', 'icon_asset_id', 'display_color'):
         if key in data:
             setattr(pt, key, data[key])
+    # Q3 hotfix: 改后去重检查 (排除自己)
+    dup = ProductType.query.filter(
+        ProductType.id != pt.id,
+        ProductType.product_type == pt.product_type,
+        ProductType.model == pt.model,
+        ProductType.name == pt.name,
+        ProductType.brand == pt.brand,
+        ProductType.deleted_at.is_(None),
+    ).first()
+    if dup:
+        db.session.rollback()
+        return jsonify({
+            'error': 'product_type_duplicate',
+            'message': f'改后会与已有型号 (id={dup.id}) 重复',
+            'conflict_id': dup.id,
+        }), 409
     db.session.commit()
     return jsonify(pt.to_dict())
 

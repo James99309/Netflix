@@ -191,6 +191,43 @@ def _auto_migrate():
         except Exception:
             db.session.rollback()
 
+        # Sprint 2.3 Q123: 删 test转正1 测试数据 + product_types 去重 + partial unique index
+        try:
+            # Q1: 软删 test转正1 (id=10840) — 用户单判 测试数据清掉
+            db.session.execute(text(
+                "UPDATE devices SET deleted_at = now() "
+                "WHERE id = 10840 AND name = 'test转正1' AND deleted_at IS NULL"
+            ))
+            # Q3: product_types 去重 — 同 (product_type, model, name, brand) 保留 min(id), 其他指向它
+            db.session.execute(text('''
+                WITH grp AS (
+                    SELECT id, MIN(id) OVER (PARTITION BY product_type, model, name, brand) AS keeper
+                    FROM product_types WHERE deleted_at IS NULL
+                )
+                UPDATE devices SET device_type_id = g.keeper
+                FROM grp g WHERE devices.device_type_id = g.id AND g.id != g.keeper
+            '''))
+            # 再软删 dup
+            db.session.execute(text('''
+                WITH grp AS (
+                    SELECT id, MIN(id) OVER (PARTITION BY product_type, model, name, brand) AS keeper
+                    FROM product_types WHERE deleted_at IS NULL
+                )
+                UPDATE product_types SET deleted_at = now()
+                FROM grp g WHERE product_types.id = g.id AND g.id != g.keeper
+            '''))
+            # partial unique index: 防再写 dup
+            db.session.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_product_types_active "
+                "ON product_types (product_type, COALESCE(model, ''), name, COALESCE(brand, '')) "
+                "WHERE deleted_at IS NULL"
+            ))
+            db.session.commit()
+            print('[migrate] Sprint 2.3 Q123: test转正1 软删 + product_types 去重 + partial unique index ready')
+        except Exception as e:
+            db.session.rollback()
+            print(f'[migrate] Sprint 2.3 Q123 skipped: {e}')
+
         # Sprint 2.3 hotfix: device_op_logs.operator 历史回填 user:{id} → realname/account
         try:
             r = db.session.execute(text(
