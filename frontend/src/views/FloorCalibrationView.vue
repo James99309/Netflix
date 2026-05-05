@@ -841,13 +841,11 @@ async function loadDevices() {
     const r = await api.get(`/api/devices/positionable?project_id=${pid}`)
     const all = r.items || []
     const fid = floor.value.id
-    calibrated.value = all.filter(d =>
-      d.floor_id === fid &&
-      ['indoor', 'both'].includes(d.calibration_status) &&
-      Array.isArray(d.indoorPos) && d.indoorPos[0] != null
-    )
+    // 真值看 indoor_pos 而非 calibration_status (后者 outdoor 状态会让 floor_id 匹配的设备两边都不收)
+    const hasIndoor = (d) => Array.isArray(d.indoorPos) && d.indoorPos[0] != null
+    calibrated.value = all.filter(d => d.floor_id === fid && hasIndoor(d))
     pending.value = all.filter(d =>
-      (d.floor_id === fid && d.calibration_status === 'untagged') ||
+      (d.floor_id === fid && !hasIndoor(d)) ||
       d.floor_id == null
     )
   } catch (e) {
