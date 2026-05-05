@@ -228,6 +228,37 @@ def _auto_migrate():
             db.session.rollback()
             print(f'[migrate] Sprint 2.3 Q123 skipped: {e}')
 
+        # Sprint 2.5: building_markers schema 改造 — outdoor 支持
+        try:
+            from sqlalchemy import inspect as _inspect
+            _insp = _inspect(db.engine)
+            _bm_cols = [c['name'] for c in _insp.get_columns('building_markers')]
+            if 'location_mode' not in _bm_cols:
+                db.session.execute(text("ALTER TABLE building_markers ADD COLUMN location_mode VARCHAR(10) DEFAULT 'indoor'"))
+            if 'project_id' not in _bm_cols:
+                db.session.execute(text("ALTER TABLE building_markers ADD COLUMN project_id INTEGER"))
+            if 'outdoor_pos_lng' not in _bm_cols:
+                db.session.execute(text("ALTER TABLE building_markers ADD COLUMN outdoor_pos_lng DOUBLE PRECISION"))
+            if 'outdoor_pos_lat' not in _bm_cols:
+                db.session.execute(text("ALTER TABLE building_markers ADD COLUMN outdoor_pos_lat DOUBLE PRECISION"))
+            # NOT NULL → NULL (outdoor 不需要 floor/indoor_pos)
+            db.session.execute(text("ALTER TABLE building_markers ALTER COLUMN floor_id DROP NOT NULL"))
+            db.session.execute(text("ALTER TABLE building_markers ALTER COLUMN indoor_pos_x DROP NOT NULL"))
+            db.session.execute(text("ALTER TABLE building_markers ALTER COLUMN indoor_pos_y DROP NOT NULL"))
+            # 老数据 location_mode 设 indoor (默认值已 'indoor', 但显式确保)
+            db.session.execute(text("UPDATE building_markers SET location_mode='indoor' WHERE location_mode IS NULL"))
+            # 项目 id 反推 (从 floor → area → project)
+            db.session.execute(text('''
+                UPDATE building_markers bm SET project_id = a.project_id
+                FROM floors f JOIN areas a ON a.id = f.area_id
+                WHERE bm.floor_id = f.id AND bm.project_id IS NULL
+            '''))
+            db.session.commit()
+            print('[migrate] Sprint 2.5: building_markers schema 改造 (location_mode + project_id + outdoor_pos)')
+        except Exception as e:
+            db.session.rollback()
+            print(f'[migrate] Sprint 2.5 building_markers skipped: {e}')
+
         # Sprint 2.4: devices.location_mode 列 + 派生
         try:
             from sqlalchemy import inspect as _inspect

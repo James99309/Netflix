@@ -9,14 +9,19 @@ class BuildingMarker(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     floor_id = db.Column(db.Integer,
                          db.ForeignKey("floors.id", ondelete="CASCADE"),
-                         nullable=False, index=True)
+                         nullable=True, index=True)  # Sprint 2.5: outdoor bm 时为空
     icon_asset_id = db.Column(db.Integer,
                               db.ForeignKey("icon_assets.id", ondelete="RESTRICT"),
                               nullable=False, index=True)
+    # Sprint 2.5: outdoor 支持
+    project_id = db.Column(db.Integer, index=True)  # outdoor bm 归属项目
+    location_mode = db.Column(db.String(10), default='indoor')  # 'indoor' | 'outdoor'
+    outdoor_pos_lng = db.Column(db.Float)
+    outdoor_pos_lat = db.Column(db.Float)
 
-    name = db.Column(db.String(64))                # 用户起的名: "1号楼梯"
-    indoor_pos_x = db.Column(db.Float, nullable=False)
-    indoor_pos_y = db.Column(db.Float, nullable=False)
+    name = db.Column(db.String(64))
+    indoor_pos_x = db.Column(db.Float, nullable=True)  # Sprint 2.5: NULL 化
+    indoor_pos_y = db.Column(db.Float, nullable=True)
     rotation_deg = db.Column(db.Float, default=0)
     direction = db.Column(db.String(16))           # "in" | "out" | "two_way"
     capacity = db.Column(db.Integer)
@@ -40,6 +45,9 @@ class BuildingMarker(db.Model):
             "direction": self.direction,
             "capacity": self.capacity,
             "notes": self.notes,
+            "project_id": self.project_id,
+            "location_mode": self.location_mode or 'indoor',
+            "outdoor_pos": [self.outdoor_pos_lng, self.outdoor_pos_lat] if self.outdoor_pos_lng is not None else None,
         }
         if self.icon_asset:
             d["icon_asset"] = self.icon_asset.to_dict()

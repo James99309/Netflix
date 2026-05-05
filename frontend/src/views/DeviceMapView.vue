@@ -153,13 +153,23 @@
     <!-- 模式 A 楼层标定 (T11) -->
     <FloorCalibrationView v-else-if="mode === 'floor'" :target-floor-id="targetFloorId" :highlight-device-id="highlightDeviceId" @calibrated="onCalibrated" />
 
-    <!-- 模式 C: 室外 GPS (Phase B) -->
+    <!-- 模式 C: 室外标定 (Sprint 2.5: 双 Tab — 设备 / 标识物) -->
     <div v-else-if="mode === 'outdoor'" class="outdoor-mode">
       <aside class="outdoor-list">
-        <h4>
-          室外标定 设备
-          <span class="outdoor-count">{{ outdoorDevices.length }}</span>
+        <div class="pane-tabs">
+          <button class="pane-tab" :class="{ active: outdoorListTab === 'device' }"
+                  @click="outdoorListTab = 'device'" type="button">
+            设备 <span class="count-badge">{{ outdoorDevices.length }}</span>
+          </button>
+          <button class="pane-tab" :class="{ active: outdoorListTab === 'building_marker' }"
+                  @click="outdoorListTab = 'building_marker'" type="button">
+            标识物 <span class="count-badge">{{ outdoorBmTemplateCount }}</span>
+          </button>
+        </div>
+        <h4 v-if="false">
         </h4>
+        <!-- Tab 1: 设备 -->
+        <template v-if="outdoorListTab === 'device'">
         <div v-if="outdoorLoading" class="outdoor-empty">加载中...</div>
         <div v-else-if="outdoorDevices.length === 0" class="outdoor-empty">
           暂无设备已设置 GPS 坐标
@@ -189,6 +199,38 @@
             </span>
           </li>
         </ul>
+        </template>
+
+        <!-- Tab 2: 标识物模板池 (来自 IconAsset category=building_marker) -->
+        <template v-else>
+          <div v-if="outdoorBmTemplateGroups.length === 0" class="outdoor-empty">
+            暂无标识物模板
+            <p class="outdoor-hint">请到 [图标资源管理] 添加 building_marker 类图标</p>
+          </div>
+          <ul v-else class="outdoor-list-items">
+            <template v-for="g in outdoorBmTemplateGroups" :key="g.id">
+              <li class="bm-group-header" @click="toggleOutdoorBmGroup(g.id)">
+                <ChevronDown :size="14" class="bm-chev" :class="{ collapsed: outdoorBmCollapsed[g.id] }" />
+                <span class="bm-group-dot" :style="{ background: g.icon_color || '#94a3b8' }"></span>
+                <span class="bm-group-name">{{ g.name }}</span>
+                <span class="bm-group-count">({{ g.items.length }})</span>
+              </li>
+              <template v-if="!outdoorBmCollapsed[g.id]">
+                <li v-for="a in g.items" :key="a.id"
+                    class="outdoor-list-item bm-item"
+                    :class="{ 'is-dragging': outdoorDrag.active && outdoorDrag.bmAsset?.id === a.id }"
+                    :title="a.name + ' (双击启动添加)'"
+                    @click="onOutdoorBmTemplateClick(a, $event)"
+                    @dblclick="onOutdoorBmTemplateDblClick(a, $event)">
+                  <IconAssetThumb :asset="a" :size="22" />
+                  <div class="outdoor-item-meta">
+                    <div class="outdoor-item-name">{{ a.name }}</div>
+                  </div>
+                </li>
+              </template>
+            </template>
+          </ul>
+        </template>
       </aside>
       <div class="outdoor-map-wrap" @pointermove="onOutdoorMouseMove" @pointerup="onOutdoorDrop" @click="closeOutdoorPopups">
         <div ref="outdoorMapEl" class="outdoor-map-container"></div>
@@ -203,13 +245,19 @@
           <!-- 黄色虚线轮廓 -->
           <div class="outdoor-floor-outline" :style="{ clipPath: ov.clipPath, WebkitClipPath: ov.clipPath }"></div>
         </div>
-        <!-- 拖拽 ghost 跟随 -->
-        <div v-if="outdoorDrag.active && outdoorDrag.device" class="outdoor-drag-ghost"
+        <!-- 拖拽 ghost 跟随 (设备或 bm 模板) -->
+        <div v-if="outdoorDrag.active && (outdoorDrag.device || outdoorDrag.bmAsset)" class="outdoor-drag-ghost"
              :class="{ 'in-restricted': outdoorDrag.inRestrictedZone }"
              :style="{ left: outdoorDrag.ghostX + 'px', top: outdoorDrag.ghostY + 'px' }">
-          <IconAssetThumb v-if="outdoorDrag.device.icon_asset" :asset="outdoorDrag.device.icon_asset" :size="32" />
-          <span v-else>📍</span>
-          <div class="outdoor-drag-name">{{ outdoorDrag.device.name }}</div>
+          <template v-if="outdoorDrag.device">
+            <IconAssetThumb v-if="outdoorDrag.device.icon_asset" :asset="outdoorDrag.device.icon_asset" :size="32" />
+            <span v-else>📍</span>
+            <div class="outdoor-drag-name">{{ outdoorDrag.device.name }}</div>
+          </template>
+          <template v-else-if="outdoorDrag.bmAsset">
+            <IconAssetThumb :asset="outdoorDrag.bmAsset" :size="32" />
+            <div class="outdoor-drag-name">{{ outdoorDrag.bmAsset.name }}</div>
+          </template>
           <div v-if="outdoorDrag.inRestrictedZone" class="outdoor-drag-warn">⚠ 室内区域不可标定</div>
         </div>
         <!-- 设备 markers (DOM 渲染, 与楼层标定一致) -->
@@ -227,6 +275,21 @@
           <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="32" />
           <span v-else class="outdoor-marker-fallback">📍</span>
           <div v-if="m.location_desc" class="outdoor-marker-note">{{ m.location_desc }}</div>
+        </div>
+
+        <!-- 标识物 markers (Sprint 2.5: outdoor bm DOM 渲染) -->
+        <div v-for="m in outdoorBmMarkersScreen" :key="'obm-' + m.id"
+             class="outdoor-marker outdoor-bm-marker"
+             :class="{
+               'is-editing': outdoorBmEditingId === m.id,
+               'is-following': outdoorBmEditingId === m.id && outdoorBmFollowing,
+             }"
+             :style="{ left: m.x + 'px', top: m.y + 'px' }"
+             @click.stop="onOutdoorBmMarkerClick(m, $event)"
+             @contextmenu.prevent.stop="onOutdoorBmMarkerContextMenu(m, $event)">
+          <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="32" />
+          <span v-else class="outdoor-marker-fallback">◆</span>
+          <div v-if="m.notes" class="outdoor-marker-note">{{ m.notes }}</div>
         </div>
 
         <!-- infoCard (左键 marker) -->
@@ -262,12 +325,25 @@
           </div>
         </div>
 
-        <!-- 落地 confirm card -->
+        <!-- 落地 confirm card (设备或 bm 模板) -->
         <div v-if="outdoorConfirm" class="outdoor-confirm-card"
              :style="{ left: outdoorConfirm.screenX + 'px', top: outdoorConfirm.screenY + 'px' }"
              @pointerdown.stop>
-          <h4 class="cc-title">确认室外标定</h4>
-          <div class="cc-row"><span class="cc-label">设备</span><strong>{{ outdoorConfirm.device.name }}</strong></div>
+          <h4 class="cc-title">{{ outdoorConfirm.kind === 'bm' ? '确认添加标识物' : '确认室外标定' }}</h4>
+          <div v-if="outdoorConfirm.kind === 'bm'" class="cc-row">
+            <span class="cc-label">类型</span><strong>{{ outdoorConfirm.bmAsset.name }}</strong>
+          </div>
+          <div v-else class="cc-row">
+            <span class="cc-label">设备</span><strong>{{ outdoorConfirm.device.name }}</strong>
+          </div>
+          <div v-if="outdoorConfirm.kind === 'bm'" class="cc-row">
+            <span class="cc-label">名称</span>
+            <input v-model="outdoorConfirm.bmName" class="cc-input" placeholder="选填, 默认用类型名" maxlength="64" />
+          </div>
+          <div v-if="outdoorConfirm.kind === 'bm'" class="cc-row">
+            <span class="cc-label">备注</span>
+            <input v-model="outdoorConfirm.bmNotes" class="cc-input" placeholder="选填" maxlength="200" />
+          </div>
           <div class="cc-row"><span class="cc-label">经度</span><span class="mono">{{ outdoorConfirm.lng.toFixed(6) }}</span></div>
           <div class="cc-row"><span class="cc-label">纬度</span><span class="mono">{{ outdoorConfirm.lat.toFixed(6) }}</span></div>
           <div class="cc-actions">
@@ -290,6 +366,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ChevronDown } from 'lucide-vue-next'
 import { api } from '../api'
 import IconManagerDrawer from '../components/IconManagerDrawer.vue'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
@@ -483,6 +560,8 @@ async function initOutdoorMap() {
   outdoorMap.on('moveend', () => { outdoorMapVersion.value++ })
   // 加载楼层叠加层
   await loadOutdoorAreaOverlays()
+  // Sprint 2.5: 加载 outdoor 建筑标识物 + icon 资源
+  await Promise.all([loadOutdoorIconResources(), loadOutdoorBuildingMarkers()])
   outdoorMapVersion.value++
 
   // 区域边界 (轻量, 仅 fill 不打字)
@@ -539,8 +618,8 @@ function focusOutdoorDevice(d) {
 const areaOverlays = ref(new Map())  // areaId → { imgUrl, sw, ne, rotate, cropPolygon, imgW, imgH }
 const outdoorMapVersion = ref(0)     // 触发 outdoorOverlayPositions 重算的依赖
 const outdoorDrag = reactive({
-  active: false, device: null, ghostX: 0, ghostY: 0,
-  inRestrictedZone: false,
+  active: false, device: null, bmAsset: null,
+  ghostX: 0, ghostY: 0, inRestrictedZone: false,
 })
 const outdoorConfirm = ref(null)     // { device, lng, lat, screenX, screenY }
 const outdoorConfirmSaving = ref(false)
@@ -689,28 +768,39 @@ function onOutdoorMouseMove(e) {
   }
 }
 
-// 落地
+// 落地 (设备或 bm 模板)
 async function onOutdoorDrop(e) {
   if (!outdoorDrag.active) return
   const dev = outdoorDrag.device
+  const bmAsset = outdoorDrag.bmAsset
   outdoorDrag.active = false
   outdoorDrag.device = null
+  outdoorDrag.bmAsset = null
   if (!outdoorMap || !outdoorMapEl.value) return
   const rect = outdoorMapEl.value.getBoundingClientRect()
   const px = e.clientX - rect.left
   const py = e.clientY - rect.top
-  if (px < 0 || py < 0 || px > rect.width || py > rect.height) return  // 拖出地图
+  if (px < 0 || py < 0 || px > rect.width || py > rect.height) return
   const ll = outdoorMap.containerToLngLat(new window.AMap.Pixel(px, py))
-  // 禁区检测
   if (isLngLatInRestrictedZone(ll.lng, ll.lat)) {
-    alert('该位置在室内区域 (黄色虚线范围), 不可标定为室外位置. 请将设备拖到楼层范围外.')
+    alert('该位置在室内区域 (黄色虚线范围), 不可标定为室外位置. 请拖到楼层范围外.')
     return
   }
-  // 弹 confirm
-  outdoorConfirm.value = {
-    device: dev,
-    lng: ll.lng, lat: ll.lat,
-    screenX: e.clientX, screenY: e.clientY,
+  // 弹 confirm — 设备 or bm 模板
+  if (bmAsset) {
+    outdoorConfirm.value = {
+      kind: 'bm',
+      bmAsset, bmName: '', bmNotes: '',
+      lng: ll.lng, lat: ll.lat,
+      screenX: e.clientX, screenY: e.clientY,
+    }
+  } else if (dev) {
+    outdoorConfirm.value = {
+      kind: 'device',
+      device: dev,
+      lng: ll.lng, lat: ll.lat,
+      screenX: e.clientX, screenY: e.clientY,
+    }
   }
 }
 
@@ -720,21 +810,150 @@ async function saveOutdoorConfirm() {
   outdoorConfirmSaving.value = true
   try {
     const c = outdoorConfirm.value
-    await api.put(`/api/devices/${c.device.id}`, {
-      pos: [c.lng, c.lat],
-      location_mode: 'outdoor',
-    })
-    outdoorConfirm.value = null
-    await loadOutdoorDevices()
-    // 重画 outdoor 地图 markers
-    if (outdoorMap) {
-      destroyOutdoorMap()
-      await initOutdoorMap()
+    if (c.kind === 'bm') {
+      // 创建 outdoor 建筑标识物
+      const created = await api.post('/api/building-markers', {
+        location_mode: 'outdoor',
+        project_id: parseInt(getCurrentProjectId() || 0) || null,
+        icon_asset_id: c.bmAsset.id,
+        outdoor_pos: [c.lng, c.lat],
+        name: (c.bmName || '').trim() || c.bmAsset.name,
+        notes: (c.bmNotes || '').trim() || null,
+      })
+      outdoorBuildingMarkers.value.push(created)
+      outdoorMapVersion.value++
+    } else {
+      await api.put(`/api/devices/${c.device.id}`, {
+        pos: [c.lng, c.lat],
+        location_mode: 'outdoor',
+      })
+      await loadOutdoorDevices()
     }
+    outdoorConfirm.value = null
   } catch (e) {
     alert('保存失败: ' + (e?.message || e))
   } finally {
     outdoorConfirmSaving.value = false
+  }
+}
+
+// Sprint 2.5: outdoor 建筑标识物相关
+const outdoorListTab = ref('device')           // 'device' | 'building_marker'
+const outdoorBuildingMarkers = ref([])         // 已落点的 outdoor bm
+const outdoorBmCollapsed = ref({})             // 模板池分组折叠
+const outdoorBmEditingId = ref(null)
+const outdoorBmFollowing = ref(false)
+
+// 模板池: 复用 cachedIconCategories + iconAssets, 过滤 building_marker 类
+const outdoorIconCategories = ref([])
+const outdoorIconAssets = ref([])
+
+async function loadOutdoorIconResources() {
+  try {
+    const [cats, assets] = await Promise.all([
+      api.get('/api/icon-categories?include_inactive=false'),
+      api.get('/api/icon-assets'),
+    ])
+    outdoorIconCategories.value = cats || []
+    outdoorIconAssets.value = (assets?.items || assets || [])
+  } catch (e) {
+    console.error('outdoor icon resources load error', e)
+    outdoorIconCategories.value = []
+    outdoorIconAssets.value = []
+  }
+}
+
+const outdoorBmTemplateGroups = computed(() => {
+  const cats = (outdoorIconCategories.value || []).filter(c => c.category === 'building_marker' && c.is_active !== false)
+  return cats.map(c => ({
+    id: c.id,
+    name: c.name,
+    icon_color: c.icon_color || '#94a3b8',
+    items: (outdoorIconAssets.value || []).filter(a => a.category_id === c.id),
+  })).filter(g => g.items.length > 0)
+})
+
+const outdoorBmTemplateCount = computed(() =>
+  outdoorBmTemplateGroups.value.reduce((s, g) => s + g.items.length, 0)
+)
+
+function toggleOutdoorBmGroup(id) {
+  outdoorBmCollapsed.value = { ...outdoorBmCollapsed.value, [id]: !outdoorBmCollapsed.value[id] }
+}
+
+// outdoor bm marker 屏幕坐标
+const outdoorBmMarkersScreen = computed(() => {
+  // eslint-disable-next-line no-unused-vars
+  const _ver = outdoorMapVersion.value
+  if (!outdoorMap || !window.AMap) return []
+  return (outdoorBuildingMarkers.value || [])
+    .filter(m => m.outdoor_pos && Array.isArray(m.outdoor_pos) && m.outdoor_pos[0] != null)
+    .map(m => {
+      const px = outdoorMap.lngLatToContainer(new window.AMap.LngLat(m.outdoor_pos[0], m.outdoor_pos[1]))
+      return { ...m, x: px.x, y: px.y }
+    })
+})
+
+async function loadOutdoorBuildingMarkers() {
+  const pid = getCurrentProjectId()
+  if (!pid) { outdoorBuildingMarkers.value = []; return }
+  try {
+    const r = await api.get(`/api/projects/${pid}/outdoor-building-markers`)
+    outdoorBuildingMarkers.value = r.items || []
+  } catch (e) {
+    console.error('outdoor bm load error', e)
+    outdoorBuildingMarkers.value = []
+  }
+}
+
+function getCurrentProjectId() {
+  // 简化: 从 localStorage 取当前项目 (同 projectStore)
+  try {
+    const ls = localStorage.getItem('netflex_current_project_id')
+    if (ls) return parseInt(ls)
+  } catch {}
+  // fallback: 第一条 device 的 project_id
+  const dev = (outdoorDevices.value || [])[0] || {}
+  return dev.project_id || null
+}
+
+// outdoor bm 模板单击/双击
+let outdoorBmClickTimer = null
+function onOutdoorBmTemplateClick(a, e) {
+  if (outdoorBmClickTimer) {
+    clearTimeout(outdoorBmClickTimer); outdoorBmClickTimer = null
+    return
+  }
+  outdoorBmClickTimer = setTimeout(() => {
+    outdoorBmClickTimer = null
+    alert('双击模板启动添加 (拖到地图位置)')
+  }, 250)
+}
+function onOutdoorBmTemplateDblClick(a, e) {
+  if (outdoorBmClickTimer) { clearTimeout(outdoorBmClickTimer); outdoorBmClickTimer = null }
+  // 启动 tap-drag (bm 模板)
+  outdoorDrag.active = true
+  outdoorDrag.device = null
+  outdoorDrag.bmAsset = a
+  outdoorDrag.ghostX = e.clientX
+  outdoorDrag.ghostY = e.clientY
+  outdoorDrag.inRestrictedZone = false
+}
+
+// outdoor bm marker click → infoCard
+function onOutdoorBmMarkerClick(m, e) {
+  outdoorCtxMenu.value = null
+  outdoorInfoCard.value = {
+    device: { ...m, name: m.name || (m.icon_asset && m.icon_asset.name) || '标识物', _bm: true },
+    screenX: e.clientX, screenY: e.clientY,
+  }
+}
+// outdoor bm marker contextmenu → 菜单
+function onOutdoorBmMarkerContextMenu(m, e) {
+  outdoorInfoCard.value = null
+  outdoorCtxMenu.value = {
+    device: { ...m, name: m.name || (m.icon_asset && m.icon_asset.name) || '标识物', _bm: true },
+    screenX: e.clientX, screenY: e.clientY,
   }
 }
 
@@ -1352,5 +1571,17 @@ onMounted(async () => {
 .outdoor-marker.highlight-pulse {
   animation: outdoor-highlight-pulse 0.6s ease-in-out 4;
   z-index: 200 !important;
+}
+
+/* Sprint 2.5: confirm card input + outdoor bm marker */
+.outdoor-confirm-card .cc-input {
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.outdoor-bm-marker {
+  border-color: #6366f1;  /* 紫色边 区分 */
 }
 </style>
