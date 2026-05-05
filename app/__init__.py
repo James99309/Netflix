@@ -191,6 +191,26 @@ def _auto_migrate():
         except Exception:
             db.session.rollback()
 
+        # Sprint 2.3: 设备 area_id 回填 + location <- remark 迁移
+        try:
+            r1 = db.session.execute(text(
+                'UPDATE devices SET area_id = f.area_id '
+                'FROM floors f WHERE devices.floor_id = f.id '
+                'AND devices.area_id IS NULL AND devices.floor_id IS NOT NULL '
+                'AND devices.deleted_at IS NULL'
+            ))
+            db.session.execute(text(
+                "UPDATE devices SET location = remark "
+                "WHERE remark IS NOT NULL AND remark != '' "
+                "AND (location IS NULL OR location = '') "
+                "AND deleted_at IS NULL"
+            ))
+            db.session.commit()
+            print(f'[migrate] Sprint 2.3: device.area_id backfill + location<-remark done (area_id rows: {r1.rowcount})')
+        except Exception as e:
+            db.session.rollback()
+            print(f'[migrate] Sprint 2.3 skipped: {e}')
+
 
         # Partial unique index on device_code (soft-delete aware, skip NULLs)
         insp = inspect(db.engine)

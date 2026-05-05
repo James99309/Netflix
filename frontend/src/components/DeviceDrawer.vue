@@ -353,8 +353,9 @@ function capGroup(code) {
   return cap ? cap.group : 'source'
 }
 
-// 设备类型变化时, 自动选单一匹配型号
+// 设备类型变化时, 自动选单一匹配型号 (编辑模式不重置—— product_type_id 已从 device 取)
 watch(() => form.value.type, () => {
+  if (props.editing) return  // I3: 编辑模式初始化时 type 赋值会触发 watch, 此时 product_type_id 已正确赋值, 不再清空
   const filtered = (props.productTypes || []).filter(p => p.product_type === form.value.type)
   if (filtered.length === 1) form.value.product_type_id = filtered[0].id
   else form.value.product_type_id = ''

@@ -229,7 +229,7 @@
                 <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="38" />
                 <span v-else class="marker-fallback">●</span>
               </div>
-              <div v-if="m.remark" class="marker-note" :style="bmNoteStyle">{{ m.remark }}</div>
+              <div v-if="m.location_desc" class="marker-note" :style="bmNoteStyle">{{ m.location_desc }}</div>
             </div>
             <!-- Layer C: 聚合 bubbles (点击展开) -->
             <div
@@ -309,8 +309,8 @@
             <div class="ic-row muted sm" v-if="infoCard.device.product_type">
               型号: {{ infoCard.device.product_type }}
             </div>
-            <div class="ic-row muted sm" v-if="infoCard.device.notes">
-              备注: {{ infoCard.device.notes }}
+            <div class="ic-row muted sm" v-if="infoCard.device.location_desc">
+              位置描述: {{ infoCard.device.location_desc }}
             </div>
             <button class="ic-close" @click="closeInfoCard">×</button>
           </div>
@@ -330,7 +330,7 @@
                 <span>🔒</span> 锁定位置
               </div>
               <div class="ctx-item" @click="onCtxBmEditNotes">
-                <span>📝</span> 修改备注
+                <span>📝</span> 修改位置描述
               </div>
               <div class="ctx-item ctx-danger" @click="onCtxBmCancel">
                 <span>↩️</span> 取消标定
@@ -344,7 +344,7 @@
                 <span>🔒</span> 锁定位置
               </div>
               <div class="ctx-item" @click="onCtxDeviceEditRemark">
-                <span>📝</span> 修改备注
+                <span>📝</span> 修改位置描述
               </div>
               <div class="ctx-item ctx-danger" @click="onCtxCancelDevice">
                 <span>↩️</span> 取消标定
@@ -376,7 +376,7 @@
               <input v-model="confirm.name" class="cc-input" placeholder="选填, 默认用类型名" maxlength="64" />
             </div>
             <div class="cc-row">
-              <span class="cc-label">备注</span>
+              <span class="cc-label">位置描述</span>
               <input v-model="confirm.notes" class="cc-input" placeholder="选填" maxlength="200" />
             </div>
             <div class="cc-actions">
@@ -409,8 +409,8 @@
               <input v-model="confirm.name" class="cc-input" placeholder="设备别名" maxlength="64" />
             </div>
             <div class="cc-row">
-              <span class="cc-label">备注</span>
-              <input v-model="confirm.remark" class="cc-input" placeholder="选填" maxlength="200" />
+              <span class="cc-label">位置描述</span>
+              <input v-model="confirm.location_desc" class="cc-input" placeholder="选填" maxlength="200" />
             </div>
             <div class="cc-actions">
               <button class="cc-btn" @click="cancelConfirm" :disabled="confirmSaving">取消</button>
@@ -499,6 +499,15 @@ function onFloorPick(area, floor) {
   if (!floor.scale) return  // 未配比例尺楼层不可选
   selectedFloorId.value = floor.id
   floorTreeOpen.value = false
+}
+
+// I2: floor_id → area_id 反推 (PUT 时搭配写入)
+function getAreaIdByFloorId(fid) {
+  if (!fid) return null
+  for (const a of (areas.value || [])) {
+    if ((a.floors || []).some(f => f.id === fid)) return a.id
+  }
+  return null
 }
 
 // 切楼层时触发 onFloorChange (替原 NfSelect @change)
@@ -970,6 +979,7 @@ async function onCtxLock() {
     await api.put(`/api/devices/${m.id}`, {
       indoorPos: [ip[0], ip[1]],
       floor_id: floor.value.id,
+      area_id: getAreaIdByFloorId(floor.value.id),
     })
     emit('calibrated')
   } catch (e) {
@@ -987,21 +997,21 @@ function closeAllPopups() { infoCard.value = null; ctxMenu.value = null }
 // Phase 2/4: 取消标定 + bm-marker 编辑/锁定状态机
 // ============================================================
 
-// 设备 右键 [修改备注] — prompt 编辑 remark, PUT 更新 + 同步 calibrated[i]
+// 设备 右键 [修改位置描述] — prompt 编辑 location_desc, PUT 更新 + 同步 calibrated[i]
 function onCtxDeviceEditRemark() {
   if (!ctxMenu.value || !ctxMenu.value.device) return
   const dev = ctxMenu.value.device
   ctxMenu.value = null
-  const newRemark = window.prompt('修改备注', dev.remark || '')
-  if (newRemark === null) return
+  const newDesc = window.prompt('修改位置描述', dev.location_desc || '')
+  if (newDesc === null) return
   ;(async () => {
     try {
-      await api.put(`/api/devices/${dev.id}`, { remark: newRemark.trim() || null })
+      await api.put(`/api/devices/${dev.id}`, { location_desc: newDesc.trim() || null })
       const idx = calibrated.value.findIndex(x => x.id === dev.id)
       if (idx >= 0) {
-        calibrated.value[idx] = { ...calibrated.value[idx], remark: newRemark.trim() || null }
+        calibrated.value[idx] = { ...calibrated.value[idx], location_desc: newDesc.trim() || null }
       }
-      showToast('备注已更新', 'success')
+      showToast('位置描述已更新', 'success')
     } catch (e) {
       const code = e && e.status ? `[HTTP ${e.status}] ` : ''
       const msg = (e && e.data && (e.data.message || e.data.error)) || (e && e.message) || String(e)
@@ -1132,7 +1142,7 @@ function onCtxBmEditNotes() {
 }
 
 async function onBmEditNotes(bm) {
-  const newNotes = window.prompt('修改备注', bm.notes || '')
+  const newNotes = window.prompt('修改位置描述', bm.notes || '')
   if (newNotes === null) return
   try {
     const upd = await api.put(`/api/building-markers/${bm.id}`, {
@@ -1287,7 +1297,7 @@ function onGlobalPointerUp(e) {
     my: m.my,
     action: wasMode === 'list-to-canvas' ? 'create' : 'update',
     name: wasDevice.name || '',
-    remark: wasDevice.remark || '',
+    location_desc: wasDevice.location_desc || '',
     screenX: e.clientX,
     screenY: e.clientY,
   }
@@ -1324,11 +1334,12 @@ async function saveConfirm() {
     const payload = {
       indoorPos: [c.mx, c.my],
       floor_id: floor.value.id,
+      area_id: getAreaIdByFloorId(floor.value.id),
     }
     const newName = (c.name || '').trim()
-    const newRemark = (c.remark || '').trim()
+    const newDesc = (c.location_desc || '').trim()
     if (newName && newName !== c.device.name) payload.name = newName
-    if (newRemark !== (c.device.remark || '')) payload.remark = newRemark || null
+    if (newDesc !== (c.device.location_desc || '')) payload.location_desc = newDesc || null
     await api.put(`/api/devices/${c.device.id}`, payload)
     // 本地乐观更新
     if (c.action === 'create') {
@@ -1336,11 +1347,12 @@ async function saveConfirm() {
       const updated = {
         ...c.device,
         name: (c.name || '').trim() || c.device.name,
-        remark: (c.remark || '').trim() || null,
+        location_desc: (c.location_desc || '').trim() || null,
         indoorPos: [c.mx, c.my],
         indoor_pos_x: c.mx,  // 兼容老字段
         indoor_pos_y: c.my,
         floor_id: floor.value.id,
+        area_id: getAreaIdByFloorId(floor.value.id),
         calibration_status: 'indoor',
       }
       calibrated.value.push(updated)
@@ -1350,7 +1362,7 @@ async function saveConfirm() {
         calibrated.value[idx] = {
           ...calibrated.value[idx],
           name: (c.name || '').trim() || calibrated.value[idx].name,
-          remark: (c.remark || '').trim() || null,
+          location_desc: (c.location_desc || '').trim() || null,
           indoorPos: [c.mx, c.my],
           indoor_pos_x: c.mx,
           indoor_pos_y: c.my,

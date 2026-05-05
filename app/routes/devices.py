@@ -374,7 +374,17 @@ def _current_user_label():
         claims = get_jwt() or {}
         if claims.get('role') == 'edge_gateway':
             return 'edge_gateway'
-        return f'user:{uid}' if uid else 'anonymous'
+        if not uid:
+            return 'anonymous'
+        # I1-A: 查 User 表拿 realname/account, 不再写 user:{id}
+        try:
+            from app.models.user import User
+            u = User.query.get(int(uid))
+            if u:
+                return (u.realname or '').strip() or u.account or f'user:{uid}'
+        except Exception:
+            pass
+        return f'user:{uid}'
     except Exception:
         return 'system'
 
@@ -535,6 +545,19 @@ def update_device(did):
         d.device_image = data['icon']
     if 'location_desc' in data:          # API 'location_desc' → DB location
         d.location = data['location_desc']
+    # I2: floor_id 变更时如果没显式传 area_id, 自动从 floor 反推
+    if 'floor_id' in data and 'area_id' not in data:
+        try:
+            from app.models.area import Floor
+            fid = data.get('floor_id')
+            if fid is None:
+                d.area_id = None
+            else:
+                _f = Floor.query.get(int(fid))
+                if _f and _f.area_id:
+                    d.area_id = _f.area_id
+        except Exception:
+            pass
     if 'type' in data:
         err = _validate_device_type(data['type'])
         if err:
@@ -1768,7 +1791,37 @@ def list_device_op_logs():
             q = q.filter(DeviceOpLog.created_at >= _dt.fromisoformat(since))
         except ValueError:
             pass
+    # I1-B: 多拍 2x 禁用分页, 拿更多原始数据再合并 (同设备同动作+结果, 时间窗 30 秒 折叠)
     limit = min(request.args.get('limit', 200, type=int), 1000)
-    rows = q.order_by(DeviceOpLog.created_at.desc()).limit(limit).all()
-    return jsonify([r.to_dict() for r in rows])
+    raw_limit = limit * 3 if limit < 500 else limit
+    rows = q.order_by(DeviceOpLog.created_at.desc()).limit(raw_limit).all()
+    # 相邻去重: 已按 created_at desc 排序, 同 device_id+action+result 且 30s 内合并
+    DEDUP_WINDOW_SEC = 30
+    out = []
+    for r in rows:
+        if out:
+            prev = out[-1]
+            same = (
+                prev.device_id == r.device_id and
+                prev.action == r.action and
+                prev.result == r.result and
+                prev.created_at and r.created_at and
+                (prev.created_at - r.created_at).total_seconds() <= DEDUP_WINDOW_SEC
+            )
+            if same:
+                # 折叠到上条, 本条直接跳
+                if not getattr(prev, '_collapsed_count', None):
+                    prev._collapsed_count = 1
+                prev._collapsed_count += 1
+                continue
+        out.append(r)
+        if len(out) >= limit:
+            break
+    def _to_dict_w_count(r):
+        d = r.to_dict()
+        c = getattr(r, '_collapsed_count', None)
+        if c and c > 1:
+            d['collapsed_count'] = c
+        return d
+    return jsonify([_to_dict_w_count(r) for r in out])
 

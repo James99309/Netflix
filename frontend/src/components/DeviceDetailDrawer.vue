@@ -377,13 +377,25 @@ const tabList = computed(() => [
 ])
 
 const areaName = computed(() => {
-  if (!props.device?.area_id) return ''
-  return props.areas.find(a => a.id === props.device.area_id)?.name || ''
+  // I2: 先用 area_id, 否则通过 floor_id 反推
+  if (props.device?.area_id) {
+    return props.areas.find(a => a.id === props.device.area_id)?.name || ''
+  }
+  if (props.device?.floor_id) {
+    for (const a of (props.areas || [])) {
+      if ((a.floors || []).some(x => x.id === props.device.floor_id)) return a.name
+    }
+  }
+  return ''
 })
 const floorName = computed(() => {
-  if (!props.device?.area_id || !props.device?.floor_id) return ''
-  const area = props.areas.find(a => a.id === props.device.area_id)
-  return area?.floors?.find(f => f.id === props.device.floor_id)?.name || ''
+  // I2: 不短路依赖 area_id——历史数据只有 floor_id 时遍历找
+  if (!props.device?.floor_id) return ''
+  for (const a of (props.areas || [])) {
+    const f = (a.floors || []).find(x => x.id === props.device.floor_id)
+    if (f) return f.name
+  }
+  return ''
 })
 const systemName = computed(() => {
   if (!props.device?.system_id) return ''

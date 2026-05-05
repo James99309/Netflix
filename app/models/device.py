@@ -122,6 +122,20 @@ class Device(db.Model):
                            onupdate=lambda: datetime.now(timezone.utc))
     deleted_at = db.Column(db.DateTime, nullable=True)   # new: soft delete
 
+    def _eff_area_id(self):
+        """I2: 历史 area_id 空 + floor_id 有值 → 来方反推 area_id"""
+        if self.area_id:
+            return self.area_id
+        if self.floor_id:
+            try:
+                from app.models.area import Floor
+                f = Floor.query.get(self.floor_id)
+                if f and f.area_id:
+                    return f.area_id
+            except Exception:
+                pass
+        return None
+
     def to_dict(self):
         # API contract: emit frontend-friendly keys even though DB columns were
         # renamed to match NetFlex30 schema. If you rename an API key, also
@@ -134,7 +148,7 @@ class Device(db.Model):
             'icon': self.device_image,               # API 'icon' ← DB device_image
             'location_desc': self.location,          # API 'location_desc' ← DB location
             'pos': [self.position_lng, self.position_lat] if self.position_lng else None,
-            'area_id': self.area_id,
+            'area_id': self._eff_area_id(),
             'floor_id': self.floor_id,
             'indoorPos': [self.indoor_pos_x, self.indoor_pos_y] if self.indoor_pos_x is not None else None,
             'product_type_id': self.device_type_id,  # API 'product_type_id' ← DB device_type_id
