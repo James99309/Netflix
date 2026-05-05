@@ -191,6 +191,21 @@ def _auto_migrate():
         except Exception:
             db.session.rollback()
 
+        # Sprint 2.3 hotfix: device_op_logs.operator 历史回填 user:{id} → realname/account
+        try:
+            r = db.session.execute(text(
+                "UPDATE device_op_logs dol "
+                "SET operator = COALESCE(NULLIF(u.realname, ''), u.account) "
+                "FROM users u "
+                "WHERE dol.operator ~ '^user:[0-9]+$' "
+                "AND CAST(SUBSTRING(dol.operator FROM 6) AS INTEGER) = u.id"
+            ))
+            db.session.commit()
+            print(f'[migrate] Sprint 2.3 hotfix: device_op_logs operator backfill done (rows: {r.rowcount})')
+        except Exception as e:
+            db.session.rollback()
+            print(f'[migrate] Sprint 2.3 hotfix operator skipped: {e}')
+
         # Sprint 2.3: 设备 area_id 回填 + location <- remark 迁移
         try:
             r1 = db.session.execute(text(

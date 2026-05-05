@@ -926,10 +926,12 @@ const opLogLoading = ref(false)
 async function openOpLog() {
   opLogVisible.value = true
   opLogLoading.value = true
+  opLogList.value = []  // 先清再拉, 防 await 期间老数据残留
   try {
     const pid = projectStore.currentProjectId
     const qs = pid ? `?project_id=${pid}&limit=200` : '?limit=200'
-    opLogList.value = await api.get('/api/device-op-logs' + qs)
+    const list = await api.get('/api/device-op-logs' + qs)
+    opLogList.value = Array.isArray(list) ? list : []
   } catch (e) {
     opLogList.value = []
   } finally { opLogLoading.value = false }
