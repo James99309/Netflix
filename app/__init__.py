@@ -228,6 +228,39 @@ def _auto_migrate():
             db.session.rollback()
             print(f'[migrate] Sprint 2.3 Q123 skipped: {e}')
 
+        # Sprint 2.4: devices.location_mode 列 + 派生
+        try:
+            from sqlalchemy import inspect as _inspect
+            _insp = _inspect(db.engine)
+            _cols = [c['name'] for c in _insp.get_columns('devices')]
+            if 'location_mode' not in _cols:
+                db.session.execute(text("ALTER TABLE devices ADD COLUMN location_mode VARCHAR(10)"))
+                db.session.commit()
+                print('[migrate] Sprint 2.4: devices.location_mode 列加')
+            # 派生 mode (按 floor_id/position_lng/lat 派生 + 冲突 floor_id 优先 + 全空默认 indoor)
+            r1 = db.session.execute(text(
+                "UPDATE devices SET location_mode = 'indoor' "
+                "WHERE location_mode IS NULL AND floor_id IS NOT NULL"
+            ))
+            r2 = db.session.execute(text(
+                "UPDATE devices SET location_mode = 'outdoor' "
+                "WHERE location_mode IS NULL AND floor_id IS NULL AND position_lng IS NOT NULL"
+            ))
+            r3 = db.session.execute(text(
+                "UPDATE devices SET location_mode = 'indoor' "
+                "WHERE location_mode IS NULL"
+            ))
+            # 冲突清理: location_mode='indoor' 但 GPS 有值 → 清 GPS (决策 1: floor_id 优先)
+            r4 = db.session.execute(text(
+                "UPDATE devices SET position_lng = NULL, position_lat = NULL "
+                "WHERE location_mode = 'indoor' AND position_lng IS NOT NULL"
+            ))
+            db.session.commit()
+            print(f'[migrate] Sprint 2.4: location_mode 派生 indoor={r1.rowcount} outdoor={r2.rowcount} default_indoor={r3.rowcount} 清冲突 GPS={r4.rowcount}')
+        except Exception as e:
+            db.session.rollback()
+            print(f'[migrate] Sprint 2.4 location_mode skipped: {e}')
+
         # Sprint 2.3 hotfix: device_op_logs.operator 历史回填 user:{id} → realname/account
         try:
             r = db.session.execute(text(

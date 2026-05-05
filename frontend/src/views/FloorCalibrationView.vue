@@ -838,7 +838,7 @@ async function loadDevices() {
   const pid = projectStore.currentProjectId
   if (!pid) return
   try {
-    const r = await api.get(`/api/devices/positionable?project_id=${pid}`)
+    const r = await api.get(`/api/devices/positionable?project_id=${pid}&mode=indoor`)
     const all = r.items || []
     const fid = floor.value.id
     // 真值看 indoor_pos 而非 calibration_status (后者 outdoor 状态会让 floor_id 匹配的设备两边都不收)

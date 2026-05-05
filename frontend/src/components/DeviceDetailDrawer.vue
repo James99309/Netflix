@@ -70,32 +70,43 @@
                 </section>
 
                 <section class="detail-section">
-                  <h4 class="section-title">位置信息</h4>
+                  <h4 class="section-title">
+                    位置信息
+                    <span class="loc-mode-badge" :class="'mode-' + (device.location_mode || 'indoor')">
+                      {{ (device.location_mode || 'indoor') === 'indoor' ? '🏢 室内' : '🌍 室外' }}
+                    </span>
+                  </h4>
                   <dl class="detail-grid">
                     <div class="detail-item detail-item-wide">
                       <dt>位置描述</dt>
                       <dd>{{ device.location_desc || '—' }}</dd>
                     </div>
-                    <div class="detail-item">
-                      <dt>所在区域</dt>
-                      <dd>{{ areaName || '—' }}</dd>
-                    </div>
-                    <div class="detail-item">
-                      <dt>所在楼层</dt>
-                      <dd>{{ floorName || '—' }}</dd>
-                    </div>
-                    <div class="detail-item">
-                      <dt>经度</dt>
-                      <dd class="mono">{{ formatCoord(device.pos?.[0]) }}</dd>
-                    </div>
-                    <div class="detail-item">
-                      <dt>纬度</dt>
-                      <dd class="mono">{{ formatCoord(device.pos?.[1]) }}</dd>
-                    </div>
-                    <div class="detail-item" v-if="device.indoorPos">
-                      <dt>室内坐标</dt>
-                      <dd class="mono">{{ device.indoorPos[0].toFixed(1) }}%, {{ device.indoorPos[1].toFixed(1) }}%</dd>
-                    </div>
+                    <!-- 室内字段 -->
+                    <template v-if="(device.location_mode || 'indoor') === 'indoor'">
+                      <div class="detail-item">
+                        <dt>所在区域</dt>
+                        <dd>{{ areaName || '—' }}</dd>
+                      </div>
+                      <div class="detail-item">
+                        <dt>所在楼层</dt>
+                        <dd>{{ floorName || '—' }}</dd>
+                      </div>
+                      <div class="detail-item" v-if="device.indoorPos">
+                        <dt>室内坐标</dt>
+                        <dd class="mono">{{ device.indoorPos[0].toFixed(1) }}m, {{ device.indoorPos[1].toFixed(1) }}m</dd>
+                      </div>
+                    </template>
+                    <!-- 室外字段 -->
+                    <template v-else>
+                      <div class="detail-item">
+                        <dt>经度</dt>
+                        <dd class="mono">{{ formatCoord(device.pos?.[0]) }}</dd>
+                      </div>
+                      <div class="detail-item">
+                        <dt>纬度</dt>
+                        <dd class="mono">{{ formatCoord(device.pos?.[1]) }}</dd>
+                      </div>
+                    </template>
                     <div class="detail-item" v-if="device.address">
                       <dt>详细地址</dt>
                       <dd>{{ device.address }}</dd>
@@ -762,4 +773,23 @@ function handleEdit() { emit('edit', props.device); emit('update:visible', false
 .drawer-slide-enter-from,
 .drawer-slide-leave-to { transform: translateX(100%); }
 .pre-line { white-space: pre-wrap; word-break: break-all; line-height: 1.5; }
+
+/* Sprint 2.4: 位置归属徽章 */
+.loc-mode-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 500;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.mode-indoor {
+  background: rgba(76, 175, 80, 0.12);
+  color: #2e7d32;
+}
+.mode-outdoor {
+  background: rgba(33, 150, 243, 0.12);
+  color: #1565c0;
+}
 </style>

@@ -346,7 +346,7 @@ async function loadCachedAreas() {
 async function loadOutdoorDevices() {
   outdoorLoading.value = true
   try {
-    const r = await api.get('/api/devices/positionable?status=outdoor')
+    const r = await api.get('/api/devices/positionable?mode=outdoor')  // Sprint 2.4: 显式 mode 字段
     outdoorDevices.value = r.items ?? []
     // outdoor 含 lng/lat 必非空
     const r2 = await api.get('/api/devices/positionable?status=both')

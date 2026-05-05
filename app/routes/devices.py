@@ -195,6 +195,9 @@ def list_positionable_devices():
         q = q.filter(Device.area_id == int(request.args['area_id']))
     if request.args.get('device_type'):
         q = q.filter(Device.device_type == request.args['device_type'])
+    # Sprint 2.4: location_mode 过滤
+    if request.args.get('mode'):
+        q = q.filter(Device.location_mode == request.args['mode'])
 
     # Pre-load ProductType map (避免 d.product_type relationship 缺失)
     pt_ids = list({d.device_type_id for d in q.all() if d.device_type_id})
@@ -427,6 +430,18 @@ def create_device():
     # Q2 hotfix: product_type_id 必填 (后端兜底, 防前端绕过)
     if not data.get('product_type_id'):
         return jsonify({'error': 'product_type_id required', 'message': '请选择产品型号'}), 400
+    # Sprint 2.4: 位置归属互斥 — 默认 indoor, indoor 清 GPS / outdoor 清 floor+indoor_pos
+    loc_mode = data.get('location_mode') or 'indoor'
+    data['location_mode'] = loc_mode
+    if loc_mode == 'indoor':
+        data['position_lng'] = None
+        data['position_lat'] = None
+        if 'pos' in data:
+            data['pos'] = [None, None]
+    elif loc_mode == 'outdoor':
+        data['floor_id'] = None
+        data['area_id'] = None
+        data['indoorPos'] = None
     pos = data.get('pos', [None, None])
     indoor = data.get('indoorPos')
     err = _validate_indoor_floor(data.get('floor_id'), indoor)
@@ -495,6 +510,7 @@ def create_device():
         existing.indoor_pos_y  = indoor[1] if indoor else None
         existing.device_type_id = data.get('product_type_id')
         existing.source        = src
+        existing.location_mode = data.get('location_mode')
         for key in LEGACY_DEVICE_FIELDS:
             if key in data:
                 setattr(existing, key, data[key])
@@ -515,6 +531,7 @@ def create_device():
         indoor_pos_y=indoor[1] if indoor else None,
         device_type_id=data.get('product_type_id'),
         source=src,
+        location_mode=data.get('location_mode'),
     )
     for key in LEGACY_DEVICE_FIELDS:
         if key in data:
@@ -547,6 +564,18 @@ def update_device(did):
         d.device_image = data['icon']
     if 'location_desc' in data:          # API 'location_desc' → DB location
         d.location = data['location_desc']
+    # Sprint 2.4: location_mode 切换 — 互斥清反向字段
+    if 'location_mode' in data:
+        new_mode = data['location_mode']
+        d.location_mode = new_mode
+        if new_mode == 'indoor':
+            d.position_lng = None
+            d.position_lat = None
+        elif new_mode == 'outdoor':
+            d.floor_id = None
+            d.area_id = None
+            d.indoor_pos_x = None
+            d.indoor_pos_y = None
     # I2: floor_id 变更时如果没显式传 area_id, 自动从 floor 反推
     if 'floor_id' in data and 'area_id' not in data:
         try:

@@ -88,19 +88,50 @@
             </div>
           </section>
 
-          <!-- T5: 位置归属 (全类型, 单独 sect) -->
+          <!-- Sprint 2.4: 位置归属 互斥单选 (室内/室外) -->
           <section class="sect">
             <div class="sect-title">位置归属</div>
 
             <div class="form-row">
-              <label>区域 <span class="hint">(项目内可选)</span></label>
-              <NfSelect v-model="form.area_id" :options="areaOptions" placeholder="— 选择区域 —" clearable />
+              <label>归属类型 <span class="required">*</span></label>
+              <div class="loc-mode-radios">
+                <label class="loc-mode-radio">
+                  <input type="radio" value="indoor" :checked="form.location_mode === 'indoor'"
+                         @change="onLocationModeChange('indoor')" />
+                  🏢 室内 (区域+楼层)
+                </label>
+                <label class="loc-mode-radio">
+                  <input type="radio" value="outdoor" :checked="form.location_mode === 'outdoor'"
+                         @change="onLocationModeChange('outdoor')" />
+                  🌍 室外 (GPS 经纬度)
+                </label>
+              </div>
             </div>
 
-            <div class="form-row">
-              <label>楼层 <span class="hint">(选区域后可选)</span></label>
-              <NfSelect v-model="form.floor_id" :options="floorOptions" placeholder="— 选择楼层 —" clearable :disabled="!form.area_id" />
-            </div>
+            <!-- 室内字段 -->
+            <template v-if="form.location_mode === 'indoor'">
+              <div class="form-row">
+                <label>区域 <span class="hint">(项目内可选)</span></label>
+                <NfSelect v-model="form.area_id" :options="areaOptions" placeholder="— 选择区域 —" clearable />
+              </div>
+
+              <div class="form-row">
+                <label>楼层 <span class="hint">(选区域后可选)</span></label>
+                <NfSelect v-model="form.floor_id" :options="floorOptions" placeholder="— 选择楼层 —" clearable :disabled="!form.area_id" />
+              </div>
+            </template>
+
+            <!-- 室外字段 -->
+            <template v-else>
+              <div class="form-row">
+                <label>经度 <span class="hint">(可选, 也可到 [室外 GPS] 页拖拽设置)</span></label>
+                <input v-model.number="form.position_lng" type="number" step="0.000001" class="ctrl-input mono" placeholder="如 121.473701" />
+              </div>
+              <div class="form-row">
+                <label>纬度 <span class="hint">(可选)</span></label>
+                <input v-model.number="form.position_lat" type="number" step="0.000001" class="ctrl-input mono" placeholder="如 31.230416" />
+              </div>
+            </template>
 
             <div class="form-row">
               <label>位置描述 <span class="hint">(如 1F 大厅入口)</span></label>
@@ -244,6 +275,9 @@ function emptyForm() {
     ble_uuid:        '',
     parent_id:       null,
     source:          'manual_managed',
+    location_mode:   'indoor',  // Sprint 2.4: 默认 indoor
+    position_lng:    null,
+    position_lat:    null,
   }
 }
 
@@ -276,6 +310,9 @@ watch(() => props.visible, (v) => {
         mac_address:     d.mac_address || '',
         ble_uuid:        d.ble_uuid || '',
         parent_id:       d.parent_id ?? null,
+        location_mode:   d.location_mode || 'indoor',  // Sprint 2.4: 默认 indoor
+        position_lng:    (d.pos && d.pos[0]) || null,
+        position_lat:    (d.pos && d.pos[1]) || null,
       }
     } else {
       form.value = emptyForm()
@@ -361,6 +398,34 @@ watch(() => form.value.type, () => {
   else form.value.product_type_id = ''
 })
 
+// Sprint 2.4: 切换位置归属时弹确认 (如有反向字段值会被清)
+function onLocationModeChange(newMode) {
+  if (form.value.location_mode === newMode) return
+  // 检查反向字段是否有值
+  let warning = ''
+  if (newMode === 'outdoor') {
+    if (form.value.area_id || form.value.floor_id || form.value.indoor_pos_x != null) {
+      warning = '切换到室外将清除已设置的区域/楼层/室内坐标. 确定切换吗?'
+    }
+  } else {
+    if (form.value.position_lng != null || form.value.position_lat != null) {
+      warning = '切换到室内将清除已设置的 GPS 经纬度. 确定切换吗?'
+    }
+  }
+  if (warning && !window.confirm(warning + '\n\n切换后请重新标定位置.')) return
+  form.value.location_mode = newMode
+  // 清反向字段
+  if (newMode === 'indoor') {
+    form.value.position_lng = null
+    form.value.position_lat = null
+  } else {
+    form.value.area_id = ''
+    form.value.floor_id = ''
+    form.value.indoor_pos_x = null
+    form.value.indoor_pos_y = null
+  }
+}
+
 function close() { emit('update:visible', false) }
 
 async function handleSave() {
@@ -400,6 +465,15 @@ async function handleSave() {
       location_desc:  form.value.location_desc.trim() || null,
       product_type_id: form.value.product_type_id ? parseInt(form.value.product_type_id) : null,
       device_ip:      (form.value.device_ip || '').trim() || null,
+      location_mode:  form.value.location_mode || 'indoor',  // Sprint 2.4
+    }
+    // 室外 mode 带 GPS (如填了)
+    if (form.value.location_mode === 'outdoor') {
+      const lng = form.value.position_lng
+      const lat = form.value.position_lat
+      if (lng != null && lat != null) {
+        payload.pos = [lng, lat]
+      }
     }
     // Sprint H.1c: 设备必须带 project_id (边缘 JWT 按 project 切片)
     if (props.projectId) {
@@ -658,4 +732,32 @@ textarea.ctrl-input:disabled { resize: none; }
 }
 .loc-coord-hint :deep(svg) { flex: 0 0 auto; margin-top: 2px; }
 .mono { font-family: 'JetBrains Mono', Consolas, Monaco, 'SF Mono', monospace; font-size: 12px; }
+
+/* Sprint 2.4: 位置归属 互斥单选 */
+.loc-mode-radios {
+  display: flex;
+  gap: 16px;
+  padding: 6px 0;
+}
+.loc-mode-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 6px 12px;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 4px;
+  background: var(--white, #fff);
+  font-size: 13px;
+  transition: all 0.15s;
+}
+.loc-mode-radio:hover {
+  border-color: var(--primary, #d97757);
+}
+.loc-mode-radio input[type="radio"] {
+  cursor: pointer;
+}
+.loc-mode-radio input[type="radio"]:checked + * {
+  color: var(--primary, #d97757);
+}
 </style>

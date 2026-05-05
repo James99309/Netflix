@@ -105,7 +105,9 @@ class Device(db.Model):
     minor = db.Column(db.Integer)                                # BLE 信标 minor
     tx_power = db.Column(db.Integer)                             # BLE 标定 RSSI dBm @ 1m
     mac_address = db.Column(db.String(17))                       # MAC (BLE/对讲机用)
-    ble_uuid = db.Column(db.String(36))                          # iBeacon/BLE UUID (8-4-4-4-12 hex)
+    ble_uuid = db.Column(db.String(36))                    # iBeacon UUID
+    # Sprint 2.4: 位置归属互斥 (indoor/outdoor) — 取代 calibration_status 派生
+    location_mode = db.Column(db.String(10))                # 'indoor' | 'outdoor' | NULL                          # iBeacon/BLE UUID (8-4-4-4-12 hex)
     remark = db.Column(db.String(255))                     # LEGACY
     tag = db.Column(db.String(255))                        # LEGACY
     sort_order = db.Column(db.Integer, default=50)         # LEGACY rename: old `order` is PG reserved word
@@ -172,6 +174,7 @@ class Device(db.Model):
             'tx_power': self.tx_power,
             'mac_address': self.mac_address,
             'ble_uuid': self.ble_uuid,
+            'location_mode': self.location_mode or 'indoor',  # Sprint 2.4: 默认 indoor (老数据兼容)
             'remark': self.remark,
             'tag': self.tag,
             'sort_order': self.sort_order,
