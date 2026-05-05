@@ -1707,7 +1707,7 @@ watch(() => projectStore.currentProjectId, async () => {
 /* ── 主体 ──────────────────────────── */
 .cal-body { display: flex; flex: 1; min-height: 0; }
 .pending-pane {
-  width: 280px; flex-shrink: 0;
+  width: 320px; flex-shrink: 0;
   border-right: 1px solid var(--border-light, #e0e0e0);
   display: flex; flex-direction: column;
   background: #fafbfc;
@@ -2331,7 +2331,8 @@ body.dragging-floor-cal { cursor: grabbing !important; }
 }
 .pane-tab {
   flex: 1;
-  padding: 6px 10px;
+  padding: 6px 8px;
+  white-space: nowrap;
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
