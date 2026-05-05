@@ -104,33 +104,72 @@
     <div class="cal-body">
       <!-- 左侧: T12 双模式 (设备 / 建筑标识物模板池) -->
       <aside class="pending-pane">
-      <!-- mode=device: 未标定设备列表 -->
+      <!-- mode=device: 双 Tab — 本楼层 / 未分配 -->
       <template v-if="mode === 'device'">
-        <h4 class="pane-title">
-          未标定设备
-          <span class="count-badge">{{ pending.length }}</span>
-        </h4>
         <div v-if="!floor" class="pane-empty">先选择楼层</div>
-        <div v-else-if="pending.length === 0" class="pane-empty">无未标定设备</div>
-        <ul v-else class="pending-list">
-          <li
-            v-for="d in pending" :key="d.id"
-            class="pending-item"
-            :class="{ 'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id }"
-            @pointerdown="onPendingPointerDown(d, $event)"
-          >
-            <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
-            <span v-else class="pending-icon-empty">📍</span>
-            <div class="pending-info">
-              <div class="pending-name">{{ d.name }}</div>
-              <div class="pending-meta">
-                {{ d.type || d.device_type || '—' }}
-                <span v-if="d.floor_id == null" class="meta-flag">未分配楼层</span>
-                <span v-else-if="d.floor_id !== floor.id" class="meta-flag">他楼层</span>
-              </div>
-            </div>
-          </li>
-        </ul>
+        <template v-else>
+          <div class="pane-tabs">
+            <button class="pane-tab" :class="{ active: activeListTab === 'floor' }"
+                    @click="activeListTab = 'floor'" type="button">
+              本楼层 <span class="count-badge">{{ floorListItems.length }}</span>
+            </button>
+            <button class="pane-tab" :class="{ active: activeListTab === 'unassigned' }"
+                    @click="activeListTab = 'unassigned'" type="button">
+              未分配 <span class="count-badge">{{ unassignedListItems.length }}</span>
+            </button>
+          </div>
+
+          <!-- Tab 1: 本楼层 -->
+          <template v-if="activeListTab === 'floor'">
+            <div v-if="floorListItems.length === 0" class="pane-empty">本楼层暂无设备</div>
+            <ul v-else class="pending-list">
+              <li
+                v-for="d in floorListItems" :key="d.id"
+                class="pending-item"
+                :class="{
+                  'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id,
+                  'is-calibrated': d._calibrated,
+                }"
+                @pointerdown="onPendingPointerDown(d, $event)"
+              >
+                <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
+                <span v-else class="pending-icon-empty">📍</span>
+                <div class="pending-info">
+                  <div class="pending-name">{{ d.name }}</div>
+                  <div class="pending-meta">
+                    {{ d.type || d.device_type || '—' }}
+                    <span class="status-chip" :class="d._calibrated ? 'chip-ok' : 'chip-warn'">
+                      {{ d._calibrated ? '✓ 已标定' : '未标定' }}
+                    </span>
+                  </div>
+                </div>
+              </li>
+            </ul>
+          </template>
+
+          <!-- Tab 2: 未分配楼层 -->
+          <template v-else>
+            <div v-if="unassignedListItems.length === 0" class="pane-empty">无未分配设备</div>
+            <ul v-else class="pending-list">
+              <li
+                v-for="d in unassignedListItems" :key="d.id"
+                class="pending-item"
+                :class="{ 'is-dragging': drag.mode === 'list-to-canvas' && drag.device?.id === d.id }"
+                @pointerdown="onPendingPointerDown(d, $event)"
+              >
+                <IconAssetThumb v-if="d.icon_asset" :asset="d.icon_asset" :size="22" />
+                <span v-else class="pending-icon-empty">📍</span>
+                <div class="pending-info">
+                  <div class="pending-name">{{ d.name }}</div>
+                  <div class="pending-meta">
+                    {{ d.type || d.device_type || '—' }}
+                    <span class="status-chip chip-warn">未分配楼层</span>
+                  </div>
+                </div>
+              </li>
+            </ul>
+          </template>
+        </template>
       </template>
 
       <!-- mode=building_marker: 模板池 -->
@@ -565,6 +604,23 @@ let highlightTimer = null
 
 const pending = ref([])             // 未标定 (本楼层未标定 + 项目内未分楼层)
 const calibrated = ref([])          // 本楼层已标定
+
+// Tab 切换 + 数据分发
+const activeListTab = ref('floor')  // 'floor' | 'unassigned'
+
+// Tab 1: 本楼层 = 本楼层未标定 (来自 pending) + 本楼层已标定 (来自 calibrated)
+const floorListItems = computed(() => {
+  if (!floor.value) return []
+  const fid = floor.value.id
+  const untagged = (pending.value || []).filter(d => d.floor_id === fid).map(d => ({ ...d, _calibrated: false }))
+  const tagged = (calibrated.value || []).map(d => ({ ...d, _calibrated: true }))
+  return [...untagged, ...tagged]  // 未标定排前
+})
+
+// Tab 2: 未分配楼层 (floor_id == null)
+const unassignedListItems = computed(() => {
+  return (pending.value || []).filter(d => d.floor_id == null)
+})
 const stats = ref({ total: 0, tagged: 0, untagged: 0, rate: 0 })
 
 const view = reactive({ scale: 1, tx: 0, ty: 0 })
@@ -1020,7 +1076,7 @@ function onCtxDeviceEditRemark() {
   })()
 }
 
-// 设备模式 — 取消标定 (清 floor_id + indoor_pos_x/y)
+// 设备模式 — 取消标定 (只清 indoor_pos, 保留 floor_id 归属)
 async function onCtxCancelDevice() {
   if (!ctxMenu.value || !ctxMenu.value.device) return
   const did = ctxMenu.value.device.id
@@ -1028,14 +1084,14 @@ async function onCtxCancelDevice() {
   if (editingId.value === did) editingId.value = null
   showConfirmDialog({
     title: '确认取消标定',
-    message: '取消后该设备从画布消失, 重新加入到 [未标定设备] 列表.',
+    message: '取消后设备从画布消失, 状态变为 [未标定], 仍在本楼层列表中.',
     confirmText: '取消标定',
     onConfirm: async () => {
       try {
-        await api.put(`/api/devices/${did}`, { floor_id: null, indoorPos: null })
+        await api.put(`/api/devices/${did}`, { indoorPos: null })  // 不清 floor_id
         await loadDevices()
         emit('calibrated')
-        showToast('已取消标定', 'success')
+        showToast('已取消标定 (设备保留在本楼层)', 'success')
       } catch (e) {
         const code = e && e.status ? `[HTTP ${e.status}] ` : ''
         const msg = (e && e.data && (e.data.message || e.data.error)) || (e && e.message) || String(e)
@@ -2274,4 +2330,66 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   color: #fb923c; font-size: 11px;
 }
 
+
+/* Sprint 2.4: pending pane 双 Tab + 状态 chip */
+.pane-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 6px 8px;
+  border-bottom: 1px solid var(--border-light, #e8e8e8);
+  margin-bottom: 8px;
+}
+.pane-tab {
+  flex: 1;
+  padding: 6px 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2, #666);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  transition: color 0.15s, border-color 0.15s;
+}
+.pane-tab:hover { color: var(--text, #333); }
+.pane-tab.active {
+  color: var(--primary, #d97757);
+  border-bottom-color: var(--primary, #d97757);
+  font-weight: 500;
+}
+.pane-tab .count-badge {
+  background: rgba(217, 119, 87, 0.12);
+  color: var(--primary, #d97757);
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.pane-tab:not(.active) .count-badge {
+  background: var(--surface-hover, #f0f0f0);
+  color: var(--text-3, #999);
+}
+
+.status-chip {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 500;
+  margin-left: 6px;
+}
+.chip-ok {
+  background: rgba(76, 175, 80, 0.15);
+  color: #2e7d32;
+}
+.chip-warn {
+  background: rgba(255, 152, 0, 0.15);
+  color: #e65100;
+}
+
+.pending-item.is-calibrated {
+  background: rgba(76, 175, 80, 0.04);
+}
+.pending-item.is-calibrated:hover {
+  background: rgba(76, 175, 80, 0.08);
+}
 </style>
