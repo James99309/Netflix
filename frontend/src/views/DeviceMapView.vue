@@ -185,7 +185,7 @@
           </li>
         </ul>
       </aside>
-      <div class="outdoor-map-wrap" @pointermove="onOutdoorMouseMove" @pointerup="onOutdoorDrop">
+      <div class="outdoor-map-wrap" @pointermove="onOutdoorMouseMove" @pointerup="onOutdoorDrop" @click="closeOutdoorPopups">
         <div ref="outdoorMapEl" class="outdoor-map-container"></div>
         <!-- 楼层图层叠加 (复用 MapManagement layerTransform/cropPolygon) -->
         <div v-for="ov in outdoorOverlayPositions" :key="ov.areaId"
@@ -207,6 +207,55 @@
           <div class="outdoor-drag-name">{{ outdoorDrag.device.name }}</div>
           <div v-if="outdoorDrag.inRestrictedZone" class="outdoor-drag-warn">⚠ 室内区域不可标定</div>
         </div>
+        <!-- 设备 markers (DOM 渲染, 与楼层标定一致) -->
+        <div v-for="m in outdoorMarkersScreen" :key="'om-' + m.id"
+             class="outdoor-marker"
+             :class="{
+               'is-editing': outdoorEditingId === m.id,
+               'is-following': outdoorEditingId === m.id && outdoorFollowing,
+             }"
+             :style="{ left: m.x + 'px', top: m.y + 'px' }"
+             @click.stop="onOutdoorMarkerClick(m, $event)"
+             @contextmenu.prevent.stop="onOutdoorMarkerContextMenu(m, $event)"
+             @pointerdown.stop="onOutdoorMarkerPointerDown(m, $event)">
+          <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="32" />
+          <span v-else class="outdoor-marker-fallback">📍</span>
+          <div v-if="m.location_desc" class="outdoor-marker-note">{{ m.location_desc }}</div>
+        </div>
+
+        <!-- infoCard (左键 marker) -->
+        <div v-if="outdoorInfoCard" class="outdoor-info-card"
+             :style="{ left: outdoorInfoCard.screenX + 'px', top: outdoorInfoCard.screenY + 'px' }"
+             @click.stop @pointerdown.stop>
+          <div class="ic-row">
+            <IconAssetThumb v-if="outdoorInfoCard.device.icon_asset" :asset="outdoorInfoCard.device.icon_asset" :size="32" />
+            <strong>{{ outdoorInfoCard.device.name }}</strong>
+          </div>
+          <div class="ic-row muted sm">类型: {{ outdoorInfoCard.device.type || outdoorInfoCard.device.device_type || '—' }}</div>
+          <div class="ic-row muted sm">坐标: {{ outdoorInfoCard.device.pos?.[0]?.toFixed(6) }}, {{ outdoorInfoCard.device.pos?.[1]?.toFixed(6) }}</div>
+          <div class="ic-row muted sm" v-if="outdoorInfoCard.device.product_type">型号: {{ outdoorInfoCard.device.product_type }}</div>
+          <div class="ic-row muted sm" v-if="outdoorInfoCard.device.location_desc">位置描述: {{ outdoorInfoCard.device.location_desc }}</div>
+          <button class="ic-close" @click="outdoorInfoCard = null">×</button>
+        </div>
+
+        <!-- 右键菜单 -->
+        <div v-if="outdoorCtxMenu" class="outdoor-ctx-menu"
+             :style="{ left: outdoorCtxMenu.screenX + 'px', top: outdoorCtxMenu.screenY + 'px' }"
+             @click.stop @pointerdown.stop>
+          <div v-if="outdoorEditingId !== outdoorCtxMenu.device.id" class="ctx-item" @click="onOutdoorCtxEdit">
+            <span>✏️</span> 编辑位置
+          </div>
+          <div v-else class="ctx-item" @click="onOutdoorCtxLock">
+            <span>🔒</span> 锁定位置
+          </div>
+          <div class="ctx-item" @click="onOutdoorCtxEditDesc">
+            <span>📝</span> 修改位置描述
+          </div>
+          <div class="ctx-item ctx-danger" @click="onOutdoorCtxCancel">
+            <span>↩️</span> 取消标定
+          </div>
+        </div>
+
         <!-- 落地 confirm card -->
         <div v-if="outdoorConfirm" class="outdoor-confirm-card"
              :style="{ left: outdoorConfirm.screenX + 'px', top: outdoorConfirm.screenY + 'px' }"
@@ -443,33 +492,35 @@ async function initOutdoorMap() {
     }
   })
 
-  // 设备 markers
-  outdoorDevices.value.forEach(d => {
-    if (!d.pos) return
-    const iconUrl = d.icon_asset?.url || d.icon_asset?.thumbnail_url
-    let content
-    if (iconUrl) {
-      content = `<div class="omap-marker"><img src="${iconUrl}" alt="${d.name}" /></div>`
-    } else {
-      content = `<div class="omap-marker omap-marker-fallback"><span>📍</span></div>`
-    }
-    const marker = new window.AMap.Marker({
-      position: new window.AMap.LngLat(d.pos[0], d.pos[1]),
-      map: outdoorMap, anchor: 'bottom-center',
-      content, title: d.name,
-      extData: { device: d },
-    })
-    marker.on('click', () => {
-      const dev = marker.getExtData()?.device
-      if (dev && locateDlg.value) locateDlg.value.open(dev)
-    })
-    outdoorMarkerObjs.push(marker)
-  })
+  // 设备 marker 改用 DOM 渲染 (outdoorMarkersScreen computed), 不再用高德原生 Marker
+  // fitView: 用所有区域 boundaryPolygon 顶点 + 设备 pos 算 bounds, 默认显示项目全貌
+  fitOutdoorMapToProject()
+}
 
-  // Auto-fit if multiple devices
-  if (outdoorDevices.value.filter(d => d.pos).length >= 2) {
-    outdoorMap.setFitView(outdoorMarkerObjs.filter(m => m.getPosition))
+// fitView 到所有区域 + 设备 (用户问题 2)
+function fitOutdoorMapToProject() {
+  if (!outdoorMap || !window.AMap) return
+  const points = []
+  cachedAreas.value.forEach(area => {
+    if (Array.isArray(area.boundaryPolygon)) {
+      area.boundaryPolygon.forEach(p => points.push([p[0], p[1]]))
+    }
+  })
+  outdoorDevices.value.forEach(d => {
+    if (d.pos) points.push([d.pos[0], d.pos[1]])
+  })
+  if (points.length === 0) return
+  if (points.length === 1) {
+    outdoorMap.setCenter(new window.AMap.LngLat(points[0][0], points[0][1]))
+    outdoorMap.setZoom(17)
+    return
   }
+  const lngs = points.map(p => p[0])
+  const lats = points.map(p => p[1])
+  const sw = new window.AMap.LngLat(Math.min(...lngs), Math.min(...lats))
+  const ne = new window.AMap.LngLat(Math.max(...lngs), Math.max(...lats))
+  const bounds = new window.AMap.Bounds(sw, ne)
+  outdoorMap.setBounds(bounds, false, [40, 40, 40, 40])
 }
 
 function focusOutdoorDevice(d) {
@@ -529,6 +580,9 @@ const outdoorOverlayPositions = computed(() => {
   // eslint-disable-next-line no-unused-vars
   const _ver = outdoorMapVersion.value
   if (!outdoorMap || !window.AMap) return []
+  // 用户问题 3: zoom 极小时屏幕坐标飘移, 隐藏 overlay
+  const zoom = outdoorMap.getZoom?.() || 15
+  if (zoom < 12) return []
   const out = []
   for (const [areaId, od] of areaOverlays.value) {
     const sw = outdoorMap.lngLatToContainer(new window.AMap.LngLat(od.sw[0], od.sw[1]))
@@ -568,10 +622,23 @@ function onOutdoorListPointerDown(d, e) {
 
 // 拖拽中 (在 outdoor-map-wrap 上)
 function onOutdoorMouseMove(e) {
+  // 编辑模式 follow 跟随
+  if (outdoorEditingId.value && outdoorFollowing.value) {
+    if (outdoorMap && outdoorMapEl.value) {
+      const rect = outdoorMapEl.value.getBoundingClientRect()
+      const px = e.clientX - rect.left
+      const py = e.clientY - rect.top
+      const ll = outdoorMap.containerToLngLat(new window.AMap.Pixel(px, py))
+      const m = outdoorDevices.value.find(d => d.id === outdoorEditingId.value)
+      if (m) m.pos = [ll.lng, ll.lat]
+      outdoorMapVersion.value++
+    }
+    return
+  }
+  // 拖拽 ghost 跟随
   if (!outdoorDrag.active) return
   outdoorDrag.ghostX = e.clientX
   outdoorDrag.ghostY = e.clientY
-  // 检测当前位置是否在禁区 (cropPolygon)
   if (outdoorMap && outdoorMapEl.value) {
     const rect = outdoorMapEl.value.getBoundingClientRect()
     const px = e.clientX - rect.left
@@ -628,6 +695,117 @@ async function saveOutdoorConfirm() {
   } finally {
     outdoorConfirmSaving.value = false
   }
+}
+
+// outdoor marker 状态机 (镜像 device): editingId / following / infoCard / ctxMenu
+const outdoorEditingId = ref(null)
+const outdoorFollowing = ref(false)
+const outdoorInfoCard = ref(null)
+const outdoorCtxMenu = ref(null)
+
+// outdoor markers 屏幕坐标 (DOM 渲染)
+const outdoorMarkersScreen = computed(() => {
+  // eslint-disable-next-line no-unused-vars
+  const _ver = outdoorMapVersion.value
+  if (!outdoorMap || !window.AMap) return []
+  return outdoorDevices.value
+    .filter(d => d.pos && Array.isArray(d.pos) && d.pos[0] != null)
+    .map(d => {
+      const px = outdoorMap.lngLatToContainer(new window.AMap.LngLat(d.pos[0], d.pos[1]))
+      return { ...d, x: px.x, y: px.y }
+    })
+})
+
+function onOutdoorMarkerClick(m, e) {
+  // 跟随模式中 → 落点
+  if (outdoorEditingId.value === m.id && outdoorFollowing.value) {
+    outdoorFollowing.value = false
+    return
+  }
+  // 编辑模式 (locked) → toggle follow
+  if (outdoorEditingId.value === m.id) {
+    outdoorFollowing.value = !outdoorFollowing.value
+    return
+  }
+  // 默认 → 弹 infoCard
+  if (outdoorEditingId.value !== null) return  // 别的 marker 在编辑, 不响应
+  outdoorCtxMenu.value = null
+  outdoorInfoCard.value = {
+    device: m,
+    screenX: e.clientX, screenY: e.clientY,
+  }
+}
+
+function onOutdoorMarkerContextMenu(m, e) {
+  outdoorInfoCard.value = null
+  outdoorCtxMenu.value = {
+    device: m,
+    screenX: e.clientX, screenY: e.clientY,
+  }
+}
+
+function onOutdoorMarkerPointerDown(m, e) {
+  // 编辑模式下 mousedown 启动 follow (鼠标按住跟随)
+  if (outdoorEditingId.value === m.id && !outdoorFollowing.value) {
+    outdoorFollowing.value = true
+  }
+}
+
+// 编辑模式: follow 跟随 mousemove (在 onOutdoorMouseMove 里加分支)
+// 锁定: 调 PUT 写入新坐标
+async function onOutdoorCtxEdit() {
+  if (!outdoorCtxMenu.value) return
+  const m = outdoorCtxMenu.value.device
+  outdoorEditingId.value = m.id
+  outdoorFollowing.value = true
+  outdoorCtxMenu.value = null
+}
+async function onOutdoorCtxLock() {
+  if (!outdoorEditingId.value) return
+  const did = outdoorEditingId.value
+  const m = outdoorDevices.value.find(d => d.id === did)
+  if (!m || !m.pos) { outdoorEditingId.value = null; outdoorFollowing.value = false; outdoorCtxMenu.value = null; return }
+  try {
+    await api.put(`/api/devices/${did}`, { pos: [m.pos[0], m.pos[1]] })
+  } catch (e) {
+    alert('保存位置失败: ' + (e?.message || e))
+    await loadOutdoorDevices()
+  }
+  outdoorEditingId.value = null
+  outdoorFollowing.value = false
+  outdoorCtxMenu.value = null
+}
+
+async function onOutdoorCtxCancel() {
+  if (!outdoorCtxMenu.value) return
+  const m = outdoorCtxMenu.value.device
+  outdoorCtxMenu.value = null
+  if (!window.confirm(`取消标定 ${m.name}? 设备从地图消失, 重新加入未标定列表`)) return
+  try {
+    await api.put(`/api/devices/${m.id}`, { pos: [null, null] })
+    await loadOutdoorDevices()
+  } catch (e) {
+    alert('取消标定失败: ' + (e?.message || e))
+  }
+}
+
+async function onOutdoorCtxEditDesc() {
+  if (!outdoorCtxMenu.value) return
+  const m = outdoorCtxMenu.value.device
+  outdoorCtxMenu.value = null
+  const newDesc = window.prompt('修改位置描述', m.location_desc || '')
+  if (newDesc === null) return
+  try {
+    await api.put(`/api/devices/${m.id}`, { location_desc: newDesc.trim() || null })
+    await loadOutdoorDevices()
+  } catch (e) {
+    alert('修改失败: ' + (e?.message || e))
+  }
+}
+
+function closeOutdoorPopups() {
+  outdoorInfoCard.value = null
+  outdoorCtxMenu.value = null
 }
 
 // 落点禁区检测 — 简单版: cropPolygon → GPS 多边形 → 点在内
@@ -1006,4 +1184,95 @@ onMounted(async () => {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Sprint 2.4: outdoor marker DOM 渲染 + 状态机 */
+.outdoor-marker {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  cursor: pointer;
+  z-index: 100;
+  background: #fff;
+  border: 2px solid var(--primary, #d97757);
+  border-radius: 6px;
+  padding: 3px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  display: flex; flex-direction: column; align-items: center;
+  transition: transform 0.1s, border-color 0.1s;
+}
+.outdoor-marker:hover {
+  transform: translate(-50%, -100%) scale(1.1);
+}
+.outdoor-marker.is-editing {
+  border-color: #fbbf24;
+  border-style: dashed;
+}
+.outdoor-marker.is-following {
+  pointer-events: none;
+  opacity: 0.85;
+}
+.outdoor-marker-fallback {
+  font-size: 22px;
+}
+.outdoor-marker-note {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translate(-50%, 4px);
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--text, #333);
+  white-space: nowrap;
+  z-index: 90;
+}
+
+.outdoor-info-card {
+  position: fixed;
+  transform: translate(10px, -50%);
+  background: #fff;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 8px;
+  padding: 10px 14px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  z-index: 9999;
+  min-width: 220px;
+}
+.outdoor-info-card .ic-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.outdoor-info-card .ic-row.muted.sm {
+  color: var(--text-2, #666);
+  font-size: 11px;
+}
+.outdoor-info-card .ic-close {
+  position: absolute; top: 4px; right: 6px;
+  background: none; border: none; cursor: pointer;
+  font-size: 14px; color: #999;
+}
+
+.outdoor-ctx-menu {
+  position: fixed;
+  background: #fff;
+  border: 1px solid var(--border, #ddd);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  z-index: 9999;
+  min-width: 140px;
+  padding: 4px 0;
+}
+.outdoor-ctx-menu .ctx-item {
+  padding: 6px 14px;
+  font-size: 12px;
+  cursor: pointer;
+  display: flex; align-items: center; gap: 6px;
+}
+.outdoor-ctx-menu .ctx-item:hover {
+  background: var(--surface-hover, #f5f5f5);
+}
+.outdoor-ctx-menu .ctx-item.ctx-danger { color: #dc2626; }
+.outdoor-ctx-menu .ctx-item.ctx-danger:hover { background: #fee2e2; }
 </style>
