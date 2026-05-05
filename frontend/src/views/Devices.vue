@@ -372,7 +372,7 @@
           <div v-else class="dlg-empty">暂无记录</div>
         </div>
         <footer class="dlg-footer">
-          <button class="ctrl ctrl-ghost" @click="refreshOpLog" :disabled="opLogLoading">刷新</button>
+          <button class="ctrl ctrl-ghost" @click="refreshOpLog" :disabled="opLogLoading || opLogRefreshing">刷新</button>
           <button class="ctrl ctrl-ghost" @click="opLogVisible=false">关闭</button>
         </footer>
       </div>
@@ -921,6 +921,7 @@ const importResultVisible = ref(false)
 const importResult = ref(null)
 const opLogVisible = ref(false)
 const opLogList = ref([])
+const opLogRefreshing = ref(false)
 const opLogLoading = ref(false)
 
 async function openOpLog() {
@@ -938,11 +939,12 @@ async function openOpLog() {
 }
 
 // 增量刷新: 拿最新一条的 created_at 做 since 基线, 查新增的写 prepend (拆到顶部)
+// 注: 不碰 opLogLoading —— 那是全量 loading flag, 改值会触发 v-if 切 table 销毁/重建 → 闪烁. 用 opLogRefreshing 单独 flag.
 async function refreshOpLog() {
-  if (opLogLoading.value) return
+  if (opLogRefreshing.value || opLogLoading.value) return
   // 空 list 退化为全量加载
   if (!opLogList.value.length) { return openOpLog() }
-  opLogLoading.value = true
+  opLogRefreshing.value = true
   try {
     const pid = projectStore.currentProjectId
     const since = opLogList.value[0]?.created_at  // 头部是最新
@@ -960,7 +962,7 @@ async function refreshOpLog() {
   } catch (e) {
     // refresh 失败坐着看, 不处理
   } finally {
-    opLogLoading.value = false
+    opLogRefreshing.value = false
   }
 }
 
