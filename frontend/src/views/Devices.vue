@@ -417,6 +417,11 @@
     :message="deleteConfirmMessage"
     confirm-text="确定删除"
     @confirm="doDelete" />
+
+  <NfToast
+    v-model:visible="opLogToast.visible"
+    :message="opLogToast.message"
+    :type="opLogToast.type" />
 </template>
 
 <script setup>
@@ -435,6 +440,7 @@ import NfPagination from '../components/NfPagination.vue'
 import NfSelect from '../components/NfSelect.vue'
 import NfMultiSelect from '../components/NfMultiSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
+import NfToast from '../components/NfToast.vue'
 import DeviceDetailDrawer from '../components/DeviceDetailDrawer.vue'
 import DeviceDrawer from '../components/DeviceDrawer.vue'
 import RejectedAttemptDetailDrawer from '../components/RejectedAttemptDetailDrawer.vue'
@@ -922,6 +928,10 @@ const importResult = ref(null)
 const opLogVisible = ref(false)
 const opLogList = ref([])
 const opLogRefreshing = ref(false)
+const opLogToast = ref({ visible: false, message: '', type: 'success' })
+function showOpLogToast(message, type = 'success') {
+  opLogToast.value = { visible: true, message, type }
+}
 const opLogLoading = ref(false)
 
 async function openOpLog() {
@@ -953,14 +963,17 @@ async function refreshOpLog() {
     params.append('limit', '200')
     if (since) params.append('since', since)
     const list = await api.get('/api/device-op-logs?' + params.toString())
+    let addedCount = 0
     if (Array.isArray(list) && list.length) {
       // 后端 since 是 >=, 可能包含第一条, 按 id 去重
       const seen = new Set(opLogList.value.map(x => x.id))
       const fresh = list.filter(x => !seen.has(x.id))
+      addedCount = fresh.length
       if (fresh.length) opLogList.value = [...fresh, ...opLogList.value]
     }
+    showOpLogToast(addedCount > 0 ? `刷新成功, 新增 ${addedCount} 条` : '已是最新', 'success')
   } catch (e) {
-    // refresh 失败坐着看, 不处理
+    showOpLogToast('刷新失败: ' + (e?.message || e), 'error')
   } finally {
     opLogRefreshing.value = false
   }
