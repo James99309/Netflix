@@ -854,8 +854,8 @@ async function loadOutdoorIconResources() {
       api.get('/api/icon-categories?include_inactive=false'),
       api.get('/api/icon-assets'),
     ])
-    outdoorIconCategories.value = cats || []
-    outdoorIconAssets.value = (assets?.items || assets || [])
+    outdoorIconCategories.value = (cats && cats.items) || cats || []
+    outdoorIconAssets.value = (assets && assets.items) || assets || []
   } catch (e) {
     console.error('outdoor icon resources load error', e)
     outdoorIconCategories.value = []
@@ -1583,5 +1583,44 @@ onMounted(async () => {
 }
 .outdoor-bm-marker {
   border-color: #6366f1;  /* 紫色边 区分 */
+}
+
+/* Sprint 2.5: pane-tabs 与 FloorCalibrationView 视觉一致 */
+.outdoor-list .pane-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 6px 8px;
+  border-bottom: 1px solid var(--border-light, #e8e8e8);
+  margin-bottom: 8px;
+}
+.outdoor-list .pane-tab {
+  flex: 1;
+  padding: 6px 8px;
+  white-space: nowrap;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2, #666);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  transition: color 0.15s, border-color 0.15s;
+}
+.outdoor-list .pane-tab:hover { color: var(--text, #333); }
+.outdoor-list .pane-tab.active {
+  color: var(--primary, #d97757);
+  border-bottom-color: var(--primary, #d97757);
+  font-weight: 500;
+}
+.outdoor-list .pane-tab .count-badge {
+  background: rgba(217, 119, 87, 0.12);
+  color: var(--primary, #d97757);
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.outdoor-list .pane-tab:not(.active) .count-badge {
+  background: var(--surface-hover, #f0f0f0);
+  color: var(--text-3, #999);
 }
 </style>
