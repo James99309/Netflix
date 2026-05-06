@@ -3,7 +3,7 @@
     <template #top>
       <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '设备管理' }]" />
 
-      <!-- 双 tab 头 -->
+      <!-- 双 tab 头 + 右侧操作区 -->
       <div class="tabs-bar">
         <button class="tab-btn" :class="{ active: activeTab === 'whitelist' }"
                 @click="switchTab('whitelist')">
@@ -16,6 +16,33 @@
           <span>陌生访问</span>
           <span v-if="strangerUnreadCount > 0" class="tab-num tab-num-danger">{{ strangerUnreadCount }}</span>
         </button>
+        <div class="tabs-actions" v-if="activeTab === 'whitelist'">
+          <button v-if="selectedDeviceIds.length > 0" class="ctrl ctrl-ghost"
+                  @click="selectedDeviceIds = []">
+            取消选中
+          </button>
+          <button v-if="selectedDeviceIds.length > 0" class="ctrl ctrl-danger"
+                  @click="confirmBatchDelete">
+            <Trash2 :size="14" /> 批量删除 ({{ selectedDeviceIds.length }})
+          </button>
+          <button class="ctrl ctrl-ghost" @click="openOpLog">
+            <History :size="14" /> 操作记录
+          </button>
+          <button class="ctrl ctrl-ghost" @click="exportDevices" :disabled="exporting">
+            <Download :size="14" /> {{ exporting ? '导出中…' : '导出' }}
+          </button>
+          <button class="ctrl ctrl-ghost" @click="downloadImportTemplate">
+            <FileDown :size="14" /> 导入模板
+          </button>
+          <button class="ctrl ctrl-ghost" @click="triggerImport" :disabled="importing">
+            <Upload :size="14" /> {{ importing ? '导入中…' : '导入' }}
+          </button>
+          <input ref="importFileInput" type="file" accept=".xlsx" style="display:none"
+                 @change="onImportFileSelected" />
+          <button class="ctrl ctrl-primary" @click="openDeviceDialog()">
+            <Plus :size="14" /> 新增设备
+          </button>
+        </div>
       </div>
 
       <!-- 历史 pending 黄条 -->
@@ -56,40 +83,13 @@
               <RotateCcw :size="14" /> 重置
             </button>
           </div>
-          <div class="toolbar-actions">
-            <button v-if="selectedDeviceIds.length > 0" class="ctrl ctrl-ghost"
-                    @click="selectedDeviceIds = []">
-              取消选中
-            </button>
-            <button v-if="selectedDeviceIds.length > 0" class="ctrl ctrl-danger"
-                    @click="confirmBatchDelete">
-              <Trash2 :size="14" /> 批量删除 ({{ selectedDeviceIds.length }})
-            </button>
-            <button class="ctrl ctrl-ghost" @click="openOpLog">
-              <History :size="14" /> 操作记录
-            </button>
-            <button class="ctrl ctrl-ghost" @click="exportDevices" :disabled="exporting">
-              <Download :size="14" /> {{ exporting ? '导出中…' : '导出' }}
-            </button>
-            <button class="ctrl ctrl-ghost" @click="downloadImportTemplate">
-              <FileDown :size="14" /> 导入模板
-            </button>
-            <button class="ctrl ctrl-ghost" @click="triggerImport" :disabled="importing">
-              <Upload :size="14" /> {{ importing ? '导入中…' : '导入' }}
-            </button>
-            <input ref="importFileInput" type="file" accept=".xlsx" style="display:none"
-                   @change="onImportFileSelected" />
-            <button class="ctrl ctrl-primary" @click="openDeviceDialog()">
-              <Plus :size="14" /> 新增设备
-            </button>
-          </div>
         </div>
 
         <!-- 表格顶部总数 + 各分类数量说明 -->
         <div class="table-summary">
           共 <span class="num">{{ allDevices.length }}</span> 台设备
           <span class="summary-sep">·</span>
-          <template v-for="(t, idx) in DEVICE_TYPES_RAW" :key="t">
+          <template v-for="t in sortedStatTypes" :key="t">
             <span class="summary-item" v-if="countByType(t) > 0">
               {{ t }} <span class="num">{{ countByType(t) }}</span>
             </span>
@@ -459,6 +459,15 @@ const DEVICE_TYPES_RAW = computed(() => {
     if (p && p.product_type) set.add(p.product_type)
   }
   return Array.from(set).sort()
+})
+
+// 表头统计显示顺序: 信道机 / 近端机 / 远端机 / 天线 / 信标, 其余按字母序追加
+const STAT_TYPE_ORDER = ['信道机', '近端机', '远端机', '天线', '信标']
+const sortedStatTypes = computed(() => {
+  const all = DEVICE_TYPES_RAW.value
+  const inOrder = STAT_TYPE_ORDER.filter(t => all.includes(t))
+  const rest = all.filter(t => !STAT_TYPE_ORDER.includes(t)).sort()
+  return [...inOrder, ...rest]
 })
 
 // H.7+: 类型筛选只展示白名单实际存在的类型 (空白名单时只剩"全部类型")
@@ -1102,6 +1111,16 @@ onMounted(async () => {
 }
 .tab-num-danger { background: #fbbf24 !important; color: #fff !important; }
 
+/* tab 行右侧操作区 — 容纳 操作记录 / 导出 / 导入模板 / 导入 / 新增设备 + 批量 */
+.tabs-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding: 4px 0 6px;
+  flex-wrap: nowrap;
+}
+
 /* === 历史 pending 黄条 === */
 .pending-banner {
   display: flex; align-items: center; gap: 8px;
@@ -1135,8 +1154,8 @@ onMounted(async () => {
 }
 .toolbar-right { display: flex; gap: 8px; flex-shrink: 0; }
 .cap-wrap {
-  flex: 0 0 300px;
-  width: 300px;
+  flex: 0 0 220px;
+  width: 220px;
   display: inline-flex;
 }
 .cap-wrap > * { width: 100%; }
@@ -1194,7 +1213,7 @@ onMounted(async () => {
 .table-summary {
   font-size: 12.5px; color: var(--text-3);
   margin: 4px 0 8px;
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
 }
 .table-summary .num { color: var(--text-2); font-weight: 600; }
 .table-summary .summary-sep { opacity: 0.3; }
