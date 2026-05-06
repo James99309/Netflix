@@ -1,6 +1,6 @@
 <!--
   ProjectInfo.vue — 项目信息聚合页
-  一站式管理项目相关配置: 基本信息 / 地图 / 组织人员 / 对讲机绑定 / 系统网关 / 对讲机终端
+  一站式管理项目相关配置: 基本信息 / 地图 / 组织人员
   每个 Tab 懒加载,不激活不渲染
 -->
 <template>
@@ -32,7 +32,7 @@
 import { computed, defineAsyncComponent, markRaw } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  Info, Map, Link, Server, Radio, Network,
+  Info, Map, Network,
 } from 'lucide-vue-next'
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
@@ -43,19 +43,12 @@ const route = useRoute()
 // 人员管理已并入组织构建 (OrgTreeTab 右侧面板), 这里不再单列 tab
 const BasicInfoTab  = markRaw(defineAsyncComponent(() => import('./ProjectBasicInfoTab.vue')))
 const OrgTab        = markRaw(defineAsyncComponent(() => import('./OrgTreeTab.vue')))
-// 其余保持旧组件接入, 后续再重写
 const MapTab        = markRaw(defineAsyncComponent(() => import('./MapManagement.vue')))
-const BindingsTab   = markRaw(defineAsyncComponent(() => import('./DeviceBindings.vue')))
-const SystemsTab    = markRaw(defineAsyncComponent(() => import('./SystemsGateways.vue')))
-const DevicesTab    = markRaw(defineAsyncComponent(() => import('./Devices.vue')))
 
 const tabs = [
   { key: 'basic',      label: '基本信息',     icon: Info,    comp: BasicInfoTab },
   { key: 'org',        label: '组织构建',     icon: Network, comp: OrgTab },
   { key: 'map',        label: '地图区域',     icon: Map,     comp: MapTab },
-  { key: 'bindings',   label: '对讲机绑定',   icon: Link,    comp: BindingsTab },
-  { key: 'systems',    label: '系统与网关',   icon: Server,  comp: SystemsTab },
-  { key: 'devices',    label: '对讲机终端',   icon: Radio,   comp: DevicesTab },
 ]
 
 const activeTab = computed(() => {
