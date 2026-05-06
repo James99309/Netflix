@@ -97,12 +97,24 @@
         </div>
 
         <footer v-if="record && record.status === 'pending'" class="drawer-footer">
-          <button class="ctrl ctrl-ghost" @click="onDismiss">
-            <X :size="14" /> 忽略
+          <button class="ctrl ctrl-ghost" @click="onBlock">
+            <X :size="14" /> 屏蔽
           </button>
           <button class="ctrl ctrl-primary" @click="onPromote">
             <Check :size="14" /> 加入白名单 (转正)
           </button>
+        </footer>
+        <footer v-else-if="record && record.status === 'blocked'" class="drawer-footer">
+          <button class="ctrl ctrl-ghost" @click="onUnblock">
+            取消屏蔽
+          </button>
+          <span class="footer-hint">屏蔽中, 取消屏蔽后才可删除记录</span>
+        </footer>
+        <footer v-else-if="record && record.status === 'promoted'" class="drawer-footer">
+          <button class="ctrl ctrl-ghost" @click="onDelete">
+            <X :size="14" /> 删除记录
+          </button>
+          <span class="footer-hint">该记录已转正</span>
         </footer>
         <footer v-else-if="record" class="drawer-footer">
           <span class="footer-hint">该记录已处理 ({{ STATUS_LABELS[record.status] }}), 不可再操作</span>
@@ -241,7 +253,8 @@ function onDismiss() { emit('dismiss', props.record); close() }
 }
 .rej-status-badge.rej-pending   { background: #fef3c7; color: #92400e; }
 .rej-status-badge.rej-promoted  { background: #dcfce7; color: #15803d; }
-.rej-status-badge.rej-dismissed { background: #f3f4f6; color: #6b7280; }
+.rej-status-badge.rej-blocked  { background: #fee2e2; color: #b91c1c; }
+.rej-status-badge.rej-dismissed { background: #f3f4f6; color: #6b7280; }  /* 兼容残留 */
 
 .payload-section { margin-top: 8px; }
 .section-label {

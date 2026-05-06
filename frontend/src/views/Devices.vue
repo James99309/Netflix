@@ -111,7 +111,7 @@
               <Eye :size="14" /> 批量已阅 ({{ selectedRejectedIds.length }})
             </button>
             <button class="ctrl ctrl-danger" @click="batchDismiss">
-              <X :size="14" /> 批量忽略 ({{ selectedRejectedIds.length }})
+              <X :size="14" /> 批量屏蔽 ({{ selectedRejectedIds.length }})
             </button>
           </div>
         </div>
@@ -262,7 +262,9 @@
               </td>
               <td class="col-ops">
                 <button v-if="r.status === 'pending'" class="action-link" @click="promoteRejected(r)">转正</button>
-                <button v-if="r.status === 'pending'" class="action-link danger" @click="dismissRejected(r)">忽略</button>
+                <button v-if="r.status === 'pending'" class="action-link danger" @click="blockRejected(r)">屏蔽</button>
+                <button v-if="r.status === 'blocked'" class="action-link" @click="unblockRejected(r)">取消屏蔽</button>
+                <button v-if="r.status !== 'blocked'" class="action-link danger" @click="confirmDeleteRejected(r)">删除</button>
                 <button class="action-link" @click="openRejectedDetail(r)">详情</button>
               </td>
             </tr>
@@ -398,7 +400,9 @@
     v-model:visible="rejectedDetailVisible"
     :record="rejectedDetailRecord"
     @promote="promoteRejected"
-    @dismiss="dismissRejected" />
+    @block="blockRejected"
+    @unblock="unblockRejected"
+    @delete="confirmDeleteRejected" />
 
   <NfConfirm
     v-model:visible="deleteConfirmVisible"
@@ -502,12 +506,12 @@ const SOURCE_OPTIONS = [
 ]
 
 // 陌生访问 Sprint H.6: 默认全部, 选项 4 个
-// statusGroup 是前端的虚拟枚举: '' (全部) / 'unread' (status=pending && viewed_at=null) / 'promoted' / 'dismissed'
+// statusGroup 是前端的虚拟枚举: '' (全部) / 'unread' (status=pending && viewed_at=null) / 'promoted' / 'blocked'
 const STRANGER_STATUS_OPTIONS = [
   { value: '',          label: '全部' },
   { value: 'unread',    label: '未读' },
   { value: 'promoted',  label: '已转正' },
-  { value: 'dismissed', label: '已忽略' },
+  { value: 'blocked', label: '已屏蔽' },
 ]
 
 // device_type 英文代号 → 中文驱动名 (用于"来源"列展示)
@@ -794,7 +798,7 @@ const rejectedPage = ref(1)
 const rejectedPageSize = ref(15)
 const strangerFilters = reactive({
   search:      '',
-  statusGroup: '',   // '' | 'unread' | 'promoted' | 'dismissed'
+  statusGroup: '',   // '' | 'unread' | 'promoted' | 'blocked'
 })
 const selectedRejectedIds = ref([])
 
@@ -810,7 +814,7 @@ const filteredRejected = computed(() => {
   // 已转正且白名单中已有对应设备 → 隐藏; 设备删除后 allDevices 更新则自动重现
   list = list.filter(r => !(r.status === 'promoted' && whitelistIPs.value.has(r.ip)))
   if (strangerFilters.statusGroup === 'unread') list = list.filter(isUnread)
-  // 'promoted' / 'dismissed' 已经在后端过滤 (loadRejected 时按 status 拉)
+  // 'promoted' / 'blocked' 已经在后端过滤 (loadRejected 时按 status 拉)
   const kw = strangerFilters.search.trim().toLowerCase()
   if (kw) {
     list = list.filter(r =>
@@ -856,7 +860,7 @@ function sourceLabel(r) {
 
 function rejectedStatusLabel(r) {
   if (r.status === 'promoted') return '已转正'
-  if (r.status === 'dismissed') return '已忽略'
+  if (r.status === 'blocked') return '已屏蔽'
   return r.viewed_at ? '已读·待处理' : '未读'
 }
 
@@ -866,7 +870,7 @@ async function loadRejected() {
   try {
     let serverStatus = 'all'  // 默认拉全部, 前端过滤
     if (strangerFilters.statusGroup === 'promoted') serverStatus = 'promoted'
-    else if (strangerFilters.statusGroup === 'dismissed') serverStatus = 'dismissed'
+    else if (strangerFilters.statusGroup === 'blocked') serverStatus = 'blocked'
     else if (strangerFilters.statusGroup === 'unread') serverStatus = 'pending'  // 拉 pending 后前端过 unread
     rejected.value = await api.get(`/api/edge-rejected-attempts?status=${serverStatus}`)
   } catch (e) {
@@ -892,23 +896,44 @@ function promoteRejected(r) {
   openDeviceDialog(null, { device_ip: r.ip, type: cnType, source: 'promoted' })
 }
 
-async function dismissRejected(r) {
+async function blockRejected(r) {
   try {
-    await api.patch(`/api/edge-rejected-attempts/${r.id}/status`, { status: 'dismissed' })
-    r.status = 'dismissed'
+    await api.patch(`/api/edge-rejected-attempts/${r.id}/status`, { status: 'blocked' })
+    r.status = 'blocked'
     selectedRejectedIds.value = selectedRejectedIds.value.filter(id => id !== r.id)
-  } catch (e) { console.error('dismiss failed', e) }
+  } catch (e) { console.error('block failed', e) }
+}
+async function unblockRejected(r) {
+  try {
+    await api.patch(`/api/edge-rejected-attempts/${r.id}/status`, { status: 'pending' })
+    r.status = 'pending'
+    r.viewed_at = null  // 重新放回 pending 视为未读
+  } catch (e) { console.error('unblock failed', e) }
+}
+function confirmDeleteRejected(r) {
+  if (!confirm(`确定删除该陌生访问记录？（IP: ${r.ip}, 来源: ${r.gateway_name || '-'}）\n仅删除记录, 后续若该 IP 再次上报会重新创建。`)) return
+  doDeleteRejected(r)
+}
+async function doDeleteRejected(r) {
+  try {
+    await api.delete(`/api/edge-rejected-attempts/${r.id}`)
+    rejected.value = rejected.value.filter(x => x.id !== r.id)
+    selectedRejectedIds.value = selectedRejectedIds.value.filter(id => id !== r.id)
+  } catch (e) {
+    const msg = (e && e.data && e.data.error) || e.message || '删除失败'
+    alert(`删除失败: ${msg}`)
+  }
 }
 
 async function batchDismiss() {
   if (!selectedRejectedIds.value.length) return
-  if (!confirm(`确定批量忽略 ${selectedRejectedIds.value.length} 条记录吗？`)) return
+  if (!confirm(`确定批量屏蔽 ${selectedRejectedIds.value.length} 条记录吗？\n屏蔽后, 该 IP 后续上报不再打扰 UI (仅累计 count, 不重置 pending).`)) return
   for (const id of selectedRejectedIds.value) {
     try {
-      await api.patch(`/api/edge-rejected-attempts/${id}/status`, { status: 'dismissed' })
+      await api.patch(`/api/edge-rejected-attempts/${id}/status`, { status: 'blocked' })
       const r = rejected.value.find(x => x.id === id)
-      if (r) r.status = 'dismissed'
-    } catch (e) { console.error('batch dismiss failed', id, e) }
+      if (r) r.status = 'blocked'
+    } catch (e) { console.error('batch block failed', id, e) }
   }
   selectedRejectedIds.value = []
 }
