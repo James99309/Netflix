@@ -51,6 +51,7 @@ defineEmits(['update:modelValue'])
   padding: 0 0 0 2px;
   flex-shrink: 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
 }
 
