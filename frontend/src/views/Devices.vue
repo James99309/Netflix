@@ -536,8 +536,8 @@ const pageSize = ref(15)
 
 function resetPage() { page.value = 1 }
 function resetFilters() {
+  // type 不清: tab 保持当前选中, 仅清二层筛选
   filters.search = ''
-  filters.type = ''
   filters.brand = ''
   filters.system_id = ''
   filters.source = ''
