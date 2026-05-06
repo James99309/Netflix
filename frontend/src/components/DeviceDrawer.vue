@@ -48,6 +48,13 @@
               <input v-model="form.name" class="ctrl-input" placeholder="如：1层入口信道机A" :disabled="!!editing" />
             </div>
 
+            <!-- 对讲机 Radio ID (1~65535, 项目内唯一) -->
+            <div class="form-row" v-if="form.type === '对讲机'">
+              <label>对讲机 ID <span class="required">*</span> <span class="hint">（1~65535, 项目内唯一）</span></label>
+              <input v-model.number="form.talkie_id" type="number" min="1" max="65535" step="1"
+                     class="ctrl-input mono" placeholder="如 1001" />
+            </div>
+
             <!-- 命中产品的能力提示 -->
             <div v-if="caps.length" class="cap-hint">
               <span class="hint-label">该型号能力:</span>
@@ -88,8 +95,8 @@
             </div>
           </section>
 
-          <!-- Sprint 2.4: 位置归属 互斥单选 (室内/室外) -->
-          <section class="sect">
+          <!-- Sprint 2.4: 位置归属 互斥单选 (室内/室外) — 对讲机不需要 (随人移动) -->
+          <section class="sect" v-if="form.type !== '对讲机'">
             <div class="sect-title">位置归属</div>
 
             <div class="form-row">
@@ -274,6 +281,7 @@ function emptyForm() {
     mac_address:     '',
     ble_uuid:        '',
     parent_id:       null,
+    talkie_id:       null,
     source:          'manual_managed',
     location_mode:   'indoor',  // Sprint 2.4: 默认 indoor
     position_lng:    null,
@@ -310,6 +318,7 @@ watch(() => props.visible, (v) => {
         mac_address:     d.mac_address || '',
         ble_uuid:        d.ble_uuid || '',
         parent_id:       d.parent_id ?? null,
+        talkie_id:       d.talkie_id ?? null,
         location_mode:   d.location_mode || 'indoor',  // Sprint 2.4: 默认 indoor
         position_lng:    (d.pos && d.pos[0]) || null,
         position_lat:    (d.pos && d.pos[1]) || null,
@@ -458,6 +467,19 @@ async function handleSave() {
   if (form.value.type === '远端机' && !form.value.parent_id) {
     formError.value = '请选择上级近端机'; return
   }
+  // 对讲机必填 talkie_id, 范围 1~65535, 项目内查重
+  if (form.value.type === '对讲机') {
+    const tid = form.value.talkie_id
+    if (tid == null || tid === '') { formError.value = '请输入对讲机 ID'; return }
+    const n = Number(tid)
+    if (!Number.isInteger(n) || n < 1 || n > 65535) {
+      formError.value = '对讲机 ID 必须为 [1, 65535] 整数'; return
+    }
+    const editingId = props.editing ? props.editing.id : null
+    const dup = (props.allDevices || []).find(d => d.id !== editingId && d.talkie_id != null && Number(d.talkie_id) === n)
+    if (dup) { formError.value = `对讲机 ID ${n} 已被设备「${dup.name}」占用`; return }
+    form.value.talkie_id = n  // normalize
+  }
   if (hasCap('ble_locator')) {
     const u = (form.value.ble_uuid || '').trim()
     if (!u) { formError.value = '请输入 BLE 信标 UUID'; return }
@@ -510,6 +532,10 @@ async function handleSave() {
     // H.7+: 远端机父级关联
     if (form.value.type === '远端机') {
       payload.parent_id = form.value.parent_id || null
+    }
+    // 对讲机 Radio ID
+    if (form.value.type === '对讲机') {
+      payload.talkie_id = form.value.talkie_id
     }
 
     // T5: area_id + sn (全类型可选)

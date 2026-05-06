@@ -141,6 +141,7 @@ def _auto_migrate():
             ('cabinet_no', 'VARCHAR(128)'),
             ('cabinet_sub_no', 'VARCHAR(128)'),
             ('cradle_charger_type', 'INTEGER'),
+            ('talkie_id', 'INTEGER'),
         ]:
             if col_name not in cols:
                 db.session.execute(text(f'ALTER TABLE devices ADD COLUMN {col_name} {col_sql}'))
