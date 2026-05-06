@@ -189,7 +189,7 @@ import { useAuthStore } from '../stores/auth'
 import { useProjectStore } from '../stores/project'
 import { api } from '../api'
 import {
-  Radio, UserCog, Building, AlertTriangle, Package,
+  Radio, UserCog, AlertTriangle, Package,
   Shield, Activity, Bell, UserCheck, TrendingUp, RefreshCw,
 } from 'lucide-vue-next'
 
@@ -200,7 +200,6 @@ const loading = ref(false)
 const counts = reactive({
   devices: 0,
   users: 0,
-  areas: 0,
   product_types: 0,
   pending: 0,
 })
@@ -220,7 +219,6 @@ const STATUS_LABEL = { pending: '待处理', processing: '处理中', handled: '
 const statCards = computed(() => [
   { label: '设备总数', value: counts.devices, icon: Radio,        color: '#5a7abf', bg: 'rgba(90,122,191,0.08)',  to: '/devices' },
   { label: '账号总数', value: counts.users, icon: UserCog,        color: '#8b5cf6', bg: 'rgba(139,92,246,0.08)',  to: '/users' },
-  { label: '区域总数', value: counts.areas, icon: Building,       color: '#0891b2', bg: 'rgba(8,145,178,0.08)',   to: '/map-management' },
   { label: '产品类型', value: counts.product_types, icon: Package, color: '#b88630', bg: 'rgba(184,134,48,0.08)', to: '/product-types' },
 ])
 
@@ -307,10 +305,9 @@ async function loadAll() {
   try {
     const qs = projectStore.currentProjectId ? '?project_id=' + projectStore.currentProjectId : ''
     const qs2 = projectStore.currentProjectId ? '&project_id=' + projectStore.currentProjectId : ''
-    const [devList, usersData, areaList, productTypes, alarmStats, alarmsData] = await Promise.all([
+    const [devList, usersData, productTypes, alarmStats, alarmsData] = await Promise.all([
       api.get('/api/devices' + qs),
       api.get('/api/users'),
-      api.get('/api/areas' + qs),
       api.get('/api/product-types'),
       api.get('/api/alarms/stats' + qs),
       api.get('/api/alarms?real_time=1&page=1&page_size=50' + qs2),
@@ -318,7 +315,6 @@ async function loadAll() {
 
     counts.devices = devList.length
     counts.users = usersData.length
-    counts.areas = areaList.length
     counts.product_types = productTypes.length
     counts.pending = alarmStats.pending || 0
 
