@@ -2,8 +2,7 @@
   DeviceDrawer — 新增 / 编辑设备 (Sprint B.2)
   capability-driven 动态字段:
     - fixed_position  → 楼层 + 室内坐标
-    - ble_locator     → major / minor / tx_power / mac
-    - voice_talkie    → mac (对讲机)
+    - ble_beacon      → ble_uuid / major / minor / tx_power / mac
   props:
     visible            Boolean (v-model)
     editing            Object | null
@@ -164,9 +163,9 @@
             </div>
           </section>
 
-          <!-- BLE 信标区 (ble_locator) -->
-          <section class="sect" v-if="hasCap('ble_locator')">
-            <div class="sect-title">BLE 信标 <span class="sect-cap">ble_locator</span></div>
+          <!-- BLE 信标区 (ble_beacon) -->
+          <section class="sect" v-if="hasCap('ble_beacon')">
+            <div class="sect-title">BLE 信标 <span class="sect-cap">ble_beacon</span></div>
 
             <div class="form-row">
               <label>UUID <span class="required">*</span> <span class="hint">(iBeacon 协议 8-4-4-4-12 形式)</span></label>
@@ -194,15 +193,6 @@
                 <label>MAC 地址</label>
                 <input v-model="form.mac_address" class="ctrl-input" placeholder="aa:bb:cc:dd:ee:ff" />
               </div>
-            </div>
-          </section>
-
-          <!-- 对讲机 MAC (voice_talkie 但非 ble_locator) -->
-          <section class="sect" v-if="hasCap('voice_talkie') && !hasCap('ble_locator')">
-            <div class="sect-title">对讲机 MAC <span class="sect-cap">voice_talkie</span></div>
-            <div class="form-row">
-              <label>MAC 地址</label>
-              <input v-model="form.mac_address" class="ctrl-input" placeholder="aa:bb:cc:dd:ee:ff" />
             </div>
           </section>
 
@@ -480,7 +470,7 @@ async function handleSave() {
     if (dup) { formError.value = `对讲机 ID ${n} 已被设备「${dup.name}」占用`; return }
     form.value.talkie_id = n  // normalize
   }
-  if (hasCap('ble_locator')) {
+  if (hasCap('ble_beacon')) {
     const u = (form.value.ble_uuid || '').trim()
     if (!u) { formError.value = '请输入 BLE 信标 UUID'; return }
     if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(u)) {
@@ -546,22 +536,20 @@ async function handleSave() {
       payload.sn = form.value.sn.trim()
     }
 
-    // T5: floor_id (capability 解耦 — 全类型如 driver_managed/ble_locator/voice_talkie 均可绑楼层)
+    // T5: floor_id (capability 解耦 — 全类型如 driver_managed/ble_beacon 均可绑楼层)
     // indoor_pos_x/y 不再由 modal 提交, 由 T11 楼层标定页拖拽 PUT
     if (form.value.floor_id) {
       payload.floor_id = parseInt(form.value.floor_id)
     }
 
-    // BLE 字段
-    if (hasCap('ble_locator')) {
+    // BLE 字段 (ble_beacon)
+    if (hasCap('ble_beacon')) {
       payload.major       = form.value.major
       payload.minor       = form.value.minor
       // H.7+: RSSI 默认 -56 (通用 iBeacon 1m 标定经验值)
       payload.tx_power    = Number.isFinite(form.value.tx_power) ? form.value.tx_power : -56
       payload.mac_address = form.value.mac_address.trim() || null
       payload.ble_uuid    = (form.value.ble_uuid || '').trim() || null
-    } else if (hasCap('voice_talkie')) {
-      payload.mac_address = form.value.mac_address.trim() || null
     }
 
     if (props.editing) {

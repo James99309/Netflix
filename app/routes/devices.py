@@ -1113,18 +1113,22 @@ def list_capabilities():
     """返回所有可用的设备能力标签 + 中文名 (Sprint A.2).
     后续如果支持运行时增删, 改为查 capability_dict 表; 现在硬编码 12 个 tag."""
     return jsonify([
-        {'code': 'driver_managed',     'name': '网关驱动管理',     'group': 'source'},
-        {'code': 'manual_managed',     'name': '手动添加管理',     'group': 'source'},
-        {'code': 'fixed_position',     'name': '固定位置 (落地图)','group': 'position'},
-        {'code': 'mobile_position',    'name': '移动位置 (实时算)','group': 'position'},
-        {'code': 'no_position',        'name': '不需要位置',       'group': 'position'},
-        {'code': 'ble_locator',        'name': '蓝牙定位信标',     'group': 'ble'},
-        {'code': 'ble_scanner',        'name': '蓝牙定位扫描器',   'group': 'ble'},
-        {'code': 'ble_advertiser',     'name': '蓝牙广播器',       'group': 'ble'},
-        {'code': 'voice_talkie',       'name': '对讲功能',         'group': 'comm'},
-        {'code': 'antenna_radiator',   'name': '射频辐射',         'group': 'comm'},
-        {'code': 'bindable_personnel', 'name': '可绑定人员',       'group': 'binding'},
-        {'code': 'bindable_asset',     'name': '可绑定资产',       'group': 'binding'},
+        {'code': 'driver_managed',     'name': '驱动发现',  'group': 'source'},
+        {'code': 'manual_managed',     'name': '手动添加',  'group': 'source'},
+        {'code': 'fixed_position',     'name': '地图位置',  'group': 'position'},
+        {'code': 'mobile_position',    'name': '动态定位',  'group': 'position'},
+        {'code': 'no_position',        'name': '无位置',    'group': 'position'},
+        {'code': 'ble_beacon',         'name': '蓝牙信标',  'group': 'ble'},
+        {'code': 'oneway_talkie',      'name': '语音对讲',  'group': 'comm'},
+        {'code': 'twoway_talkie',      'name': '语音通话',  'group': 'comm'},
+        {'code': 'message_dmr',        'name': '短消息',    'group': 'comm'},
+        {'code': 'gps_dmr',            'name': 'GPS位置',   'group': 'comm'},
+        {'code': 'ble_dmr',            'name': '蓝牙位置',  'group': 'comm'},
+        {'code': 'remote_control',     'name': '远程控制',  'group': 'comm'},
+        {'code': 'alarm_report',       'name': '告警上报',  'group': 'comm'},
+        {'code': 'power_level',        'name': '电量等级',  'group': 'comm'},
+        {'code': 'bindable_personnel', 'name': '人员绑定',  'group': 'binding'},
+        {'code': 'bindable_asset',     'name': '资产绑定',  'group': 'binding'},
     ])
 
 
