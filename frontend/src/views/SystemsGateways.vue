@@ -143,7 +143,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-if="loadingGateways"><td colspan="6" class="muted center" style="padding:20px">加载中…</td></tr>
+              <tr v-if="loadingGateways && !gateways.length"><td colspan="6" class="muted center" style="padding:20px">加载中…</td></tr>
               <tr v-else-if="!gateways.length"><td colspan="6" class="muted center" style="padding:20px">
                 该系统下尚无网关
               </td></tr>
@@ -479,13 +479,13 @@ async function clearTemplate() {
     showToast('已解除绑定', 'success')
   } catch (e) { showToast(e.message, 'error') }
 }
-async function reloadGateways() {
+async function reloadGateways(silent = false) {
   if (!selected.value) return
-  loadingGateways.value = true
+  if (!silent) loadingGateways.value = true
   try {
     const data = await api.get(`/api/systems/${selected.value.id}/gateways`)
     gateways.value = data.items || []
-  } finally { loadingGateways.value = false }
+  } finally { if (!silent) loadingGateways.value = false }
 }
 
 // 系统 CRUD
@@ -611,7 +611,7 @@ onMounted(async () => {
   await loadSystems()
   await loadAllTemplates()
   await loadCurrentBoundTemplate()
-  pollTimer = setInterval(reloadGateways, 5000)
+  pollTimer = setInterval(() => reloadGateways(true), 5000)
 })
 onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 </script>
