@@ -563,10 +563,28 @@ const brandOptions = computed(() => {
   ]
 })
 
-// 能力复选选项 (来自 capDict)
-const capabilityOptions = computed(() =>
-  capDict.value.map(c => ({ value: c.code, label: c.name, desc: c.group }))
-)
+// 能力复选选项 — 来源: 产品库 (按当前 type tab 过滤)
+// 全部 tab: 取产品库所有 product_type 的 capabilities 并集
+// 指定 tab (如 信道机): 仅取该 product_type 的 capabilities 并集
+// label/group 仍用 capDict 解析, capDict 缺失时回退 code 兜底
+const capabilityOptions = computed(() => {
+  const products = (cachedProductTypes.value || [])
+  const scoped = filters.type
+    ? products.filter(p => p && p.product_type === filters.type)
+    : products
+  const codeSet = new Set()
+  for (const p of scoped) {
+    if (Array.isArray(p.capabilities)) {
+      for (const code of p.capabilities) codeSet.add(code)
+    }
+  }
+  return Array.from(codeSet).map(code => {
+    const c = capDict.value.find(x => x.code === code)
+    return c
+      ? { value: c.code, label: c.name, desc: c.group }
+      : { value: code, label: code, desc: 'source' }
+  })
+})
 
 function onSystemFilterChange() { loadDevices() }
 
@@ -1176,8 +1194,8 @@ onMounted(async () => {
 }
 .toolbar-right { display: flex; gap: 8px; flex-shrink: 0; }
 .cap-wrap {
-  flex: 0 0 220px;
-  width: 220px;
+  flex: 0 0 450px;
+  width: 450px;
   display: inline-flex;
 }
 .cap-wrap > * { width: 100%; }
