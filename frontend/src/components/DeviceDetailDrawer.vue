@@ -159,7 +159,7 @@
                       <dt>设备编码</dt>
                       <dd class="mono">{{ device.device_code }}</dd>
                     </div>
-                    <div class="detail-item" v-if="device.device_ip">
+                    <div class="detail-item" v-if="device.device_ip && device.type !== '天线' && device.type !== '信标'">
                       <dt>IP 地址</dt>
                       <dd class="mono">{{ device.device_ip }}</dd>
                     </div>

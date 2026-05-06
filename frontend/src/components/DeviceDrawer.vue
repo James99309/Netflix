@@ -78,8 +78,8 @@
               <NfSelect v-model="form.parent_id" :options="parentNearEndOptions" placeholder="— 请选择上级近端机 —" />
             </div>
 
-            <!-- 设备 IP — 始终显示, driver_managed 必填 -->
-            <div class="form-row">
+            <!-- 设备 IP — 天线/信标 不显示 (业务规范) -->
+            <div class="form-row" v-if="form.type !== '天线' && form.type !== '信标'">
               <label>
                 设备 IP
                 <span v-if="hasCap('driver_managed')" class="required">*</span>

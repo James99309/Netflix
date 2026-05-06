@@ -139,7 +139,7 @@
             <th class="col-type">类型</th>
             <th class="col-model">产品型号</th>
             <th class="col-brand">品牌</th>
-            <th class="col-ip">IP</th>
+            <th class="col-ip" v-if="supportsIpColumn">IP</th>
             <th class="col-source">添加方式</th>
             <th class="col-cap">能力</th>
             <th class="col-ble-uuid" v-if="supportsBleColumns">UUID</th>
@@ -173,7 +173,7 @@
               <td class="col-type">{{ d.type }}</td>
               <td class="col-model muted">{{ d.product_model || '—' }}</td>
               <td class="col-brand muted">{{ d.product_brand || '—' }}</td>
-              <td class="col-ip mono">{{ d.device_ip || '—' }}</td>
+              <td class="col-ip mono" v-if="supportsIpColumn">{{ d.device_ip || '—' }}</td>
               <td class="col-source">
                 <span v-if="d.source === 'promoted'" class="src-badge src-promoted" title="陌生访问转正">
                   <Sparkles :size="12" /> 转正
@@ -467,6 +467,8 @@ function _typeSupports(cap) {
 }
 const supportsBleColumns = computed(() => _typeSupports('ble_beacon'))
 const supportsStatusColumns = computed(() => filters.type === '' || _typeSupports('remote_control') || _typeSupports('alarm_report'))
+// 天线/信标 不支持 IP (用户规范)
+const supportsIpColumn = computed(() => filters.type !== '天线' && filters.type !== '信标')
 const showIdColumn = computed(() => filters.type === '对讲机' || filters.type === '信道机')
 // 动态 colspan: base 12 列 - status(2) + bleColumns(3) + idColumn(1)
 const dynColspan = computed(() => {
@@ -474,6 +476,7 @@ const dynColspan = computed(() => {
   if (showIdColumn.value) n += 1
   if (supportsBleColumns.value) n += 3
   if (!supportsStatusColumns.value) n -= 2
+  if (!supportsIpColumn.value) n -= 1
   return n
 })
 
