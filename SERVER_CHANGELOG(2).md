@@ -14,6 +14,77 @@
 
 ---
 
+## 2026-05-06 设备模块 / 能力字典 / 陌生访问 — 23 commits 一锅 (6da8e29→29b748c, edge 8a5b71a)
+
+**抓手**: 用户截图驱动整理. 一天内完成 设备白名单 UI 重构 + 能力字典升级到用户线下 16 项规范 + 信道机/对讲机 ID 字段双轨 + 详情页 6 项整改 + 陌生访问 屏蔽改造 + UI 滚动条/IP 等细节修复. 共触及 双 repo (Netflex 22 commits + edge-gateway 1 commit).
+
+**前置**: 上一天 (5/5) Sprint 2.5 设备地图深度重构 (20 commits eb17164) 已收口.
+
+### 顶层抓手 (按主题归类)
+
+#### 主题 1: 路由/菜单/详情页瘦身 (-3500 行)
+- 6da8e29 精简菜单 — 侧栏删 5 项 + 项目信息删 3 tabs
+- ce71ddf / 5853431 / d5791f3 三连删 真孤儿 view (UnitManagement / AlarmRules / ProjectManagement / Gateways / EdgeTargets / Personnel / map-management 等), 净减 ~3230 行
+- 044bb7f 操作列删 [位置] 按钮 + 整体清理 DeviceLocationDialog 组件 (-278 行)
+- 19f0297 删 2 个 stale 筛选状态 (网关托管 / 历史待确认)
+
+#### 主题 2: 设备白名单 UI 大改造 (用户截图 5+ 轮迭代)
+- f535d27 UI 三连改: 工具按钮上移 tab 行 / filters 单行 / 统计排序
+- 64333d0 按类型 tab 第一层过滤 (产品库驱动, sortedStatTypes)
+- c9f259b 重置按钮排除 filters.type
+- ac2d790 / da198b6 能力筛选 — 宽度 450 + 按 tab 类型派生 + 切 tab 清理 stale chip
+- 0f4284b / 24ce036 对讲机 talkie_id 字段 (DB 列 + DeviceDrawer 必填表单 + 列表 ID 列)
+- dc6ae2d 设备详情页 6 项整改 + 信道机 repeater_id (镜像 talkie_id)
+- d0f3034 列表 BLE 三列 (UUID/Major/Minor) + 状态列条件门控 (天线/信标 tab 不显示状态)
+- bd2a419 天线/信标 不显示 IP — 列表/编辑/详情 4 处一并隐藏
+
+#### 主题 3: 能力字典升级 (产品库 → 16 项用户线下规范)
+- c300d5c 能力字典 12 → 16 项 — 用户 Excel 定义的中文名/group 严格落库
+  - 删 6 项: ble_locator/ble_scanner/ble_advertiser/voice_talkie/antenna_radiator
+  - 加 9 项: ble_beacon/oneway_talkie/twoway_talkie/message_dmr/gps_dmr/ble_dmr/remote_control/alarm_report/power_level
+  - 70 条产品库 capabilities 数组按 Excel 重新落库 (68 UPDATE + 2 SOFT-DELETE id=111/114)
+  - DeviceDrawer 业务代码同步迁 ble_locator → ble_beacon, 删对讲机 MAC 段
+- a3eb270 产品库管理页 类型筛选 派生自实际产品库 (修硬编码遗漏)
+
+#### 主题 4: 陌生访问 忽略 → 屏蔽 (业务真终态)
+- 29b748c 前端 + edge 8a5b71a 后端: dismissed → blocked
+  - 边缘 compat.py 加 blocked 早退分支 (复发不重置 pending, 仅累 count, UI 安静)
+  - DELETE 改硬删 (db.session.delete), blocked 状态拒删 (防误删审计断链)
+  - 一次性迁移 老 dismissed → blocked (实测 2 条)
+  - 前端 4 状态 footer: pending [转正][屏蔽] / blocked [取消屏蔽] / promoted [删除记录]
+  - 批量"忽略"→"屏蔽"
+
+#### 主题 5: UI 细节修复
+- 101dbd6 网关列表 5s 轮询闪烁 — 静默模式 (silent param + 模板条件)
+- 25c5b93 远端机 [上级近端机] 3 连击 — parentNearEndOptions 漏定义 + 必填 + 关联数徽章
+- e22e561 / 3e6e3a3 4+1 个滚动条 / 状态显示 假阳性修
+  - 全部 tab 中天线/信标行 状态显 — (行级 deviceSupportsStatus)
+  - .type-tabs / .nf-tabs-header 显式 overflow-y: hidden 修垂直滚动条假阳性
+  - DeviceDetailDrawer 滚动条贴右 (与 DeviceDrawer 对齐)
+
+### 用户原则沉淀 (memory/项目规范)
+
+- memory/project_pending_features.md (commit dc6ae2d 同步沉淀): 对讲机在线判活 + 位置信息按定位引擎规则 (2 项, 等心跳源/定位引擎落地)
+- memory/project_delete_strategy_design.md (本日新增, 不入 commit): 用户两大删除原则 (产品库硬删/白名单选择性+占位) + 动态关联机制 (CascadeRegistry 注册中心 + 元数据扫描兜底 + CI 强校验), 等业务收口后重启评估再落地
+
+### 部署链路 (host=container=curl 三方一致全程验证)
+
+- 多次前端 build + docker cp dist + restart, 各 commit 部署 hash 见 commit msg
+- 后端 4 文件 (含 edge 4 文件) host=container 全 OK
+- DB 迁移: talkie_id INTEGER + repeater_id INTEGER 加列 ✓; rejected_attempts dismissed→blocked 一次性迁移 ✓
+
+### 复盘要点
+
+1. **patch 脚本协议补丁第 5 次纠偏 (沉淀回 memory/feedback_patch_script_protocol)**: Devices.vue 是 CRLF, E() helper 加 NL 自动探测 + .replace(LF, NL) 适配, 防"anchor count=0 假阴性"
+2. **能力字典语义升级风险**: 后端 /api/capabilities 改 12→16 + DeviceDrawer hasCap 迁移 ble_locator→ble_beacon 一并执行, 否则 BLE 段消失
+3. **owner 意识颗粒度**: 用户 Excel 自定义中文名时, 我曾推断后被纠偏 ("不要改我定义的中文名"), 立即回滚 + 用 Excel sheet 真值
+
+### Sprint 收口标识
+
+- 23 commits 一锅, 双 repo 同步, 0 业务断链
+- 删除策略 已沉淀 memory, 等业务收口后重启评估
+- 下一阶段: 用户决定的"业务收口"时间点
+
 ## 2026-05-05 Sprint 2.3 续 / 2.4 / 2.5 — 设备地图深度重构 (20 commits, 7f77540→78aacb3)
 
 **抓手**: Sprint 2.3 入库 (d9bfc27) 后用户连续驱动深度重构. 20 commits 跨设备白名单/楼层标定/室外标定 三大模块, 完成顶层设计 location_mode 字段重构 + 室内外 UX 完全对齐.
