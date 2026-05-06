@@ -61,7 +61,7 @@
 
             <!-- 远端机: 选择上级近端机 (parent_id) -->
             <div class="form-row" v-if="form.type === '远端机'">
-              <label>上级近端机 <span class="hint">（按近端机别名关联, 项目内）</span></label>
+              <label>上级近端机 <span class="required">*</span> <span class="hint">（按近端机别名关联, 项目内）</span></label>
               <NfSelect v-model="form.parent_id" :options="parentNearEndOptions" placeholder="— 请选择上级近端机 —" />
             </div>
 
@@ -368,6 +368,26 @@ const productModelOptions = computed(() => {
   ]
 })
 
+// 远端机选择上级近端机 — 来源 allDevices 中 type='近端机' 的设备
+// label 含已关联远端机数量, 让用户避免单近端机过载
+const parentNearEndOptions = computed(() => {
+  const all = props.allDevices || []
+  const childCount = new Map()
+  for (const d of all) {
+    if (d.type === '远端机' && d.parent_id != null) {
+      childCount.set(d.parent_id, (childCount.get(d.parent_id) || 0) + 1)
+    }
+  }
+  // 排除自身 (编辑远端机时不应列入, 但远端机也不可能 type='近端机', 仅做防御)
+  const editingId = props.editing ? props.editing.id : null
+  return all
+    .filter(d => d.type === '近端机' && d.id !== editingId)
+    .map(n => ({
+      value: n.id,
+      label: `${n.name} (已关联 ${childCount.get(n.id) || 0} 台远端机)`,
+    }))
+})
+
 // 当前选中的产品型号对象 — 驱动产品规格/描述展示
 const selectedProductType = computed(() => {
   if (!form.value.product_type_id) return null
@@ -434,6 +454,10 @@ async function handleSave() {
   if (!form.value.product_type_id) { formError.value = '请选择产品型号'; return }
   const name = form.value.name.trim()
   if (!name) { formError.value = '请输入设备别名'; return }
+  // 远端机必填上级近端机 (业务约束: 远端机挂载在某台近端机下)
+  if (form.value.type === '远端机' && !form.value.parent_id) {
+    formError.value = '请选择上级近端机'; return
+  }
   if (hasCap('ble_locator')) {
     const u = (form.value.ble_uuid || '').trim()
     if (!u) { formError.value = '请输入 BLE 信标 UUID'; return }
