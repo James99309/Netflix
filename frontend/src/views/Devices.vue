@@ -57,6 +57,19 @@
 
       <!-- whitelist tab 工具条 -->
       <template v-if="activeTab === 'whitelist'">
+        <!-- 设备类型 tab — 第一层过滤 (按产品库 product_type, 含数量为 0 的) -->
+        <div class="type-tabs" role="tablist">
+          <button type="button" class="type-tab"
+                  :class="{ active: filters.type === '' }"
+                  role="tab" @click="filters.type = ''; resetPage()">
+            全部 <span class="type-tab-num">{{ allDevices.length }}</span>
+          </button>
+          <button type="button" v-for="t in sortedStatTypes" :key="t"
+                  class="type-tab" :class="{ active: filters.type === t }"
+                  role="tab" @click="filters.type = t; resetPage()">
+            {{ t }} <span class="type-tab-num">{{ countByType(t) }}</span>
+          </button>
+        </div>
         <div class="toolbar">
           <div class="filters">
             <span class="ctrl-wrap">
@@ -64,8 +77,6 @@
               <input v-model="filters.search" class="ctrl ctrl-with-icon"
                      placeholder="搜索名称 / IP / 型号" style="width:240px" />
             </span>
-            <NfSelect v-model="filters.type" :options="TYPE_FILTER_OPTIONS"
-                      placeholder="全部类型" compact />
             <NfSelect v-model="filters.brand" :options="brandOptions"
                       placeholder="全部品牌" compact />
             <NfSelect v-if="systemOptions.length > 1"
@@ -85,16 +96,6 @@
           </div>
         </div>
 
-        <!-- 表格顶部总数 + 各分类数量说明 -->
-        <div class="table-summary">
-          共 <span class="num">{{ allDevices.length }}</span> 台设备
-          <span class="summary-sep">·</span>
-          <template v-for="t in sortedStatTypes" :key="t">
-            <span class="summary-item" v-if="countByType(t) > 0">
-              {{ t }} <span class="num">{{ countByType(t) }}</span>
-            </span>
-          </template>
-        </div>
       </template>
 
       <!-- stranger tab 工具条 -->
@@ -468,19 +469,6 @@ const sortedStatTypes = computed(() => {
   const inOrder = STAT_TYPE_ORDER.filter(t => all.includes(t))
   const rest = all.filter(t => !STAT_TYPE_ORDER.includes(t)).sort()
   return [...inOrder, ...rest]
-})
-
-// H.7+: 类型筛选只展示白名单实际存在的类型 (空白名单时只剩"全部类型")
-const TYPE_FILTER_OPTIONS = computed(() => {
-  const set = new Set()
-  for (const d of allDevices.value) {
-    if (d && d.type) set.add(d.type)
-  }
-  const opts = [{ value: '', label: '全部类型' }]
-  for (const t of Array.from(set).sort()) {
-    opts.push({ value: t, label: t })
-  }
-  return opts
 })
 
 const STATUS_LABELS = { online: '在线', offline: '离线', alert: '告警', pending: '待确认' }
@@ -1119,6 +1107,40 @@ onMounted(async () => {
   margin-left: auto;
   padding: 4px 0 6px;
   flex-wrap: nowrap;
+}
+
+/* === 设备类型 tab (白名单第一层过滤) === */
+.type-tabs {
+  display: flex; gap: 2px; align-items: center;
+  border-bottom: 1px solid var(--border-light);
+  margin: 0 0 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.type-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 8px 14px; border: none; background: transparent;
+  font-size: 13px; color: var(--text-3); cursor: pointer;
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+  transition: color var(--duration) var(--ease);
+  font-family: var(--font-cn);
+  white-space: nowrap;
+}
+.type-tab:hover { color: var(--text-2); }
+.type-tab.active {
+  color: var(--text); font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+.type-tab-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 6px;
+  border-radius: 9px; background: var(--surface);
+  font-size: 11px; font-family: var(--font-num);
+  color: var(--text-3);
+}
+.type-tab.active .type-tab-num {
+  background: var(--accent-soft, rgba(220, 38, 38, 0.1));
+  color: var(--accent);
 }
 
 /* === 历史 pending 黄条 === */
