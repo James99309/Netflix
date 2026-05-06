@@ -142,17 +142,20 @@
             <th class="col-ip">IP</th>
             <th class="col-source">添加方式</th>
             <th class="col-cap">能力</th>
-            <th class="col-status">状态</th>
-            <th class="col-last-seen">最新上报时间</th>
+            <th class="col-ble-uuid" v-if="supportsBleColumns">UUID</th>
+            <th class="col-ble-major" v-if="supportsBleColumns">Major</th>
+            <th class="col-ble-minor" v-if="supportsBleColumns">Minor</th>
+            <th class="col-status" v-if="supportsStatusColumns">状态</th>
+            <th class="col-last-seen" v-if="supportsStatusColumns">最新上报时间</th>
             <th class="col-ops">操作</th>
           </tr>
         </thead>
         <tbody>
           <template v-if="loading">
-            <tr><td :colspan="(filters.type === '对讲机' || filters.type === '信道机') ? 13 : 12" class="state-cell">加载中…</td></tr>
+            <tr><td :colspan="dynColspan" class="state-cell">加载中…</td></tr>
           </template>
           <template v-else-if="!filteredDevices.length">
-            <tr><td :colspan="(filters.type === '对讲机' || filters.type === '信道机') ? 13 : 12" class="state-cell">
+            <tr><td :colspan="dynColspan" class="state-cell">
               <HardDrive :size="32" style="opacity:0.4" />
               <p style="margin-top:8px">暂无设备数据</p>
             </td></tr>
@@ -188,10 +191,13 @@
                 </template>
                 <span v-else class="muted">—</span>
               </td>
-              <td class="col-status">
+              <td class="col-ble-uuid mono muted" v-if="supportsBleColumns">{{ d.ble_uuid || '—' }}</td>
+              <td class="col-ble-major mono muted" v-if="supportsBleColumns">{{ d.major ?? '—' }}</td>
+              <td class="col-ble-minor mono muted" v-if="supportsBleColumns">{{ d.minor ?? '—' }}</td>
+              <td class="col-status" v-if="supportsStatusColumns">
                 <span class="status-badge" :class="d.status">{{ STATUS_LABELS[d.status] || d.status }}</span>
               </td>
-              <td class="col-last-seen mono muted">{{ formatTime(d.last_seen_at) }}</td>
+              <td class="col-last-seen mono muted" v-if="supportsStatusColumns">{{ formatTime(d.last_seen_at) }}</td>
               <td class="col-ops">
                 <button class="action-link" @click="openDetail(d)">详情</button>
                 <button class="action-link" @click="openDeviceDialog(d)">编辑</button>
@@ -449,6 +455,26 @@ const sortedStatTypes = computed(() => {
   const inOrder = STAT_TYPE_ORDER.filter(t => all.includes(t))
   const rest = all.filter(t => !STAT_TYPE_ORDER.includes(t)).sort()
   return [...inOrder, ...rest]
+})
+
+// 列条件门控: 按当前 tab 类型的产品库 capabilities 派生
+const currentTypeProducts = computed(() => {
+  if (!filters.type) return cachedProductTypes.value || []
+  return (cachedProductTypes.value || []).filter(p => p.product_type === filters.type)
+})
+function _typeSupports(cap) {
+  return currentTypeProducts.value.some(p => Array.isArray(p.capabilities) && p.capabilities.includes(cap))
+}
+const supportsBleColumns = computed(() => _typeSupports('ble_beacon'))
+const supportsStatusColumns = computed(() => filters.type === '' || _typeSupports('remote_control') || _typeSupports('alarm_report'))
+const showIdColumn = computed(() => filters.type === '对讲机' || filters.type === '信道机')
+// 动态 colspan: base 12 列 - status(2) + bleColumns(3) + idColumn(1)
+const dynColspan = computed(() => {
+  let n = 12
+  if (showIdColumn.value) n += 1
+  if (supportsBleColumns.value) n += 3
+  if (!supportsStatusColumns.value) n -= 2
+  return n
 })
 
 const STATUS_LABELS = { online: '在线', offline: '离线', alert: '告警', pending: '待确认' }

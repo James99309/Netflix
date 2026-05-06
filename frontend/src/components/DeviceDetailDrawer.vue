@@ -122,6 +122,32 @@
                   </dl>
                 </section>
 
+                <section class="detail-section" v-if="hasCap('ble_beacon')">
+                  <h4 class="section-title">BLE 信标信息</h4>
+                  <dl class="detail-grid">
+                    <div class="detail-item detail-item-wide">
+                      <dt>UUID</dt>
+                      <dd class="mono">{{ device.ble_uuid || '—' }}</dd>
+                    </div>
+                    <div class="detail-item">
+                      <dt>Major</dt>
+                      <dd class="mono">{{ device.major ?? '—' }}</dd>
+                    </div>
+                    <div class="detail-item">
+                      <dt>Minor</dt>
+                      <dd class="mono">{{ device.minor ?? '—' }}</dd>
+                    </div>
+                    <div class="detail-item">
+                      <dt>RSSI @1m (dBm)</dt>
+                      <dd class="mono">{{ device.tx_power ?? '—' }}</dd>
+                    </div>
+                    <div class="detail-item">
+                      <dt>MAC 地址</dt>
+                      <dd class="mono">{{ device.mac_address || '—' }}</dd>
+                    </div>
+                  </dl>
+                </section>
+
                 <section class="detail-section" v-if="hasCap('driver_managed') && hasNetworkInfo">
                   <h4 class="section-title">网络与编码</h4>
                   <dl class="detail-grid">
