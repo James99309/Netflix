@@ -242,8 +242,13 @@ const page = ref(1)
 const pageSize = ref(15)
 const loading = ref(false)
 const capDict = ref([])
-const typeOptions = ref(['信道机', '近端机', '远端机', '对讲机', '智能座充'])
-const brandOptions = ref([])
+// typeOptions / brandOptions 派生自 allItems (始终全量, 不被 filter 影响)
+const typeOptions = computed(() =>
+  [...new Set(allItems.value.map(p => p.product_type).filter(Boolean))].sort()
+)
+const brandOptions = computed(() =>
+  [...new Set(allItems.value.map(p => p.brand).filter(Boolean))].sort()
+)
 
 const filters = reactive({
   product_type: '',
@@ -271,6 +276,8 @@ const popover = reactive({ visible: false, x: 0, y: 0, title: '', text: '' })
 // front-end filter for frequency_range / transmit_power (backend does not support)
 const displayItems = computed(() => {
   let items = allItems.value
+  if (filters.product_type) items = items.filter(p => p.product_type === filters.product_type)
+  if (filters.brand)        items = items.filter(p => p.brand === filters.brand)
   const kw = filters.search.trim().toLowerCase()
   if (kw) {
     items = items.filter(p =>
@@ -320,8 +327,7 @@ async function reload() {
   loading.value = true
   try {
     const params = new URLSearchParams()
-    if (filters.product_type) params.set('product_type', filters.product_type)
-    if (filters.brand)        params.set('brand', filters.brand)
+    // product_type / brand 改前端过滤 (allItems 保持全量, 下拉选项才稳定)
     // Sprint A.9: 拉全量, 前端独立分页 + 筛选 (不跟后端 page 走)
     params.set('page_size', '9999')
     const data = await api.get('/api/product-types?' + params.toString())
@@ -331,8 +337,6 @@ async function reload() {
       allItems.value = data.items || []
     }
     total.value = allItems.value.length
-    const brands = [...new Set(allItems.value.map(p => p.brand).filter(Boolean))].sort()
-    brandOptions.value = brands
   } catch (e) {
     console.error(e)
     allItems.value = []
