@@ -45,16 +45,6 @@
         </div>
       </div>
 
-      <!-- 历史 pending 黄条 -->
-      <div v-if="activeTab === 'whitelist' && historyPendingCount > 0 && filters.status !== 'pending'"
-           class="pending-banner">
-        <AlertTriangle :size="16" />
-        <span>您有 <b>{{ historyPendingCount }}</b> 个历史"待确认"设备 (Sprint H 之前网关老逻辑遗留, 需要您逐个处理)</span>
-        <button class="banner-action" @click="filters.status = 'pending'; resetPage()">
-          立即处理 <ChevronRight :size="14" />
-        </button>
-      </div>
-
       <!-- whitelist tab 工具条 -->
       <template v-if="activeTab === 'whitelist'">
         <!-- 设备类型 tab — 第一层过滤 (按产品库 product_type, 含数量为 0 的) -->
@@ -175,7 +165,6 @@
               <td class="col-seq num muted">{{ (page - 1) * pageSize + i + 1 }}</td>
               <td class="col-name">
                 <strong>{{ d.name }}</strong>
-                <span v-if="d.status === 'pending'" class="pending-pill" title="历史待确认设备">待确认</span>
               </td>
               <td class="col-talkie-id mono" v-if="filters.type === '对讲机'">{{ d.talkie_id ?? '—' }}</td>
               <td class="col-type">{{ d.type }}</td>
@@ -183,10 +172,7 @@
               <td class="col-brand muted">{{ d.product_brand || '—' }}</td>
               <td class="col-ip mono">{{ d.device_ip || '—' }}</td>
               <td class="col-source">
-                <span v-if="d.source === 'driver_managed'" class="src-badge src-driver" title="网关托管">
-                  <Cpu :size="12" /> 网关
-                </span>
-                <span v-else-if="d.source === 'promoted'" class="src-badge src-promoted" title="陌生访问转正">
+                <span v-if="d.source === 'promoted'" class="src-badge src-promoted" title="陌生访问转正">
                   <Sparkles :size="12" /> 转正
                 </span>
                 <span v-else class="src-badge src-manual" title="手动新增">
@@ -425,9 +411,9 @@ import { ref, reactive, computed, onMounted, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, download } from '../api'
 import {
-  Plus, X, HardDrive, Check, Cpu, Pencil,
+  Plus, X, HardDrive, Check, Pencil,
   Search, RotateCcw, ListChecks, ShieldAlert, ShieldCheck,
-  AlertTriangle, ChevronRight, Eye, Trash2, Sparkles,
+  Eye, Trash2, Sparkles,
   Download, Upload, FileDown, History,
 } from 'lucide-vue-next'
 import PageLayout from '../components/PageLayout.vue'
@@ -471,13 +457,11 @@ const STATUS_FILTER_OPTIONS = [
   { value: 'online', label: '在线' },
   { value: 'offline', label: '离线' },
   { value: 'alert', label: '告警' },
-  { value: 'pending', label: '历史待确认' },
 ]
 const SOURCE_OPTIONS = [
   { value: '', label: '全部添加方式' },
   { value: 'manual_managed', label: '手动新增' },
   { value: 'promoted', label: '设备转正' },
-  { value: 'driver_managed', label: '网关托管' },
 ]
 
 // 陌生访问 Sprint H.6: 默认全部, 选项 4 个
@@ -607,10 +591,6 @@ function getDeviceCaps(d) {
 function countByType(t) {
   return allDevices.value.filter(d => d.type === t).length
 }
-
-const historyPendingCount = computed(() =>
-  allDevices.value.filter(d => d.status === 'pending').length
-)
 
 const filteredDevices = computed(() => {
   let list = allDevices.value
@@ -1155,26 +1135,6 @@ onMounted(async () => {
   color: var(--accent);
 }
 
-/* === 历史 pending 黄条 === */
-.pending-banner {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 14px; margin: 0 0 12px;
-  background: #fffbeb; border: 1px solid #fde68a;
-  border-radius: var(--radius-sm);
-  color: #92400e; font-size: 13px;
-}
-.pending-banner b { font-weight: 700; }
-.pending-banner .banner-action {
-  display: inline-flex; align-items: center; gap: 2px;
-  margin-left: auto;
-  background: #fbbf24; color: #fff;
-  border: none; padding: 5px 12px;
-  border-radius: var(--radius-sm); font-size: 12px;
-  font-weight: 600; cursor: pointer;
-  font-family: var(--font-cn);
-}
-.pending-banner .banner-action:hover { background: #d97706; }
-
 /* === 工具条 === */
 .toolbar {
   display: flex; align-items: flex-start; justify-content: space-between;
@@ -1321,7 +1281,7 @@ onMounted(async () => {
 .dev-tbl .col-ops { white-space: nowrap; overflow: visible; }
 .dev-tbl .col-ops .action-link { white-space: nowrap; padding: 4px 6px; }
 /* 徽章不换行 */
-.pending-pill, .src-badge, .status-badge, .rej-status-badge, .count-pill {
+.src-badge, .status-badge, .rej-status-badge, .count-pill {
   white-space: nowrap;
 }
 .dev-tbl .state-cell {
@@ -1368,14 +1328,6 @@ onMounted(async () => {
 .status-badge.alert::before { background: var(--danger); }
 .status-badge.pending { background: #fef3c7; color: #92400e; }
 .status-badge.pending::before { background: #f59e0b; }
-
-.pending-pill {
-  margin-left: 6px;
-  display: inline-block;
-  padding: 1px 6px; border-radius: 8px;
-  background: #fef3c7; color: #92400e;
-  font-size: 10.5px; font-weight: 600;
-}
 
 .action-link {
   font-size: 12.5px; font-weight: 500; color: var(--accent);
