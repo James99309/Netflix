@@ -417,8 +417,8 @@ LEGACY_DEVICE_FIELDS = (
     'cabinet_no', 'cabinet_sub_no', 'cradle_charger_type',
     # Sprint B.2: BLE 信标 + 对讲机 MAC
     'major', 'minor', 'tx_power', 'mac_address', 'ble_uuid',
-    # 对讲机 Radio ID
-    'talkie_id',
+    # 对讲机 Radio ID + 信道机 Repeater ID
+    'talkie_id', 'repeater_id',
 )
 
 

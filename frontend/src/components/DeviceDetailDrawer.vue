@@ -38,6 +38,14 @@
                       <dt>设备类型</dt>
                       <dd>{{ device.type || '—' }}</dd>
                     </div>
+                    <div class="detail-item" v-if="device.type === '对讲机'">
+                      <dt>对讲机 ID</dt>
+                      <dd class="mono">{{ device.talkie_id ?? '—' }}</dd>
+                    </div>
+                    <div class="detail-item" v-if="device.type === '信道机'">
+                      <dt>中继器 ID</dt>
+                      <dd class="mono">{{ device.repeater_id ?? '—' }}</dd>
+                    </div>
                     <div class="detail-item">
                       <dt>产品型号</dt>
                       <dd>{{ device.product_model || '—' }}</dd>
@@ -114,7 +122,7 @@
                   </dl>
                 </section>
 
-                <section class="detail-section" v-if="hasNetworkInfo">
+                <section class="detail-section" v-if="hasCap('driver_managed') && hasNetworkInfo">
                   <h4 class="section-title">网络与编码</h4>
                   <dl class="detail-grid">
                     <div class="detail-item" v-if="device.sn">
@@ -132,10 +140,6 @@
                     <div class="detail-item" v-if="device.device_port">
                       <dt>端口</dt>
                       <dd class="mono">{{ device.device_port }}</dd>
-                    </div>
-                    <div class="detail-item" v-if="device.device_channel_id">
-                      <dt>信道 ID</dt>
-                      <dd class="mono">{{ device.device_channel_id }}</dd>
                     </div>
                     <div class="detail-item" v-if="device.tag">
                       <dt>标签</dt>
@@ -169,13 +173,9 @@
                       <dt>激活时间</dt>
                       <dd>{{ formatTimestamp(device.active_time) }}</dd>
                     </div>
-                    <div class="detail-item" v-if="device.updated_at">
-                      <dt>最近更新</dt>
-                      <dd>{{ formatISO(device.updated_at) }}</dd>
-                    </div>
                     <div class="detail-item">
-                      <dt>设备 ID</dt>
-                      <dd class="mono">{{ device.id }}</dd>
+                      <dt>最后活动</dt>
+                      <dd>{{ device.last_seen_at ? formatISO(device.last_seen_at) : '从未上报' }}</dd>
                     </div>
                   </dl>
                 </section>
@@ -380,12 +380,30 @@ const activeAlarmCount = computed(() => {
   }).length
 })
 
-const tabList = computed(() => [
-  { key: 'device', label: '设备信息' },
-  { key: 'driver', label: '驱动基本信息' },
-  { key: 'params', label: '设备参数', badge: driverInfo.value?.params?.length || '' },
-  { key: 'alarms', label: '告警', badge: activeAlarmCount.value || '' },
-])
+// 设备能力快查 (派生 productTypeInfo.capabilities)
+function hasCap(code) {
+  const caps = productTypeInfo.value?.capabilities
+  return Array.isArray(caps) && caps.includes(code)
+}
+
+const tabList = computed(() => {
+  const tabs = [{ key: 'device', label: '设备信息' }]
+  if (hasCap('remote_control')) {
+    tabs.push({ key: 'driver', label: '驱动基本信息' })
+    tabs.push({ key: 'params', label: '设备参数', badge: driverInfo.value?.params?.length || '' })
+  }
+  if (hasCap('alarm_report')) {
+    tabs.push({ key: 'alarms', label: '告警', badge: activeAlarmCount.value || '' })
+  }
+  return tabs
+})
+
+// 当前激活 tab 被隐藏 (能力变化或切设备) -> 自动回退到 device
+watch(tabList, (newTabs) => {
+  if (!newTabs.find(t => t.key === activeTab.value)) {
+    activeTab.value = 'device'
+  }
+})
 
 const areaName = computed(() => {
   // I2: 先用 area_id, 否则通过 floor_id 反推
@@ -415,7 +433,7 @@ const systemName = computed(() => {
 const hasNetworkInfo = computed(() => {
   const d = props.device
   if (!d) return false
-  return d.sn || d.device_code || d.device_ip || d.device_port || d.device_channel_id || d.tag
+  return d.sn || d.device_code || d.device_ip || d.device_port || d.tag
 })
 
 // 每个 alarm_code 的最新记录 — 遍历历史取首条（假设 API 已按 created_at DESC）

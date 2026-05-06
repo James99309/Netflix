@@ -107,6 +107,7 @@ class Device(db.Model):
     mac_address = db.Column(db.String(17))                       # MAC (BLE/对讲机用)
     ble_uuid = db.Column(db.String(36))                    # iBeacon UUID
     talkie_id = db.Column(db.Integer)                      # 对讲机 Radio ID, 项目内唯一 (1~65535)
+    repeater_id = db.Column(db.Integer)                    # 信道机 Repeater ID, 项目内唯一 (1~65535)
     # Sprint 2.4: 位置归属互斥 (indoor/outdoor) — 取代 calibration_status 派生
     location_mode = db.Column(db.String(10))                # 'indoor' | 'outdoor' | NULL                          # iBeacon/BLE UUID (8-4-4-4-12 hex)
     remark = db.Column(db.String(255))                     # LEGACY
@@ -176,6 +177,7 @@ class Device(db.Model):
             'mac_address': self.mac_address,
             'ble_uuid': self.ble_uuid,
             'talkie_id': self.talkie_id,
+            'repeater_id': self.repeater_id,
             'location_mode': self.location_mode or 'indoor',  # Sprint 2.4: 默认 indoor (老数据兼容)
             'remark': self.remark,
             'tag': self.tag,

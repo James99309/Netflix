@@ -135,7 +135,7 @@
             </th>
             <th class="col-seq">#</th>
             <th class="col-name">设备别名</th>
-            <th class="col-talkie-id" v-if="filters.type === '对讲机'">ID</th>
+            <th class="col-talkie-id" v-if="filters.type === '对讲机' || filters.type === '信道机'">ID</th>
             <th class="col-type">类型</th>
             <th class="col-model">产品型号</th>
             <th class="col-brand">品牌</th>
@@ -149,10 +149,10 @@
         </thead>
         <tbody>
           <template v-if="loading">
-            <tr><td :colspan="filters.type === '对讲机' ? 13 : 12" class="state-cell">加载中…</td></tr>
+            <tr><td :colspan="(filters.type === '对讲机' || filters.type === '信道机') ? 13 : 12" class="state-cell">加载中…</td></tr>
           </template>
           <template v-else-if="!filteredDevices.length">
-            <tr><td :colspan="filters.type === '对讲机' ? 13 : 12" class="state-cell">
+            <tr><td :colspan="(filters.type === '对讲机' || filters.type === '信道机') ? 13 : 12" class="state-cell">
               <HardDrive :size="32" style="opacity:0.4" />
               <p style="margin-top:8px">暂无设备数据</p>
             </td></tr>
@@ -166,7 +166,7 @@
               <td class="col-name">
                 <strong>{{ d.name }}</strong>
               </td>
-              <td class="col-talkie-id mono" v-if="filters.type === '对讲机'">{{ d.talkie_id ?? '—' }}</td>
+              <td class="col-talkie-id mono" v-if="filters.type === '对讲机' || filters.type === '信道机'">{{ filters.type === '对讲机' ? (d.talkie_id ?? '—') : (d.repeater_id ?? '—') }}</td>
               <td class="col-type">{{ d.type }}</td>
               <td class="col-model muted">{{ d.product_model || '—' }}</td>
               <td class="col-brand muted">{{ d.product_brand || '—' }}</td>

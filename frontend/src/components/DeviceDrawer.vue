@@ -54,6 +54,13 @@
                      class="ctrl-input mono" placeholder="如 1001" />
             </div>
 
+            <!-- 信道机 Repeater ID (1~65535, 项目内唯一) -->
+            <div class="form-row" v-if="form.type === '信道机'">
+              <label>中继器 ID <span class="required">*</span> <span class="hint">（1~65535, 项目内唯一）</span></label>
+              <input v-model.number="form.repeater_id" type="number" min="1" max="65535" step="1"
+                     class="ctrl-input mono" placeholder="如 2001" />
+            </div>
+
             <!-- 命中产品的能力提示 -->
             <div v-if="caps.length" class="cap-hint">
               <span class="hint-label">该型号能力:</span>
@@ -272,6 +279,7 @@ function emptyForm() {
     ble_uuid:        '',
     parent_id:       null,
     talkie_id:       null,
+    repeater_id:     null,
     source:          'manual_managed',
     location_mode:   'indoor',  // Sprint 2.4: 默认 indoor
     position_lng:    null,
@@ -309,6 +317,7 @@ watch(() => props.visible, (v) => {
         ble_uuid:        d.ble_uuid || '',
         parent_id:       d.parent_id ?? null,
         talkie_id:       d.talkie_id ?? null,
+        repeater_id:     d.repeater_id ?? null,
         location_mode:   d.location_mode || 'indoor',  // Sprint 2.4: 默认 indoor
         position_lng:    (d.pos && d.pos[0]) || null,
         position_lat:    (d.pos && d.pos[1]) || null,
@@ -470,6 +479,19 @@ async function handleSave() {
     if (dup) { formError.value = `对讲机 ID ${n} 已被设备「${dup.name}」占用`; return }
     form.value.talkie_id = n  // normalize
   }
+  // 信道机必填 repeater_id, 范围 1~65535, 项目内查重
+  if (form.value.type === '信道机') {
+    const rid = form.value.repeater_id
+    if (rid == null || rid === '') { formError.value = '请输入中继器 ID'; return }
+    const n = Number(rid)
+    if (!Number.isInteger(n) || n < 1 || n > 65535) {
+      formError.value = '中继器 ID 必须为 [1, 65535] 整数'; return
+    }
+    const editingId = props.editing ? props.editing.id : null
+    const dup = (props.allDevices || []).find(d => d.id !== editingId && d.repeater_id != null && Number(d.repeater_id) === n)
+    if (dup) { formError.value = `中继器 ID ${n} 已被设备「${dup.name}」占用`; return }
+    form.value.repeater_id = n
+  }
   if (hasCap('ble_beacon')) {
     const u = (form.value.ble_uuid || '').trim()
     if (!u) { formError.value = '请输入 BLE 信标 UUID'; return }
@@ -526,6 +548,10 @@ async function handleSave() {
     // 对讲机 Radio ID
     if (form.value.type === '对讲机') {
       payload.talkie_id = form.value.talkie_id
+    }
+    // 信道机 Repeater ID
+    if (form.value.type === '信道机') {
+      payload.repeater_id = form.value.repeater_id
     }
 
     // T5: area_id + sn (全类型可选)
