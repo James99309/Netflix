@@ -209,8 +209,6 @@
               <td class="col-ops">
                 <button class="action-link" @click="openDetail(d)">详情</button>
                 <button class="action-link" @click="openDeviceDialog(d)">编辑</button>
-                <button class="action-link" @click="openLocationDialog(d)">位置</button>
-                
                 <button class="action-link danger" @click="confirmDelete(d)">删除</button>
               </td>
             </tr>
@@ -409,11 +407,6 @@
     @promote="promoteRejected"
     @dismiss="dismissRejected" />
 
-  <DeviceLocationDialog
-    v-model:visible="locationDialogVisible"
-    :device="locationDialogDevice"
-    :floors="cachedFloors" />
-
   <NfConfirm
     v-model:visible="deleteConfirmVisible"
     :title="deleteConfirmTitle"
@@ -447,7 +440,6 @@ import NfToast from '../components/NfToast.vue'
 import DeviceDetailDrawer from '../components/DeviceDetailDrawer.vue'
 import DeviceDrawer from '../components/DeviceDrawer.vue'
 import RejectedAttemptDetailDrawer from '../components/RejectedAttemptDetailDrawer.vue'
-import DeviceLocationDialog from '../components/DeviceLocationDialog.vue'
 import { useProjectStore } from '../stores/project'
 
 const route = useRoute()
@@ -740,14 +732,6 @@ watch(dialogVisible, (v) => {
 const detailDrawerVisible = ref(false)
 const detailDevice = ref(null)
 function openDetail(d) { detailDevice.value = d; detailDrawerVisible.value = true }
-
-// === 位置 dialog (查看模式) ===
-const locationDialogVisible = ref(false)
-const locationDialogDevice = ref(null)
-function openLocationDialog(d) {
-  locationDialogDevice.value = d
-  locationDialogVisible.value = true
-}
 
 // === 删除确认 (单条 + 批量) ===
 const deleteConfirmVisible = ref(false)
