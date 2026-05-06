@@ -30,7 +30,6 @@ const routes = [
       { path: 'pending-devices', redirect: () => ({ path: '/devices', query: { tab: 'stranger' } }) },
       { path: 'trajectory', name: 'Trajectory', component: () => import('../views/Trajectory.vue'), meta: { title: '历史轨迹' } },
       { path: 'device-bindings', name: 'DeviceBindings', component: () => import('../views/DeviceBindings.vue'), meta: { title: '设备绑定' } },
-      { path: 'personnel', name: 'Personnel', component: () => import('../views/Personnel.vue'), meta: { title: '人员管理' } },
       { path: 'map', name: 'MapView', component: () => import('../views/MapView.vue'), meta: { title: '设备/人员地图' } },
       { path: 'map-management', name: 'MapManagement', component: () => import('../views/MapManagement.vue'), meta: { title: '区域管理' } },
       { path: 'patrol-routes', name: 'PatrolRoutes', component: () => import('../views/PatrolRoutes.vue'), meta: { title: '巡更点位/路线' } },
