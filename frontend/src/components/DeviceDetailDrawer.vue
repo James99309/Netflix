@@ -597,12 +597,16 @@ function handleEdit() { emit('edit', props.device); emit('update:visible', false
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 24px;
+}
+/* NfTabs header 自管左右 padding (原由 wrap 提供) */
+.drawer-body-wrap :deep(.nf-tabs-header) {
+  padding-left: 24px;
+  padding-right: 24px;
 }
 .tab-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 0 20px;
+  padding: 12px 24px 20px;
   min-height: 0;
 }
 

@@ -195,9 +195,10 @@
               <td class="col-ble-major mono muted" v-if="supportsBleColumns">{{ d.major ?? '—' }}</td>
               <td class="col-ble-minor mono muted" v-if="supportsBleColumns">{{ d.minor ?? '—' }}</td>
               <td class="col-status" v-if="supportsStatusColumns">
-                <span class="status-badge" :class="d.status">{{ STATUS_LABELS[d.status] || d.status }}</span>
+                <span v-if="deviceSupportsStatus(d)" class="status-badge" :class="d.status">{{ STATUS_LABELS[d.status] || d.status }}</span>
+                <span v-else class="muted">—</span>
               </td>
-              <td class="col-last-seen mono muted" v-if="supportsStatusColumns">{{ formatTime(d.last_seen_at) }}</td>
+              <td class="col-last-seen mono muted" v-if="supportsStatusColumns">{{ deviceSupportsStatus(d) ? formatTime(d.last_seen_at) : '—' }}</td>
               <td class="col-ops">
                 <button class="action-link" @click="openDetail(d)">详情</button>
                 <button class="action-link" @click="openDeviceDialog(d)">编辑</button>
@@ -464,6 +465,13 @@ const currentTypeProducts = computed(() => {
 })
 function _typeSupports(cap) {
   return currentTypeProducts.value.some(p => Array.isArray(p.capabilities) && p.capabilities.includes(cap))
+}
+// 行级判定: 该设备 (按其产品) 是否支持 remote_control / alarm_report
+function deviceSupportsStatus(d) {
+  if (!d || !d.product_type_id) return false
+  const p = (cachedProductTypes.value || []).find(p => p.id === d.product_type_id)
+  if (!p || !Array.isArray(p.capabilities)) return false
+  return p.capabilities.includes('remote_control') || p.capabilities.includes('alarm_report')
 }
 const supportsBleColumns = computed(() => _typeSupports('ble_beacon'))
 const supportsStatusColumns = computed(() => filters.type === '' || _typeSupports('remote_control') || _typeSupports('alarm_report'))
@@ -1136,6 +1144,7 @@ onMounted(async () => {
   border-bottom: 1px solid var(--border-light);
   margin: 0 0 12px;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
 }
 .type-tab {
