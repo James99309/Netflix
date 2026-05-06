@@ -586,6 +586,14 @@ const capabilityOptions = computed(() => {
   })
 })
 
+// 切 tab 时, 自动清理已选但不属于新 tab 范围的能力码 (保留交集)
+// 体感: 用户切 tab 无需手动取消 chip, 仍命中的能力保留
+watch(() => filters.type, () => {
+  if (!filters.capabilities.length) return
+  const validCodes = new Set(capabilityOptions.value.map(o => o.value))
+  filters.capabilities = filters.capabilities.filter(c => validCodes.has(c))
+})
+
 function onSystemFilterChange() { loadDevices() }
 
 function getCapName(code) {
