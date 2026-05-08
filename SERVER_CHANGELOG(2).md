@@ -14,6 +14,94 @@
 
 ---
 
+## 2026-05-07 楼层渲染策略 (B+A+A+C) + 标定页一锅 (1 commit 506c8f0, 截图驱动 ~25 轮迭代)
+
+**抓手**: 用户截图驱动. 一天内完成 楼层图纸 PDF→SVG/PNG 双输出 + 智能阈值切换 + 标定页 marker 视觉/交互 + 数据持久化 + IconResource 联动 等多模块修复. 单 repo (Netflex), 1 个大 commit + 1 个 changelog commit.
+
+**前置**: 上一天 (5/6) 设备/能力字典/陌生访问 收口 (commit 733e6cd) 已归档.
+
+### 顶层抓手 (按主题归类)
+
+#### 主题 1: 楼层图纸渲染策略 (B+A+A+C 决策, 用户拍板)
+- 用户截图: B2F 标定时图纸纯白 (无线条) + 6F 标定卡顿
+- **B**: PNG 长边 2400px (平衡清晰/体积, 1-2MB)
+- **A**: 切换按钮放视口右下 (跟缩放按钮一组)
+- **A**: B2F 显示问题 S1 一起修 (vector-effect 注入)
+- **C**: 智能阈值 (<2MB 矢量/2-10MB 可切/>10MB 默认位图)
+
+技术修复:
+- `pdf_to_svg.py`: hairline 兜底 (`stroke-width="0"` → `0.5`) + `<style>vector-effect:non-scaling-stroke</style>` 注入. 修 PyMuPDF 输出的 path 用 `transform="matrix(0,-.03,...)"` 缩 0.03×, stroke 跟着缩到 0.015px 全透明 — vector-effect 让 stroke 不随 transform 缩放
+- `pdf_to_png.py` 新建: PyMuPDF `get_pixmap(zoom=2400/longer_side)` 输出 PNG (alpha=False 白底)
+- `image.py`: 同时输出 SVG + PNG, 写 `preview_path` / `svg_size` / `image_strategy` 字段
+- Floor 模型 + DB 加 3 字段 + alignment_locked (4 字段)
+- `GET /api/floors/{id}/preview` API
+- 前端 `floorImgUrl(floorId)` helper + `effectiveMapMode` 智能选择
+- Step 1 Eye 预览永远 PNG; Step 2/3/4/5 + FloorCalib `:icon-reload-key` prop + `cycleMapMode` 三态切换 (智能/矢量/位图)
+- `floor.image_width` 替代 `img.naturalWidth` (PNG 2400 / SVG 842 自然 size 不一致 → Step 3 上下层对齐 size 错位修)
+- 容器棋盘格 → 白底 (.scale-viewer/.preview-canvas/.canvas-container, MapView 不动)
+- 一次性脚本: 8 张 area_10 SVG vector-effect 注入 + 生 PNG (2400×1696, 123-266 KB) + 写 DB (svg_size 列实测 6F=46.7MB, B2F=1.7MB)
+
+#### 主题 2: 楼层 Wizard 数据保存 (退出/进入 全字段保留)
+- 用户痛点: 退出 wizard 后再进, Step 2 比例尺保留但 Step 3 锁定状态丢, 业态丢, Step 4 选框丢
+- 后端 `PUT /api/floors` 加接住 5 字段:
+  - `use_type` (业态)
+  - `pivot_anchor` (Step 3 第二对齐点)
+  - `align_offset_abs` (绝对偏移)
+  - `align_ref_floor_id` (参考层)
+  - `alignment_locked` (锁定状态, 新加 BOOL 列)
+- 前端 `onCancel` 改 async, 退出前调 `persistBasisData/persistAllAlignments/persistAllCrops`
+- `loadExistingFloors` 还原 `use_type` / `pivot_anchor` / `alignment_locked` 到 reactive maps
+- Step 4 `.floor-side-list-sm` 加 `flex: 1 + overflow-y: auto` (之前 `max-height: 240px + flex: 0 0 auto` 卡 4 张, 8 张全显)
+
+#### 主题 3: 设备 Marker 视觉/交互一锅 (FloorCalibrationView)
+- 双击设备 → 点画布无落点 (drag.mode='list-to-canvas' 被 onCanvasPointerDown 覆盖成 'pan' → idle return) — 加 `if (drag.mode === 'list-to-canvas') return` 守卫
+- 选中态蓝色巨圆 (38×38 ::before 在 stage 5x scale 下变 200px+) — `--inv-scale` CSS var + `transform: scale(var(--inv-scale))` 反向缩, 后续连同 ::before 移除 (clip-path 裁掉)
+- marker hit area 38×38 矩形覆盖相邻设备 — `clip-path: circle(50%)` 圆形 hit (角落 pointer events 透传)
+- 缩放后 hit area 跟视觉不一致 (5x 时 hit 190px 但视觉 38px) — `.marker` 整体 inline `transform: translate(-50%,-50%) scale(1/view.scale)`, marker-inner 简化 (parent 已 inverse-scale)
+- 位置描述文字不显示 (clip-path 把子元素 marker-note 也裁了) — 移出 .marker 容器, `<template v-for>` 包 `<div v-if>` 单独 absolute, `markerNoteOuterStyle(m)` 跟图标位置一致 inverse-scale
+- v-for + v-if 同元素 (Vue 3 `m` 在 v-if 阶段未定义) → **整个组件 runtime 崩白屏**, 拆 `<template v-for>` + 内嵌 `<div v-if>`
+- ESC 键取消落图 (`startListTapDrag`/`startAssetTapDrag` 注册 `_onTapDragEsc` keydown listener, 触发 `cancelTapDrag` 清状态 + 移除所有 listener)
+- 双击已标定设备屏蔽 (`onListItemDblClick` 加 `if (d._calibrated) return` + toast)
+- 右键 [修改位置描述] → [位置描述] 文案; `window.prompt()` 改用 confirm 卡 (`action='edit-desc'`); `name` `<input>` 改 `<span>` 只读; saveConfirm 'edit-desc' 分支只 PUT location_desc
+
+#### 主题 4: IconResource 管理 (创建/编辑/联动)
+- 用户痛点: 通信射频类目下创建双工器图标关联产品类型 → 设备列表/图纸用默认图标 (没生效)
+- POST `/api/icon-assets` **不接** `product_type_id` form 字段 → 加 form 接收 + 跟 PUT 一致的反向绑定逻辑 (`ProductType.icon_asset_id`)
+- `IconAsset.to_dict` **不返** `product_type_id` → 反向 query `ProductType` 加上 (编辑时回填正确选中)
+- IconManagerDrawer 改完图标 → 设备列表/图纸不实时刷新 → DeviceMapView 加 `@changed="onIconResourceChanged"` 调 `loadDevices()` + `iconReloadKey++`
+- `iconReloadKey` 刚开始用 `:key` remount FloorCalibrationView, 但 IconManagerDrawer 也加了 `:key` → IconManagerDrawer remount 后 `watch(visible)` 不触发 (immediate=false), loadAll 不调, 抽屉显示空 → 撤销 IconManagerDrawer 的 :key, FloorCalibrationView 改 `iconReloadKey` prop + watch 触发 `loadDevices` (保留 selectedFloorId, 不破坏当前楼层选择)
+- 使用数量只显示 `building_marker_count` → 改显示 `pt_count + bm_count` 之和
+
+#### 主题 5: UI / Layout 细节
+- 设备视角列表无垂直滚动也无分页器 — 自定义分页器 `<button>上一页</button>` 替换为标准 `NfPagination` (`«‹ [1] 2 3 ›»  每页 15`); `pageSize` 改 `ref(15)`; `.device-pagination` 用 `position: sticky; bottom: 0` 始终贴底; sticky thead
+- 修改密码点保存后强跳 `/my-project/overview` (不回原页) — 改 `router.back()` (与 `goBack` 一致), fallback 时才 push
+
+### 用户原则沉淀
+
+- `memory/project_floor_image_strategy.md` (新增): SVG+PNG 双输出方案 + 智能阈值, 后期机场/会展级 (PDF>5MB) 必做瓦片化 (PyMuPDF + gdal2tiles + Leaflet, 1-2 周, 占坑字段 image_strategy='tiles' 已加)
+
+### 部署链路 (host=container=curl 全程验证)
+
+- 后端: 多次 docker cp app/. + restart, host 改代码后必须 docker cp (容器代码 baked-in, 只 uploads 是挂载)
+- 前端: 多次 build (node:20-slim docker run) + dist docker cp, 最后 commit 时 dist hash 实时 ~30 个 MapManagement bundle (累积旧版未删, 后续可清)
+- DB 迁移: alignment_locked + preview_path + image_strategy + svg_size 列加完, 自动迁移在 floors 块 (一次手工 ALTER 兜底因 _auto_migrate 中途 NameError)
+
+### 复盘要点
+
+1. **PyMuPDF SVG 输出陷阱**: stroke-width=0 不绘制 + path transform 0.03× 让 stroke 跟着缩 — 一行 vector-effect CSS 标准属性兜底, 比每条 path 加属性轻 (但要内联在 `<svg>` 后立刻插, 不能在 `<defs>` 后, 因为有的 PDF 转出来没 defs)
+2. **CSS clip-path 副作用**: 修了 hit area 圆形, 但**裁掉所有子元素**, marker-note 完全不显示 — 提醒后续: 用 clip-path 时检查所有子元素位置, 必要时把溢出元素 (徽章/标注) 移出容器单独定位
+3. **Vue 3 v-for + v-if 同元素**: v-if 优先级高, `m` 未定义 → ReferenceError → **整个组件白屏** (而不是单元素丢失). 标准模式 `<template v-for>` 包 `<div v-if>`. 这次教训: build pass 不等于 runtime OK
+4. **SPA chunk 缓存**: 部署后用户必须**硬刷** (Ctrl+Shift+R) 才拿新 chunk. 已加到验收路径标准说法. 后续 memory 补一条规范?
+5. **keep-alive 误用**: 用户说"返回时保留页面" 我以为是状态保留, 加了 keep-alive (cache state), 用户说"不要影响数据刷新" → 撤销, 改用 `router.back()`. 教训: "保留页面" ≠ "保留状态"
+6. **`:key` 强制 remount 副作用**: IconManagerDrawer 加 :key 后 `watch(visible)` 不触发 (immediate=false), 抽屉空白. 教训: remount 跟数据加载入口绑定, 检查 watch 是否依赖 visible 切换
+
+### Sprint 收口标识
+
+- 1 commit 506c8f0 + 1 docs commit (本文)
+- 双输出 + 智能切换 + marker 交互 + 数据持久化 + IconResource 联动 + 路由返回 全部交付
+- 瓦片化方案 已沉淀 memory, 等用户场景 (机场/会展) 触发再启动
+- 下一阶段: 等用户驱动
+
 ## 2026-05-06 设备模块 / 能力字典 / 陌生访问 — 23 commits 一锅 (6da8e29→29b748c, edge 8a5b71a)
 
 **抓手**: 用户截图驱动整理. 一天内完成 设备白名单 UI 重构 + 能力字典升级到用户线下 16 项规范 + 信道机/对讲机 ID 字段双轨 + 详情页 6 项整改 + 陌生访问 屏蔽改造 + UI 滚动条/IP 等细节修复. 共触及 双 repo (Netflex 22 commits + edge-gateway 1 commit).
