@@ -250,8 +250,8 @@
                       <td class="td-fmt"><span class="fmt-chip">{{ asset.file_format }}</span></td>
                       <td class="td-usage">
                         <span class="usage-num"
-                              :title="`此图标在地图中被添加了 ${usageMap[asset.id]?.building_marker_count || 0} 个`">
-                          {{ usageMap[asset.id]?.building_marker_count || 0 }}
+                              :title="`产品类型 ${usageMap[asset.id]?.product_type_count || 0} + 建筑标识物 ${usageMap[asset.id]?.building_marker_count || 0}`">
+                          {{ (usageMap[asset.id]?.product_type_count || 0) + (usageMap[asset.id]?.building_marker_count || 0) }}
                         </span>
                       </td>
                       <td class="td-actions">
@@ -428,7 +428,7 @@ function sortAssetsBy(field) {
 }
 
 function _assetSortKey(a) {
-  if (assetSortBy.value === 'usage') return usageMap.value[a.id]?.building_marker_count || 0
+  if (assetSortBy.value === 'usage') return (usageMap.value[a.id]?.product_type_count || 0) + (usageMap.value[a.id]?.building_marker_count || 0)
   if (assetSortBy.value === 'file_format') return (a.file_format || '').toLowerCase()
   return (a.name || '').toLowerCase()
 }

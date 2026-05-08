@@ -46,6 +46,13 @@ class IconAsset(db.Model):
             "is_active": self.is_active,
             "notes": self.notes,
         }
+        # 反向查关联的 ProductType (单选)
+        try:
+            from app.models.device import ProductType
+            pt = ProductType.query.filter_by(icon_asset_id=self.id).first()
+            d["product_type_id"] = pt.id if pt else None
+        except Exception:
+            d["product_type_id"] = None
         if include_category and self.category:
             d["category"] = self.category.to_dict()
         return d

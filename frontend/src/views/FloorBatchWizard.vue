@@ -280,6 +280,14 @@
               <button class="btn-icon" @click="zoomScale(1.25)" title="放大"><Plus :size="14" /></button>
               <button class="btn-icon" @click="zoomScale(1 / 1.25)" title="缩小"><Minus :size="14" /></button>
               <button class="btn-icon" @click="fitToView" title="适应窗口"><Maximize2 :size="14" /></button>
+              <button v-if="showMapModeToggle"
+                      class="btn-icon mode-btn"
+                      :class="{ 'mode-raster': mapMode === 'raster', 'mode-vector': mapMode === 'vector' }"
+                      @click="cycleMapMode"
+                      :title="mapModeBadge.title">
+                <Layers :size="14" />
+                <span class="mode-label">{{ mapModeBadge.label }}</span>
+              </button>
               <span class="zoom-pct mono sm">{{ Math.round(stageScale * 100) }}%</span>
             </div>
           </div>
@@ -1208,6 +1216,48 @@ const STEPS = [
 const step = ref(1)
 const floors = ref([])  // 已上传成功的楼层数据 [{id, name, floor_num, image_path, ...}, ...]
 
+// 底图渲染模式 (B+A+A+C 决策)
+// - 'auto': 按 svg_size 智能 (>10MB 默认 raster, 否则 vector)
+// - 'vector': 强制 SVG (精准, 大图卡)
+// - 'raster': 强制 PNG (流畅, 缩放放大像素化)
+const mapMode = ref('auto')
+const SVG_LARGE_THRESHOLD = 10 * 1024 * 1024
+const SVG_HAS_TOGGLE_THRESHOLD = 2 * 1024 * 1024  // <2MB 不显示切换按钮
+
+function effectiveMapMode(floorMeta) {
+  if (!floorMeta) return 'vector'
+  if (mapMode.value !== 'auto') return mapMode.value
+  // auto: 按 svg_size 智能. 没 svg_size 字段 (老数据 / image_type=png) → vector
+  if (floorMeta.image_type === 'png') return 'raster'
+  if (floorMeta.svg_size && floorMeta.svg_size > SVG_LARGE_THRESHOLD) return 'raster'
+  return 'vector'
+}
+
+function floorImgUrl(floorId) {
+  const meta = floors.value.find(f => f.id === floorId)
+  const mode = effectiveMapMode(meta)
+  return mode === 'raster'
+    ? `/api/floors/${floorId}/preview`
+    : `/api/floors/${floorId}/image`
+}
+
+// 切换按钮显隐: 当前 step 涉及的图纸里有任一 svg_size 超阈值, 才显示
+const showMapModeToggle = computed(() => {
+  return floors.value.some(f => f.svg_size && f.svg_size > SVG_HAS_TOGGLE_THRESHOLD)
+})
+
+const mapModeBadge = computed(() => {
+  if (mapMode.value === 'auto') return { label: '智能', title: '智能 (按图纸大小自动选)' }
+  if (mapMode.value === 'vector') return { label: '矢量', title: '矢量 (清晰可缩放, 大图卡)' }
+  return { label: '位图', title: '位图 (流畅, 放大有像素化)' }
+})
+
+function cycleMapMode() {
+  // auto → vector → raster → auto
+  mapMode.value = mapMode.value === 'auto' ? 'vector'
+    : mapMode.value === 'vector' ? 'raster' : 'auto'
+}
+
 // ── Step 1 状态 ──
 const uploads = ref([])     // [{ uid, file, status: 'uploading'|'ok'|'failed', error, parsedName, parsedNum, id, name, floor_num, image_type }]
 let _uidSeq = 0
@@ -1418,6 +1468,14 @@ async function patchFloorField(u, field, val) {
 // ── Step 2: 基准比例尺 + 参考点 ──
 const basisFloorId = ref(null)
 const scaleImgUrl = ref('')
+
+// 切换 mapMode 时重新加载当前 step 的图
+watch(mapMode, () => {
+  if (step.value === 2 && basisFloorId.value) loadBasisImage()
+  else if (step.value === 3 && alignFloorId.value) loadAlignImages()
+  else if (step.value === 4 && cropFloorId.value) loadCropImage()
+  // Step 5 走 lazy reload, 用户切走再切回会重新加载
+})
 const imgNatW = ref(1000)
 const imgNatH = ref(1000)
 const loadingImg = ref(false)
@@ -1495,7 +1553,7 @@ async function loadBasisImage() {
   loadingImg.value = true
   try {
     const token = localStorage.getItem('netflex_token')
-    const resp = await fetch(`/api/floors/${basisFloorId.value}/image`, {
+    const resp = await fetch(floorImgUrl(basisFloorId.value), {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     })
     if (!resp.ok) throw new Error('加载图纸失败')
@@ -1507,8 +1565,10 @@ async function loadBasisImage() {
     await new Promise((res, rej) => {
       img.onload = res; img.onerror = rej; img.src = scaleImgUrl.value
     })
-    imgNatW.value = img.naturalWidth || 1000
-    imgNatH.value = img.naturalHeight || 1000
+    // 优先用 PDF 原始 viewBox (后端 image_width), 防 PNG (2400) 和 SVG (842) 自然 size 差异
+    const _meta = floors.value.find(f => f.id === basisFloorId.value)
+    imgNatW.value = (_meta && _meta.image_width) || img.naturalWidth || 1000
+    imgNatH.value = (_meta && _meta.image_height) || img.naturalHeight || 1000
     await nextTick()
     fitToView()
   } catch (e) {
@@ -1749,7 +1809,7 @@ async function loadCropImage() {
   loadingCrop.value = true
   try {
     const token = localStorage.getItem('netflex_token')
-    const resp = await fetch(`/api/floors/${cropFloorId.value}/image`, {
+    const resp = await fetch(floorImgUrl(cropFloorId.value), {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     })
     if (!resp.ok) throw new Error('加载失败')
@@ -1760,8 +1820,9 @@ async function loadCropImage() {
     await new Promise((res, rej) => {
       img.onload = res; img.onerror = rej; img.src = cropImgUrl.value
     })
-    cropImgW.value = img.naturalWidth || 1000
-    cropImgH.value = img.naturalHeight || 1000
+    const _meta = floors.value.find(f => f.id === cropFloorId.value)
+    cropImgW.value = (_meta && _meta.image_width) || img.naturalWidth || 1000
+    cropImgH.value = (_meta && _meta.image_height) || img.naturalHeight || 1000
     await nextTick()
     cropFitToView()
   } catch (e) {
@@ -2412,30 +2473,31 @@ async function loadAlignImages() {
     const token = localStorage.getItem('netflex_token')
     const headers = token ? { Authorization: `Bearer ${token}` } : {}
     // 1. 当前楼层
-    const r1 = await fetch(`/api/floors/${alignFloorId.value}/image`, { headers })
+    const r1 = await fetch(floorImgUrl(alignFloorId.value), { headers })
     if (!r1.ok) throw new Error('加载当前楼层图纸失败')
     const blob1 = await r1.blob()
     if (alignImgUrl.value) URL.revokeObjectURL(alignImgUrl.value)
     alignImgUrl.value = URL.createObjectURL(blob1)
     const img1 = new Image()
     await new Promise((res, rej) => { img1.onload = res; img1.onerror = rej; img1.src = alignImgUrl.value })
-    alignImgW.value = img1.naturalWidth || 1000
-    alignImgH.value = img1.naturalHeight || 1000
+    const _meta1 = floors.value.find(f => f.id === alignFloorId.value)
+    alignImgW.value = (_meta1 && _meta1.image_width) || img1.naturalWidth || 1000
+    alignImgH.value = (_meta1 && _meta1.image_height) || img1.naturalHeight || 1000
 
     // 2. ref 楼层 (基准 OR 最近 pivot 层)
     const refF = resolveRefFloor(alignFloorId.value)
     if (refF && refF.id !== alignFloorId.value) {
       // 缓存命中: 与上次加载的 ref 楼层一致 → 跳过
       if (alignRefFloorIdLoaded.value !== refF.id) {
-        const r2 = await fetch(`/api/floors/${refF.id}/image`, { headers })
+        const r2 = await fetch(floorImgUrl(refF.id), { headers })
         if (r2.ok) {
           const blob2 = await r2.blob()
           if (alignRefImgUrl.value) URL.revokeObjectURL(alignRefImgUrl.value)
           alignRefImgUrl.value = URL.createObjectURL(blob2)
           const img2 = new Image()
           await new Promise((res, rej) => { img2.onload = res; img2.onerror = rej; img2.src = alignRefImgUrl.value })
-          alignRefImgW.value = img2.naturalWidth || alignImgW.value
-          alignRefImgH.value = img2.naturalHeight || alignImgH.value
+          alignRefImgW.value = (refF && refF.image_width) || img2.naturalWidth || alignImgW.value
+          alignRefImgH.value = (refF && refF.image_height) || img2.naturalHeight || alignImgH.value
           alignRefFloorIdLoaded.value = refF.id
         }
       }
@@ -2791,7 +2853,7 @@ async function loadOverlayImage() {
   try {
     const token = localStorage.getItem('netflex_token')
     const headers = token ? { Authorization: `Bearer ${token}` } : {}
-    const r = await fetch(`/api/floors/${basis.id}/image`, { headers })
+    const r = await fetch(floorImgUrl(basis.id), { headers })
     if (!r.ok) throw new Error('加载基准楼层图纸失败')
     const blob = await r.blob()
     if (posOverlayImgUrl.value) URL.revokeObjectURL(posOverlayImgUrl.value)
@@ -3016,6 +3078,8 @@ async function persistAllAlignments() {
     body.align_offset_abs = resolveAbsoluteOffset(f.id)
     // 兼容: 清掉旧版 align_ref_floor_id
     body.align_ref_floor_id = null
+    // 用户主动锁定状态 (Step 3)
+    body.alignment_locked = confirmedAlignSet.has(f.id)
     if (Object.keys(body).length) tasks.push(api.put(`/api/floors/${f.id}`, body))
   }
   if (tasks.length === 0) return
@@ -3173,7 +3237,7 @@ async function openPreview(u) {
   // 用 fetch 带 Bearer 拉, 转 blob URL (满足后端 auth)
   try {
     const token = localStorage.getItem('netflex_token')
-    const resp = await fetch(`/api/floors/${u.id}/image`, {
+    const resp = await fetch(`/api/floors/${u.id}/preview`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     })
     if (!resp.ok) throw new Error('加载图纸失败')
@@ -3257,6 +3321,7 @@ function loadExistingFloors(existingFloors) {
       image_type: f.image_type,
       original_filename: f.original_filename,
       file_size: f.file_size,
+      use_type: f.use_type || '',  // 还原业态 (Step 1 select v-model 绑定)
     })
     uploads.value.push(u)
     if (!floors.value.find(x => x.id === f.id)) floors.value.push(f)
@@ -3271,6 +3336,14 @@ function loadExistingFloors(existingFloors) {
     if (f.align_offset && (f.align_offset.x !== 0 || f.align_offset.y !== 0)) {
       alignOffsetMap[f.id] = { x: f.align_offset.x, y: f.align_offset.y }
     }
+    // Step 3 第二对齐点 (pivot_anchor) 还原
+    if (f.pivot_anchor) {
+      alignPivotAnchorMap[f.id] = { x: f.pivot_anchor.x, y: f.pivot_anchor.y }
+    }
+    // Step 3 锁定状态还原
+    if (f.alignment_locked) {
+      confirmedAlignSet.add(f.id)
+    }
   }
   // Step 2: 找基准楼层 (is_basis=true), 加载比例尺 + 锚点
   const basis = existingFloors.find(f => f.is_basis)
@@ -3284,9 +3357,20 @@ function loadExistingFloors(existingFloors) {
 }
 
 // ── 退出 / 完成 ──
-function onCancel() {
+async function onCancel() {
   if (floors.value.length) {
     if (!confirm(`已添加 ${floors.value.length} 个楼层. 退出会保留它们 (但可能未完成全部配置). 确定退出?`)) return
+    // 退出前按当前 step 持久化数据 (防 next 按钮没点就退出导致丢失)
+    try {
+      if (step.value >= 2 && pixelsPerMeter.value && anchorPoint.value && basisFloorId.value) {
+        await persistBasisData()
+      }
+      if (step.value >= 3) await persistAllAlignments()
+      if (step.value >= 4) await persistAllCrops()
+    } catch (e) {
+      // 保存失败也允许退出 (避免卡死), 仅日志
+      console.error('exit save failed', e)
+    }
   }
   emit('cancel')
 }
@@ -3539,12 +3623,8 @@ async function onFinish() {
 }
 .scale-viewer {
   position: relative; overflow: hidden;
-  background:
-    linear-gradient(45deg, #e2e8f0 25%, transparent 25%) 0 0/16px 16px,
-    linear-gradient(-45deg, #e2e8f0 25%, transparent 25%) 0 8px/16px 16px,
-    linear-gradient(45deg, transparent 75%, #e2e8f0 75%) 8px -8px/16px 16px,
-    linear-gradient(-45deg, transparent 75%, #e2e8f0 75%) -8px 0/16px 16px,
-    #f8fafc;
+  /* 白底 = 专业纸图感. SVG 本身透明, Step 3 上下层 opacity 调整不受影响 */
+  background: #ffffff;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   cursor: grab;
@@ -3570,6 +3650,17 @@ async function onFinish() {
   font-size: 13px;
   pointer-events: none;
 }
+.mode-btn {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 3px;
+  width: auto !important;
+  padding: 0 8px !important;
+  font-size: 11px;
+}
+.mode-btn.mode-raster { color: #2563eb; border-color: #2563eb; }
+.mode-btn.mode-vector { color: #16a34a; border-color: #16a34a; }
+.mode-label { line-height: 1; }
 .viewer-actions {
   position: absolute; bottom: 12px; right: 12px;
   display: flex; align-items: center; gap: 4px;
@@ -3941,12 +4032,8 @@ async function onFinish() {
 .preview-canvas {
   flex: 1; min-height: 0;
   position: relative; overflow: hidden;
-  background:
-    linear-gradient(45deg, #e2e8f0 25%, transparent 25%) 0 0/20px 20px,
-    linear-gradient(-45deg, #e2e8f0 25%, transparent 25%) 0 10px/20px 20px,
-    linear-gradient(45deg, transparent 75%, #e2e8f0 75%) 10px -10px/20px 20px,
-    linear-gradient(-45deg, transparent 75%, #e2e8f0 75%) -10px 0/20px 20px,
-    #f8fafc;
+  /* 白底 = 专业纸图感 */
+  background: #ffffff;
   cursor: grab;
 }
 .preview-canvas:active { cursor: grabbing; }
@@ -4208,8 +4295,7 @@ async function onFinish() {
   padding: 12px 20px;
 }
 .floor-side-list-sm {
-  flex: 0 0 auto !important;
-  max-height: 240px;
+  /* 撑满父容器, 列表本身可滚动 (基类已有 flex:1 + overflow-y:auto) */
   min-height: 60px;
 }
 .floor-side-list-sm .floor-card {

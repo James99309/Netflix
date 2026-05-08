@@ -75,7 +75,12 @@ async function handleSubmit() {
     // 重新拉 /api/me 确认后端状态
     await auth.fetchMe().catch(() => {})
 
-    router.push('/my-project/overview')
+    // 返回上一页 (用户进来前的页面), 无历史时 fallback
+    if (window.history.length > 1) {
+      router.back()
+    } else {
+      router.push('/my-project/overview')
+    }
   } catch (e) {
     error.value = e.message
   } finally {

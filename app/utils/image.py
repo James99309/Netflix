@@ -2,6 +2,7 @@ import os
 from flask import current_app
 
 from app.utils.pdf_to_svg import pdf_to_svg, PdfConversionError
+from app.utils.pdf_to_png import pdf_to_png, PngConversionError
 
 
 def save_floor_image(floor, file_obj):
@@ -54,10 +55,30 @@ def save_floor_image(floor, file_obj):
         floor.image_type = 'svg'
         floor.image_width = int(info['width'])
         floor.image_height = int(info['height'])
+        # SVG 体积 (前端按此决定默认底图模式: <2MB 矢量, 2-10MB 可切, >10MB 默认位图)
+        try:
+            floor.svg_size = os.path.getsize(svg_full)
+        except OSError:
+            floor.svg_size = None
+        # 同步生成 PNG 预览 (B+A+A+C 决策: 长边 2400px)
+        png_filename = f"{base}.png"
+        png_full = os.path.join(upload_dir, png_filename)
+        try:
+            pdf_to_png(source_full, png_full)
+            floor.preview_path = png_filename
+        except PngConversionError as e:
+            # PNG 失败不影响主流程, 只记日志; 前端 fallback 用 SVG
+            import logging
+            logging.getLogger(__name__).warning('pdf_to_png 失败: %s', e)
+            floor.preview_path = None
+        floor.image_strategy = 'svg'  # 占坑: 'svg'/'png'/'tiles' (后期瓦片化用)
     else:
         # PNG / JPG: image_path 直接指向原始文件
         floor.image_path = source_filename
         floor.image_type = 'png'  # 展示路径都按 'png' 分支 (含 jpg)
+        floor.preview_path = source_filename  # 预览 = 同图
+        floor.image_strategy = 'png'
+        floor.svg_size = None
         try:
             from PIL import Image
             with Image.open(source_full) as img:

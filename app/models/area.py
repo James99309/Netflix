@@ -66,6 +66,9 @@ class Floor(db.Model):
     image_width = db.Column(db.Integer)
     image_height = db.Column(db.Integer)
     image_type = db.Column(db.String(10), default='png')     # 'svg' / 'png' (前端按此分路渲染)
+    preview_path = db.Column(db.String(500))                 # 预览 PNG (B+A+A+C: 长边 2400px); image_type='png' 时同 image_path
+    image_strategy = db.Column(db.String(10), default='svg') # 'svg'/'png'/'tiles' (tiles 占坑, 后期瓦片化)
+    svg_size = db.Column(db.BigInteger)                      # SVG 字节数 (前端按此决定默认底图模式)
     source_path = db.Column(db.String(500))                  # 原始上传文件 (PDF/PNG/JPG)
     source_type = db.Column(db.String(10))                   # 'pdf' / 'png' / 'jpg'
     align_anchor = db.Column(db.JSON)                        # {x, y} 上下层对齐参考点 (图纸像素)
@@ -74,6 +77,7 @@ class Floor(db.Model):
     align_offset_abs = db.Column(db.JSON)                     # {x, y} 相对基准层绝对偏移 [契约 v1] 单位=米 (前端 resolveAbsoluteOffset 用各层 scale 换算后累加)
     use_type = db.Column(db.String(50), nullable=True)        # 业态: 商业/办公/停车场/机房/公寓/大堂/餐饮 等
     pivot_anchor = db.Column(db.JSON)                        # {x, y} 第二对齐点(对齐转换层标记); NULL=普通楼层
+    alignment_locked = db.Column(db.Boolean, default=False, nullable=False)  # Step 3 用户主动"锁定本层对齐" 状态
     crop_polygon = db.Column(db.JSON)                        # [{x,y},...] 选框 (NULL=全图)
     is_basis = db.Column(db.Boolean, default=False, nullable=False)  # 是否为该 area 的基准楼层 (一 area 至多一个 True)
     original_filename = db.Column(db.String(255))            # 用户上传时的原始文件名
@@ -97,6 +101,9 @@ class Floor(db.Model):
             'image_width': self.image_width,
             'image_height': self.image_height,
             'image_type': self.image_type or 'png',
+            'has_preview': bool(self.preview_path),
+            'image_strategy': self.image_strategy or 'svg',
+            'svg_size': self.svg_size,
             'has_source': bool(self.source_path),
             'source_type': self.source_type,
             'align_anchor': self.align_anchor,
@@ -105,6 +112,7 @@ class Floor(db.Model):
             'align_offset_abs': self.align_offset_abs or {'x': 0, 'y': 0},
             'use_type': self.use_type,
             'pivot_anchor': self.pivot_anchor,
+            'alignment_locked': bool(self.alignment_locked),
             'crop_polygon': self.crop_polygon,
             'is_basis': bool(self.is_basis),
             'original_filename': self.original_filename,

@@ -141,17 +141,18 @@
         <div v-else class="empty-state">加载中...</div>
       </div>
 
-      <!-- 分页 -->
-      <div v-if="filteredDevices.length > pageSize" class="pagination">
-        <button :disabled="page <= 1" @click="page--">上一页</button>
-        <span>{{ page }} / {{ totalPages }}</span>
-        <button :disabled="page >= totalPages" @click="page++">下一页</button>
-        <span class="page-total">共 {{ filteredDevices.length }} 条</span>
-      </div>
+      <!-- 分页 (NfPagination 标准) -->
+      <NfPagination
+        v-if="filteredDevices.length > 0"
+        :total="filteredDevices.length"
+        v-model:page="page"
+        v-model:page-size="pageSize"
+        class="device-pagination"
+      />
     </div>
 
     <!-- 模式 A 楼层标定 (T11) -->
-    <FloorCalibrationView v-else-if="mode === 'floor'" :target-floor-id="targetFloorId" :highlight-device-id="highlightDeviceId" @calibrated="onCalibrated" />
+    <FloorCalibrationView v-else-if="mode === 'floor'" :target-floor-id="targetFloorId" :highlight-device-id="highlightDeviceId" :icon-reload-key="iconReloadKey" @calibrated="onCalibrated" />
 
     <!-- 模式 C: 室外标定 (Sprint 2.5: 双 Tab — 设备 / 标识物) -->
     <div v-else-if="mode === 'outdoor'" class="outdoor-mode">
@@ -387,7 +388,7 @@
       </div>
     </div>
 
-    <IconManagerDrawer v-model:visible="iconDrawerOpen" />
+    <IconManagerDrawer v-model:visible="iconDrawerOpen" @changed="onIconResourceChanged" />
     <DeviceLocateDialog ref="locateDlg" :cached-areas="cachedAreas" @saved="onLocateSaved" />
   </div>
 </template>
@@ -397,6 +398,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ChevronDown } from 'lucide-vue-next'
 import { api } from '../api'
 import IconManagerDrawer from '../components/IconManagerDrawer.vue'
+import NfPagination from '../components/NfPagination.vue'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
 import FloorCalibrationView from './FloorCalibrationView.vue'
 import DeviceLocateDialog from '../components/DeviceLocateDialog.vue'
@@ -407,6 +409,12 @@ const mode = ref('floor')
 const targetFloorId = ref(null)
 const highlightDeviceId = ref(null)
 const iconDrawerOpen = ref(false)
+const iconReloadKey = ref(0)
+async function onIconResourceChanged() {
+  // 图标资源变更 → 重拉设备 (含 product_type.icon_asset) 让图纸/列表实时更新
+  await loadDevices()
+  iconReloadKey.value++  // FloorCalibrationView 子组件: 强制 remount 重拉数据
+}
 
 // ── Phase B: 室外 GPS 模式状态 ──
 const cachedAreas = ref([])
@@ -459,7 +467,7 @@ const filterOnline = ref('')
 const filterType = ref('')
 const filterKeyword = ref('')
 const page = ref(1)
-const pageSize = 20
+const pageSize = ref(15)
 const selectedIds = ref([])
 const selectAll = ref(false)
 
@@ -500,11 +508,11 @@ const filteredDevices = computed(() => {
   })
 })
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredDevices.value.length / pageSize)))
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredDevices.value.length / pageSize.value)))
 
 const pagedDevices = computed(() => {
-  const start = (page.value - 1) * pageSize
-  return filteredDevices.value.slice(start, start + pageSize)
+  const start = (page.value - 1) * pageSize.value
+  return filteredDevices.value.slice(start, start + pageSize.value)
 })
 
 function toggleSelectAll() {
@@ -1288,11 +1296,17 @@ onMounted(async () => {
 .refresh-btn:disabled { background: #90CAF9; cursor: not-allowed; }
 
 /* ── 表格 ─────────────────────────────────────── */
-.table-wrap { overflow-x: auto; border: 1px solid var(--border-light, #e0e0e0); border-radius: var(--radius-md, 6px); }
+.table-wrap {
+  overflow: auto;
+  max-height: calc(100vh - 280px);
+  border: 1px solid var(--border-light, #e0e0e0);
+  border-radius: var(--radius-md, 6px);
+}
 .device-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .device-table th, .device-table td {
   padding: 10px 12px; border-bottom: 1px solid var(--border-light, #e0e0e0); text-align: left;
 }
+.device-table thead { position: sticky; top: 0; z-index: 2; }
 .device-table th { background: var(--surface, #f5f5f5); font-weight: 500; color: var(--text, #333); }
 .device-table tbody tr:hover { background: rgba(25,118,210,.03); }
 .device-table tbody tr:last-child td { border-bottom: none; }
@@ -1319,8 +1333,24 @@ onMounted(async () => {
 
 /* ── 分页 ─────────────────────────────────────── */
 .pagination {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg, #fdfaf3);
   display: flex; align-items: center; gap: 8px; justify-content: flex-end;
-  margin-top: 12px; font-size: 13px;
+  margin-top: 12px;
+  padding: 10px 0 6px;
+  border-top: 1px solid var(--border-light, #e0e0e0);
+  font-size: 13px;
+  z-index: 5;
+}
+.device-pagination {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg, #fdfaf3);
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-light, #e0e0e0);
+  z-index: 5;
 }
 .pagination button {
   padding: 4px 12px; border: 1px solid var(--border-light, #e0e0e0);

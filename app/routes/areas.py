@@ -270,6 +270,18 @@ def update_floor(floor_id):
         floor.align_offset = data['align_offset']
     if 'crop_polygon' in data:
         floor.crop_polygon = data['crop_polygon']
+    # 缺失字段补全 (2026-05-07 修): 业态 + Step 3 完整对齐数据
+    if 'use_type' in data:
+        floor.use_type = data['use_type'] or None
+    if 'pivot_anchor' in data:
+        floor.pivot_anchor = data['pivot_anchor']
+    if 'align_offset_abs' in data:
+        floor.align_offset_abs = data['align_offset_abs']
+    if 'align_ref_floor_id' in data:
+        v = data['align_ref_floor_id']
+        floor.align_ref_floor_id = int(v) if v not in (None, '') else None
+    if 'alignment_locked' in data:
+        floor.alignment_locked = bool(data['alignment_locked'])
     if 'is_basis' in data:
         new_v = bool(data['is_basis'])
         if new_v:
@@ -310,6 +322,21 @@ def get_floor_image(floor_id):
     if not floor.image_path:
         abort(404)
     full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], floor.image_path)
+    if not os.path.isfile(full_path):
+        abort(404)
+    return send_file(full_path)
+
+
+@bp.route('/api/floors/<int:floor_id>/preview', methods=['GET'])
+def get_floor_preview(floor_id):
+    """PNG 预览图 (Step 1 Eye 预览 / 业务场景大图位图模式).
+    fallback 到 image_path (image_type=png 时一致).
+    """
+    floor = _get_active_floor_or_404(floor_id)
+    target = floor.preview_path or floor.image_path
+    if not target:
+        abort(404)
+    full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], target)
     if not os.path.isfile(full_path):
         abort(404)
     return send_file(full_path)

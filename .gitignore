@@ -39,3 +39,5 @@ frontend/.vite/
 # OS 产物
 ._*
 Thumbs.db
+uploads/icons/*
+!uploads/icons/.gitkeep

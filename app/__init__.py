@@ -507,6 +507,11 @@ def _auto_migrate():
             ('align_offset_abs',   'JSON'),                       # 相对基准层绝对偏移
             ('use_type',           'VARCHAR(50)'),                 # 业态
             ('pivot_anchor',       'JSON'),                        # 第二对齐点(对齐转换层) {x,y}
+            # 楼层图纸渲染策略 (2026-05-07): SVG + PNG 双输出 + 瓦片化占坑
+            ('preview_path',       'VARCHAR(500)'),                # PNG 预览图路径
+            ('image_strategy',     "VARCHAR(10) DEFAULT 'svg'"),   # 'svg'/'png'/'tiles' (tiles 占坑)
+            ('svg_size',           'BIGINT'),                      # SVG 字节数 (前端阈值用)
+            ('alignment_locked',   'BOOLEAN NOT NULL DEFAULT FALSE'),  # Step 3 用户主动锁定标记
         ]:
             if col_name not in floor_cols:
                 db.session.execute(text(f'ALTER TABLE floors ADD COLUMN {col_name} {col_sql}'))

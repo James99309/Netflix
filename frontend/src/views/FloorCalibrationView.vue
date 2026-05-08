@@ -83,6 +83,14 @@
 
       <button v-if="floor && floor.scale" class="tb-btn" @click="resetView">复位视图</button>
 
+      <button v-if="showMapModeToggle"
+              class="tb-btn map-mode-btn"
+              :class="{ 'mode-raster': mapMode === 'raster', 'mode-vector': mapMode === 'vector' }"
+              @click="cycleMapMode"
+              :title="mapModeBadge.title">
+        底图: {{ mapModeBadge.label }}
+      </button>
+
       <div class="tb-spacer"></div>
 
       <div class="tb-info" v-if="floor && floor.scale">
@@ -264,8 +272,15 @@
                 <IconAssetThumb v-if="m.icon_asset" :asset="m.icon_asset" :size="38" />
                 <span v-else class="marker-fallback">●</span>
               </div>
-              <div v-if="m.location_desc" class="marker-note" :style="bmNoteStyle">{{ m.location_desc }}</div>
             </div>
+            <!-- 位置描述: 单独 absolute (脱离 .marker 父级, 避免 clip-path:circle 裁切) -->
+            <template v-for="m in clustersData.singles" :key="'note-' + m.id">
+              <div
+                v-if="m.location_desc"
+                class="marker-note"
+                :style="markerNoteOuterStyle(m)"
+              >{{ m.location_desc }}</div>
+            </template>
             <!-- Layer C: 聚合 bubbles (点击展开) -->
             <div
               v-for="(c, ci) in clustersData.clusters"
@@ -379,7 +394,7 @@
                 <span>🔒</span> 锁定位置
               </div>
               <div class="ctx-item" @click="onCtxDeviceEditRemark">
-                <span>📝</span> 修改位置描述
+                <span>📝</span> 位置描述
               </div>
               <div class="ctx-item ctx-danger" @click="onCtxCancelDevice">
                 <span>↩️</span> 取消标定
@@ -429,7 +444,7 @@
             @pointerdown.stop
           >
             <h4 class="cc-title">
-              {{ confirm.action === 'create' ? '确认标定' : '更新标定' }}
+              {{ confirm.action === 'create' ? '确认标定' : confirm.action === 'edit-desc' ? '位置描述' : '更新标定' }}
             </h4>
             <div class="cc-row">
               <span class="cc-label">位置</span>
@@ -441,11 +456,11 @@
             </div>
             <div class="cc-row">
               <span class="cc-label">名称</span>
-              <input v-model="confirm.name" class="cc-input" placeholder="设备别名" maxlength="64" />
+              <span>{{ confirm.name || (confirm.device && confirm.device.name) || '-' }}</span>
             </div>
             <div class="cc-row">
               <span class="cc-label">位置描述</span>
-              <input v-model="confirm.location_desc" class="cc-input" placeholder="选填" maxlength="200" />
+              <input v-model="confirm.location_desc" class="cc-input" placeholder="选填" maxlength="200" autofocus />
             </div>
             <div class="cc-actions">
               <button class="cc-btn" @click="cancelConfirm" :disabled="confirmSaving">取消</button>
@@ -500,6 +515,8 @@ const props = defineProps({
   // T13: doCalibrate 跳来时的目标楼层 + 高亮设备 (可选)
   targetFloorId: { type: [Number, null], default: null },
   highlightDeviceId: { type: [Number, null], default: null },
+  // 图标资源变更触发: 父组件 bump 此值 → 子组件重拉 devices + icon assets, 不重置当前楼层选择
+  iconReloadKey: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['calibrated'])
@@ -577,6 +594,53 @@ if (typeof window !== 'undefined') {
   window.addEventListener('keydown', _onFtsEsc)
 }
 const floor = ref(null)             // 当前楼层完整对象
+
+// 底图渲染模式 (B+A+A+C 决策)
+const mapMode = ref('auto')
+const SVG_LARGE_THRESHOLD = 10 * 1024 * 1024
+const SVG_HAS_TOGGLE_THRESHOLD = 2 * 1024 * 1024
+
+function _effectiveMode(f) {
+  if (!f) return 'vector'
+  if (mapMode.value !== 'auto') return mapMode.value
+  if (f.image_type === 'png') return 'raster'
+  if (f.svg_size && f.svg_size > SVG_LARGE_THRESHOLD) return 'raster'
+  return 'vector'
+}
+function _floorImgUrl(f) {
+  if (!f || !f.id) return ''
+  const mode = _effectiveMode(f)
+  return mode === 'raster'
+    ? `/api/floors/${f.id}/preview`
+    : `/api/floors/${f.id}/image`
+}
+const showMapModeToggle = computed(() =>
+  !!(floor.value && floor.value.svg_size && floor.value.svg_size > SVG_HAS_TOGGLE_THRESHOLD)
+)
+const mapModeBadge = computed(() => {
+  if (mapMode.value === 'auto') return { label: '智能', title: '智能 (按图纸大小自动选)' }
+  if (mapMode.value === 'vector') return { label: '矢量', title: '矢量 (清晰可缩放, 大图卡)' }
+  return { label: '位图', title: '位图 (流畅, 放大有像素化)' }
+})
+function cycleMapMode() {
+  mapMode.value = mapMode.value === 'auto' ? 'vector'
+    : mapMode.value === 'vector' ? 'raster' : 'auto'
+}
+
+async function _reloadFloorImage() {
+  if (!floor.value || !floor.value.id || !floor.value.hasFloorPlan) return
+  if (imageUrl.value) {
+    URL.revokeObjectURL(imageUrl.value)
+    imageUrl.value = null
+  }
+  try {
+    const r = await fetch(_floorImgUrl(floor.value), { credentials: 'include' })
+    if (!r.ok) return
+    const blob = await r.blob()
+    imageUrl.value = URL.createObjectURL(blob)
+  } catch (e) { console.error('reload floor image fail', e) }
+}
+watch(mapMode, _reloadFloorImage)
 const imageUrl = ref(null)          // Blob object URL
 const loading = ref(false)
 // 图层显隐 (替代旧 mode + showCalibrated)
@@ -759,10 +823,7 @@ const bmInnerStyle = computed(() => {
   }
 })
 
-// 备注气泡 inverse-scale + 锚点修正
-// marker 容器 layout 38x38 stage, inner 用 transform scale(inv) 让视觉 38px 居中
-// bm-note top 不能用 CSS 100% (= 38 stage = 38×scale visual, 随 zoom 拉远)
-// top 修法: 19 (marker 中心 stage) + 23×inv (inner 视觉半高 19 + gap 4 visual)
+// bm-note (建筑标识物气泡): bm-marker 的 outer 没 inverse-scale, 子元素需要自己 scale 抵消
 const bmNoteStyle = computed(() => {
   const inv = view.scale > 0 ? (1 / view.scale) : 1
   return {
@@ -771,6 +832,24 @@ const bmNoteStyle = computed(() => {
     transformOrigin: 'top center',
   }
 })
+
+// marker-note (设备气泡) — 单独 absolute, 不在 .marker 父级 (避免 clip-path 裁切)
+// 视觉位置: marker 中心下方 (19+4)px gap, 自身 inverse-scale 抵消 stage 缩放
+function markerNoteOuterStyle(m) {
+  if (!floor.value || !floor.value.scale) return {}
+  const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
+  const px = (Number(ip[0]) || 0) * floor.value.scale
+  const py = (Number(ip[1]) || 0) * floor.value.scale
+  const inv = view.scale > 0 ? (1 / view.scale) : 1
+  return {
+    position: 'absolute',
+    left: `${px}px`,
+    top: `${py + (19 + 4) * inv}px`,
+    transform: `translate(-50%, 0) scale(${inv})`,
+    transformOrigin: 'top center',
+    pointerEvents: 'none',
+  }
+}
 
 // 确认卡定位: 落点屏幕坐标 + 偏移, 但靠近右/下边缘时翻转
 const confirmCardStyle = computed(() => {
@@ -841,6 +920,13 @@ async function onFloorChange() {
   }
 }
 
+// 图标资源变更: 重拉设备 + icon 资源, 保留 selectedFloorId 避免地图重置
+watch(() => props.iconReloadKey, async (n, o) => {
+  if (n === o || n === 0) return
+  await loadIconResources()
+  if (selectedFloorId.value) await loadDevices()
+})
+
 async function loadDevices() {
   const pid = projectStore.currentProjectId
   if (!pid) return
@@ -897,20 +983,23 @@ function markerTitle(m) {
 }
 
 function markerImagePxStyle(m) {
-  // marker 中心定位 imagePx, 不再做 inline transform (CSS .marker 静态 translate 处理)
+  // marker 中心定位 imagePx + 反向缩放抵消 stage scale (hit area 视觉一致 38px)
   const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
   const px = (ip[0] || 0) * floor.value.scale
   const py = (ip[1] || 0) * floor.value.scale
-  return { left: px + 'px', top: py + 'px' }
+  const inv = view.scale > 0 ? (1 / view.scale) : 1
+  // 复合 transform: 先反向缩放(以左上为原点), 再 -50%,-50% 居中 (顺序: 后写先应用 — translate 先, scale 后)
+  return {
+    left: px + 'px',
+    top: py + 'px',
+    transform: `translate(-50%, -50%) scale(${inv})`,
+    '--inv-scale': inv,
+  }
 }
 
-// inner element 用 inverse-scale 抵消 stage scale, 视觉 38x38 恒定
-// hit 区跟随 marker layout (38x38) 不变, click 不受 transform 影响
+// inner element 跟随父 marker (父已 inverse-scale), 自己不再缩放
 const markerInnerStyle = computed(() => {
-  const inv = view.scale > 0 ? (1 / view.scale) : 1
   return {
-    transform: `scale(${inv})`,
-    transformOrigin: '50% 50%',
     width: '38px', height: '38px',
     display: 'flex', alignItems: 'center', justifyContent: 'center',
   }
@@ -1048,27 +1137,25 @@ function closeAllPopups() { infoCard.value = null; ctxMenu.value = null }
 // Phase 2/4: 取消标定 + bm-marker 编辑/锁定状态机
 // ============================================================
 
-// 设备 右键 [修改位置描述] — prompt 编辑 location_desc, PUT 更新 + 同步 calibrated[i]
+// 设备 右键 [位置描述] — 弹"确认标定"对话框, 只有位置描述可编辑
 function onCtxDeviceEditRemark() {
   if (!ctxMenu.value || !ctxMenu.value.device) return
   const dev = ctxMenu.value.device
+  const screenX = ctxMenu.value.screenX
+  const screenY = ctxMenu.value.screenY
   ctxMenu.value = null
-  const newDesc = window.prompt('修改位置描述', dev.location_desc || '')
-  if (newDesc === null) return
-  ;(async () => {
-    try {
-      await api.put(`/api/devices/${dev.id}`, { location_desc: newDesc.trim() || null })
-      const idx = calibrated.value.findIndex(x => x.id === dev.id)
-      if (idx >= 0) {
-        calibrated.value[idx] = { ...calibrated.value[idx], location_desc: newDesc.trim() || null }
-      }
-      showToast('位置描述已更新', 'success')
-    } catch (e) {
-      const code = e && e.status ? `[HTTP ${e.status}] ` : ''
-      const msg = (e && e.data && (e.data.message || e.data.error)) || (e && e.message) || String(e)
-      showToast(`修改失败: ${code}${msg}`, 'error')
-    }
-  })()
+  const ip = Array.isArray(dev.indoorPos) ? dev.indoorPos : [dev.indoor_pos_x, dev.indoor_pos_y]
+  confirm.value = {
+    kind: 'device',
+    device: dev,
+    mx: Number(ip[0]) || 0,
+    my: Number(ip[1]) || 0,
+    action: 'edit-desc',  // 仅可改位置描述
+    name: dev.name || '',
+    location_desc: dev.location_desc || '',
+    screenX: screenX || (window.innerWidth / 2),
+    screenY: screenY || (window.innerHeight / 2),
+  }
 }
 
 // 设备模式 — 取消标定 (只清 indoor_pos, 保留 floor_id 归属)
@@ -1290,6 +1377,10 @@ function onListItemClick(d, e) {
 
 function onListItemDblClick(d, e) {
   if (pendingClickTimer) { clearTimeout(pendingClickTimer); pendingClickTimer = null }
+  if (d && d._calibrated) {
+    showToast('该设备已标定, 如需修改请右键 marker (编辑位置/取消标定)', 'info')
+    return
+  }
   startListTapDrag(d, e)
 }
 
@@ -1321,6 +1412,24 @@ function centerOnDevice(d) {
   view.ty = rect.height / 2 - py * view.scale
 }
 
+// ESC 监听: 落图过程中取消 (避免必须先落图再取消的尴尬流程)
+function _onTapDragEsc(e) {
+  if (e.key === 'Escape' && drag.mode === 'list-to-canvas') {
+    cancelTapDrag()
+    showToast('已取消标定', 'info')
+  }
+}
+function cancelTapDrag() {
+  if (drag.mode !== 'list-to-canvas') return
+  drag.mode = 'idle'
+  drag.kind = 'device'
+  drag.device = null
+  drag.asset = null
+  window.removeEventListener('pointermove', onGlobalPointerMove)
+  window.removeEventListener('click', onTapDropOnce, { capture: true })
+  window.removeEventListener('keydown', _onTapDragEsc)
+}
+
 function startListTapDrag(d, e) {
   if (activeListTab.value === 'building_marker') return
   if (!floor.value || !floor.value.scale) return
@@ -1330,6 +1439,7 @@ function startListTapDrag(d, e) {
   drag.device = d
   drag.ghost = { x: e.clientX, y: e.clientY }
   window.addEventListener('pointermove', onGlobalPointerMove)
+  window.addEventListener('keydown', _onTapDragEsc)
   setTimeout(() => {
     window.addEventListener('click', onTapDropOnce, { capture: true, once: true })
   }, 100)
@@ -1343,6 +1453,7 @@ function startAssetTapDrag(asset, e) {
   drag.asset = asset
   drag.ghost = { x: e.clientX, y: e.clientY }
   window.addEventListener('pointermove', onGlobalPointerMove)
+  window.addEventListener('keydown', _onTapDragEsc)
   setTimeout(() => {
     window.addEventListener('click', onTapDropOnce, { capture: true, once: true })
   }, 100)
@@ -1350,6 +1461,7 @@ function startAssetTapDrag(asset, e) {
 
 function onTapDropOnce(e) {
   window.removeEventListener('pointermove', onGlobalPointerMove)
+  window.removeEventListener('keydown', _onTapDragEsc)
   onGlobalPointerUp(e)
 }
 
@@ -1467,17 +1579,33 @@ async function saveConfirm() {
   }
 
   try {
-    const payload = {
-      indoorPos: [c.mx, c.my],
-      floor_id: floor.value.id,
-      area_id: getAreaIdByFloorId(floor.value.id),
-    }
     const newName = (c.name || '').trim()
     const newDesc = (c.location_desc || '').trim()
-    if (newName && newName !== c.device.name) payload.name = newName
-    if (newDesc !== (c.device.location_desc || '')) payload.location_desc = newDesc || null
+    let payload
+    if (c.action === 'edit-desc') {
+      // 仅更新位置描述, 不动坐标和楼层
+      payload = { location_desc: newDesc || null }
+    } else {
+      payload = {
+        indoorPos: [c.mx, c.my],
+        floor_id: floor.value.id,
+        area_id: getAreaIdByFloorId(floor.value.id),
+      }
+      if (newName && newName !== c.device.name) payload.name = newName
+      if (newDesc !== (c.device.location_desc || '')) payload.location_desc = newDesc || null
+    }
     await api.put(`/api/devices/${c.device.id}`, payload)
     // 本地乐观更新
+    if (c.action === 'edit-desc') {
+      const idx = calibrated.value.findIndex(d => d.id === c.device.id)
+      if (idx >= 0) {
+        calibrated.value[idx] = { ...calibrated.value[idx], location_desc: newDesc || null }
+      }
+      confirm.value = null
+      showToast('位置描述已更新', 'success')
+      confirmSaving.value = false
+      return
+    }
     if (c.action === 'create') {
       pending.value = pending.value.filter(d => d.id !== c.device.id)
       const updated = {
@@ -1632,6 +1760,8 @@ function onCanvasWheel(e) {
 function onCanvasPointerDown(e) {
   if (e.button !== 0) return
   if (!floor.value || !floor.value.scale) return
+  // 已处于 list-to-canvas 拖拽 (双击设备/标识物 等待落点), 不要起 pan, 让 click 走 onTapDropOnce
+  if (drag.mode === 'list-to-canvas') return
   // 仅在 container 自身或 stage-wrap 直接子元素 (即图本体) 触发, 不响应 marker
   // marker pointerdown 已 stop, 这里 e.target 不会是 marker
   if (e.target.closest('.marker') || e.target.closest('.confirm-card')) return
@@ -1783,6 +1913,8 @@ watch(() => projectStore.currentProjectId, async () => {
   padding: 5px 12px; border: 1px solid var(--border, #ccd);
   border-radius: 4px; background: #fff; cursor: pointer;
 }
+.map-mode-btn.mode-raster { background: #dbeafe; border-color: #2563eb; color: #1e40af; }
+.map-mode-btn.mode-vector { background: #d1fae5; border-color: #16a34a; color: #14532d; }
 .tb-btn:hover { background: var(--bg-3, #eef2f7); }
 .tb-spacer { flex: 1; }
 .tb-info { color: var(--text-3, #888); font-size: 12px; }
@@ -1848,8 +1980,8 @@ watch(() => projectStore.currentProjectId, async () => {
 /* ── 画布 ──────────────────────────── */
 .canvas-container {
   flex: 1; position: relative; overflow: hidden;
-  background:
-    repeating-linear-gradient(45deg, #f4f4f4 0 8px, #fff 8px 16px);
+  /* 白底 = 专业纸图感 */
+  background: #ffffff;
   cursor: grab;
   touch-action: none;
 }
@@ -1865,10 +1997,11 @@ watch(() => projectStore.currentProjectId, async () => {
 .marker {
   position: absolute;
   width: 38px; height: 38px;
-  transform: translate(-50%, -50%);
+  /* transform 由 markerImagePxStyle inline 提供 (含 translate -50%,-50% + 反向缩放) */
   pointer-events: auto;
   cursor: pointer;
-  /* hit 区 = layout 38x38, 不受 inner scale 影响 */
+  /* hit 区 = 圆形 (跟视觉 IconAssetThumb 圆形一致), 矩形角落透传到下层 marker */
+  clip-path: circle(50%);
 }
 .marker-inner {
   width: 100%; height: 100%;
@@ -2020,17 +2153,7 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   outline: 3px solid var(--primary, #1976D2);
   cursor: move;
 }
-.marker.is-editing::before {
-  content: '✏';
-  position: absolute;
-  top: -10px; right: -10px;
-  width: 16px; height: 16px;
-  background: var(--primary, #1976D2);
-  color: #fff; font-size: 10px;
-  border-radius: 50%;
-  display: flex; align-items: center; justify-content: center;
-  z-index: 1;
-}
+/* 编辑徽章 ::before 已移除: clip-path:circle 会裁掉角落, outline 已提供视觉提示 */
 .marker-info-card {
   position: fixed;
   z-index: 10000;
@@ -2164,6 +2287,8 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   pointer-events: auto;
   cursor: pointer;
   z-index: 5;
+  /* hit 区 = 圆形, 矩形角落不拦截相邻 marker */
+  clip-path: circle(50%);
 }
 .bm-inner {
   width: 100%; height: 100%;

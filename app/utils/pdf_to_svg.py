@@ -57,6 +57,23 @@ def pdf_to_svg(pdf_path: str, svg_path: str) -> dict:
         # text_as_path=True: 文字转成路径, 避免环境字体差异
         svg_text = page.get_svg_image(text_as_path=True)
 
+        # Hairline 兜底: PyMuPDF 把 PDF 的 hairline (stroke-width=0 = 1 设备像素)
+        # 原样输出, 但 SVG 规范里 stroke-width=0 = 不绘制 -> CAD 图全透明.
+        # 替换成 0.5pt (~0.18mm) 让线条可见. 不改其他正常宽度.
+        # 注意: 不在 SVG 里加白底矩形 — Step 3 上下层对齐依赖 SVG 透明.
+        zero_count = svg_text.count('stroke-width="0"')
+        if zero_count > 0:
+            svg_text = svg_text.replace('stroke-width="0"', 'stroke-width="0.5"')
+            log.info('pdf_to_svg hairline 兜底: %s 替换了 %d 条 stroke-width=0', svg_path, zero_count)
+
+        # vector-effect 兜底: PyMuPDF 给 path 加 transform=matrix(0.03×) 缩坐标,
+        # 但 stroke-width 不带 vector-effect, 实际渲染 = stroke × 0.03 ≈ 0.015px (亚像素看不见).
+        # 注入 <style> 让所有几何元素 stroke 不随 transform 缩放 (永远屏幕像素单位).
+        ve_style = '<style>path,line,rect,polyline,polygon,circle,ellipse{vector-effect:non-scaling-stroke}</style>'
+        # 在 <svg ...> 闭合后立刻插入
+        import re as _re
+        svg_text = _re.sub(r'(<svg\b[^>]*>)', r'\1' + ve_style, svg_text, count=1)
+
         # 检测是否含位图 (栅格 PDF 转 SVG 会有 <image> 标签嵌入 base64)
         is_vector = '<image' not in svg_text
 

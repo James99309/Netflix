@@ -54,6 +54,20 @@ def create_asset():
         notes=request.form.get("notes"),
     )
     db.session.add(a)
+    db.session.flush()  # 拿到 a.id 后才能绑 ProductType
+    # 关联 ProductType (单选, 与 PUT 逻辑一致)
+    pt_id = request.form.get("product_type_id")
+    if pt_id and str(pt_id).strip() and str(pt_id).strip().lower() != "null":
+        try:
+            new_pt_id = int(pt_id)
+            ProductType.query.filter_by(icon_asset_id=a.id).update(
+                {"icon_asset_id": None}, synchronize_session=False
+            )
+            ProductType.query.filter_by(id=new_pt_id).update(
+                {"icon_asset_id": a.id}, synchronize_session=False
+            )
+        except (ValueError, TypeError):
+            pass
     db.session.commit()
     return jsonify(a.to_dict()), 201
 
