@@ -658,25 +658,59 @@ function drawAreas() {
 
 function fitMapToAreas() {
   if (!map || polygons.length === 0) return
-  // T3g 终极版: setFitView 立即模式确定理想 zoom (1 帧内被覆盖, 用户看不见) +
-  //            setCenter 带动画偏移到 inner 中心 (单段平滑动画, 不抖)
+  // T3h: 不再用 setFitView (它会立即改变视角导致"跳一下"), 自己算 zoom + center 一次性 setZoomAndCenter
   const W = window.innerWidth
+  const H = window.innerHeight
   const rightCover = panelOpen.value ? Math.round(W * 0.5) : 0
   const leftCover = 72  // 模式切换栏: 56 + 16
-  const offsetX = (rightCover - leftCover) / 2  // panel/侧栏覆盖宽差的一半
+  const padding = 60
 
-  // step 1: 立即 fit 确定 zoom 和中心 (此帧不渲染, 紧接着 setCenter 覆盖)
-  map.setFitView(polygons, true, [120, 120, 120, 120])
-
-  // step 2: 把 map center 移到 "屏幕中心右移 offsetX" 对应的经纬度
-  // 这样 polygon 在新 map 状态下落在屏幕 (W/2 - offsetX, H/2), 即 inner 中心
-  if (Math.abs(offsetX) > 5) {
-    const fitCenter = map.getCenter()
-    const fitPx = map.lngLatToContainer(fitCenter)
-    const targetPx = new window.AMap.Pixel(fitPx.x + offsetX, fitPx.y)
-    const targetLngLat = map.containerToLngLat(targetPx)
-    map.setCenter(targetLngLat, false)  // false = 带动画过渡
+  // 1. 计算所有 polygon 的 bounding box (经纬度)
+  let minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity
+  for (const poly of polygons) {
+    const path = poly.getPath()
+    for (const p of path) {
+      const lng = p?.lng !== undefined ? p.lng : (Array.isArray(p) ? p[0] : null)
+      const lat = p?.lat !== undefined ? p.lat : (Array.isArray(p) ? p[1] : null)
+      if (lng === null || lat === null) continue
+      if (lng < minLng) minLng = lng
+      if (lng > maxLng) maxLng = lng
+      if (lat < minLat) minLat = lat
+      if (lat > maxLat) maxLat = lat
+    }
   }
+  if (!isFinite(minLng)) return
+
+  const centerLng = (minLng + maxLng) / 2
+  const centerLat = (minLat + maxLat) / 2
+  const COS_LAT = Math.cos(centerLat * Math.PI / 180)
+  const METERS_PER_DEG_LNG = 111320 * COS_LAT
+  const METERS_PER_DEG_LAT = 111320
+
+  // 2. polygon 物理尺寸 (米); 单点退化时给 200m 默认尺寸避免 zoom 爆
+  const bboxWidthM = Math.max(200, (maxLng - minLng) * METERS_PER_DEG_LNG)
+  const bboxHeightM = Math.max(200, (maxLat - minLat) * METERS_PER_DEG_LAT)
+
+  // 3. inner viewport 尺寸 (像素)
+  const innerW = Math.max(200, W - rightCover - leftCover - padding * 2)
+  const innerH = Math.max(200, H - padding * 2)
+
+  // 4. 要让 polygon 完整显示, 需要的米/像素分辨率
+  const requiredMpp = Math.max(bboxWidthM / innerW, bboxHeightM / innerH)
+
+  // 5. AMap zoom 公式: mpp = 156543.04 * cos(lat) / 2^zoom
+  let zoom = Math.log2(156543.04 * COS_LAT / requiredMpp)
+  zoom = Math.min(18, Math.max(3, Math.floor(zoom)))
+
+  // 6. 偏移后的 map center: 让 polygon 落在 inner box 中心 (屏幕 W/2 - offsetX)
+  //    将 polygon 中心朝右偏 offsetX 个像素的经纬度量
+  const mppFinal = 156543.04 * COS_LAT / Math.pow(2, zoom)
+  const offsetX = (rightCover - leftCover) / 2
+  const offsetLng = offsetX * mppFinal / METERS_PER_DEG_LNG
+  const targetCenter = [centerLng + offsetLng, centerLat]
+
+  // 7. 一次性带动画过渡 (immediately 省略 = false = 带过渡动画)
+  map.setZoomAndCenter(zoom, targetCenter)
 }
 
 function toggleFullscreen() {
