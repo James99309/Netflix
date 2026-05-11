@@ -256,49 +256,83 @@
             <button class="doc-close" @click="docDrawerOpen = false">×</button>
           </header>
           <div class="doc-body">
-            <h4>评分公式 (设备级)</h4>
-            <pre class="doc-formula">total = 100 × ( 在线 × W_在线
-        + 在线 × (告警 × W_告警 + 参数 × W_参数 + 链路 × W_链路) )</pre>
-            <p>采用 <b>乘性折扣</b>: 设备离线 (在线=0) 时, 告警/参数/链路三维度无意义, 直接不计入扣分, 总分=0.</p>
+            <p class="doc-intro">
+              健康度反映通信系统的整体可用性. 从设备到系统到项目, 逐层聚合得出 <b>0-100</b> 分数, 越接近 100 表示越健康.
+            </p>
 
-            <h4>四维度含义</h4>
+            <h4>一、设备健康度</h4>
+            <p>每台设备的健康度由四个维度综合评估:</p>
+            <table class="doc-table">
+              <thead><tr><th style="width:80px">维度</th><th>含义</th></tr></thead>
+              <tbody>
+                <tr><td><b>在线</b></td><td>设备当前是否正常通信 (在线 / 离线)</td></tr>
+                <tr><td><b>告警</b></td><td>当前未处理告警的数量与严重程度. 告警越多、越严重, 此维度得分越低</td></tr>
+                <tr><td><b>参数</b></td><td>关键运行参数 (功率 / 驻波比 / 温度等) 是否处于正常工作范围</td></tr>
+                <tr><td><b>链路</b></td><td>设备与上下游链路的通信质量, 反映组网整体稳定性</td></tr>
+              </tbody>
+            </table>
+            <pre class="doc-formula">设备评分 = 100 × 在线得分 × ( 在线权重
+                          + 告警得分 × 告警权重
+                          + 参数得分 × 参数权重
+                          + 链路得分 × 链路权重 )</pre>
+            <p>关键规则:</p>
             <ul>
-              <li><b>在线</b>: 设备 effective_status (后期叠加网关在线状态). 取 1 (在线) / 0 (离线).</li>
-              <li><b>告警</b>: 1 - min(1, Σ 严重度权重 / N_max). N_max 默认 3.0. 当前未恢复告警越多扣越多.</li>
-              <li><b>参数</b>: 通用参量 (is_common_metric=true) 中, 落入阈值的比例. 当前由于产品库尚未对接驱动, 此项暂返 1.0.</li>
-              <li><b>链路</b>: 远端机看上游近端机的 effective_status. 一期简化为 1.0.</li>
+              <li>设备<b>离线</b>时, 后三个维度无评估意义, 综合得分直接计为 <b>0</b></li>
+              <li>设备<b>在线</b>时, 各维度按用户配置的权重加权, 得到 0-100 之间的综合得分</li>
+              <li>用户可在"维度权重"区段调整四个维度的重要性, 拖动滑块自动等比分摊, 合计始终保持 100%</li>
             </ul>
 
-            <h4>系统分聚合</h4>
-            <pre class="doc-formula">系统分 = (Σ远端机×0.5 + Σ近端机×0.3 + Σ信道机×0.2) / 加权设备数
-跨频合路器不参与聚合 (决策 13, 独立在大屏右下角显示状态)</pre>
-
-            <h4>项目分聚合</h4>
-            <pre class="doc-formula">项目分 = Σ(系统分 × 系统权重) / Σ系统权重
-系统权重 = 该系统下挂的远端机数</pre>
-
-            <h4>评级</h4>
+            <h4>二、告警严重度权重</h4>
+            <p>告警按严重程度分为四级, 每级有独立的扣分权重 (取值 0-2, 数值越大扣分越多):</p>
             <table class="doc-table">
-              <thead><tr><th>分数区间</th><th>评级</th><th>颜色</th><th>行为</th></tr></thead>
+              <thead><tr><th style="width:80px">级别</th><th>典型场景</th></tr></thead>
+              <tbody>
+                <tr><td><b>严重</b></td><td>设备掉电 / 联网中断等致命故障</td></tr>
+                <tr><td><b>主要</b></td><td>功放电压超限 / 驻波超限 / 过温等需立即处理的故障</td></tr>
+                <tr><td><b>次要</b></td><td>发射功率偏低等影响业务但不致命的异常</td></tr>
+                <tr><td><b>警告</b></td><td>性能轻度异常, 仅供观察</td></tr>
+              </tbody>
+            </table>
+            <p>典型场景: 安全关键业务可将"次要""警告"权重调高, 让轻微问题也及时暴露; 一般运维场景保持默认即可.</p>
+
+            <h4>三、系统健康度</h4>
+            <p>一个系统下挂多台设备 (信道机 / 近端机 / 远端机等), 系统健康度按各类设备分数加权汇总:</p>
+            <pre class="doc-formula">系统评分 = ( 远端机分数 × 0.5
+            + 近端机分数 × 0.3
+            + 信道机分数 × 0.2 )  ÷  加权设备总数</pre>
+            <p>远端机权重最高, 反映其在信号覆盖效果上的关键作用.</p>
+
+            <h4>四、项目健康度</h4>
+            <p>项目含多个系统时, 项目健康度按各系统加权汇总:</p>
+            <pre class="doc-formula">项目评分 = Σ( 系统评分 × 该系统远端机数 ) ÷ Σ 远端机数</pre>
+            <p>下挂远端机数量越多的系统对项目分影响越大.</p>
+            <p><b>跨频合路器</b>作为无源汇合器件, 不参与健康度评估, 在大屏角落独立显示其状态.</p>
+
+            <h4>五、评级与告警</h4>
+            <table class="doc-table">
+              <thead><tr><th>分数</th><th>评级</th><th>颜色</th><th>系统行为</th></tr></thead>
               <tbody>
                 <tr><td>≥ 90</td><td>优秀</td><td><span class="grade-dot" style="background:#22C55E"></span> 绿</td><td>正常</td></tr>
                 <tr><td>75-89</td><td>良好</td><td><span class="grade-dot" style="background:#06B6D4"></span> 青</td><td>正常</td></tr>
-                <tr><td>60-74</td><td>关注</td><td><span class="grade-dot" style="background:#EAB308"></span> 黄</td><td>顶部出现 minor 告警 toast</td></tr>
-                <tr><td>&lt; 60</td><td>异常</td><td><span class="grade-dot" style="background:#EF4444"></span> 红</td><td>自动写一条 major 告警入告警表</td></tr>
+                <tr><td>60-74</td><td>关注</td><td><span class="grade-dot" style="background:#EAB308"></span> 黄</td><td>顶部出现关注提示</td></tr>
+                <tr><td>&lt; 60</td><td>异常</td><td><span class="grade-dot" style="background:#EF4444"></span> 红</td><td>自动生成一条项目级告警事件</td></tr>
               </tbody>
             </table>
+            <p><b>降噪机制:</b> 同一对象连续跌落 (如分数从 70 跌到 50) 在 5 分钟内不会重复告警, 避免告警风暴.</p>
 
-            <h4>规则分层覆盖优先级</h4>
-            <p>同一设备如果同时被多个规则覆盖, 按以下优先级取生效规则:</p>
-            <pre class="doc-formula">绑定系统的规则  >  全局规则 (default-global)</pre>
-            <p>例如: 某设备所属系统已配规则集 A, 同时也存在全局规则 B, 实际算分用 A.</p>
+            <h4>六、规则覆盖优先级</h4>
+            <p>当一台设备被多条规则覆盖时, 按以下优先级取最具体的规则生效:</p>
+            <pre class="doc-formula">绑定该设备所属系统的规则  ﹥  全局规则</pre>
+            <p>例如: 某设备所属系统已配置 "350M 系统规则", 同时存在全局规则, 实际算分使用 "350M 系统规则".</p>
+            <p>全局规则是兜底, 系统规则可针对不同业务场景 (例如不同频段) 单独配置.</p>
 
-            <h4>评估范围 (设备白名单)</h4>
-            <p>每条规则可指定参与评估的设备列表 (按类型筛选 + 多选). 留空则默认所有设备都参与该规则下的评估.</p>
-            <p>典型用法: 试运行新阈值规则时, 仅勾选 1-2 台设备验证, 不影响其他设备的现有评分.</p>
-
-            <h4>降噪</h4>
-            <p>同方向连续跌落 (例如分数从 70 跌到 50) 5 分钟内不重复告警, 避免告警风暴.</p>
+            <h4>七、评估范围</h4>
+            <p>每条规则可通过"评估范围"指定参与评估的设备列表 (按类型筛选 + 多选). 留空表示该规则下所有设备都参与评估.</p>
+            <p>典型用法:</p>
+            <ul>
+              <li><b>试运行:</b> 创建试验规则仅勾选 1-2 台设备验证新阈值, 不影响其他设备的现有评分</li>
+              <li><b>重点覆盖:</b> 仅对关键链路设备 (如核心远端机) 启用更严格的评分规则</li>
+            </ul>
           </div>
         </aside>
       </div>
@@ -767,11 +801,12 @@ onMounted(() => {
   padding: 16px 20px; overflow-y: auto; font-size: 13px; line-height: 1.7;
   flex: 1;
 }
-.doc-body h4 { margin: 16px 0 8px; font-size: 14px; color: #6366f1; }
-.doc-body h4:first-child { margin-top: 0; }
+.doc-body h4 { margin: 20px 0 8px; font-size: 14px; color: #6366f1; border-left: 3px solid #6366f1; padding-left: 8px; }
+.doc-body h4:first-of-type { margin-top: 0; }
 .doc-body p { margin: 0 0 8px; }
 .doc-body ul { padding-left: 20px; margin: 0 0 10px; }
 .doc-body li { margin-bottom: 4px; }
+.doc-intro { background: rgba(99, 102, 241, 0.06); border-radius: 6px; padding: 10px 12px; margin: 0 0 16px; font-size: 13px; line-height: 1.7; }
 .doc-formula {
   background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px;
   padding: 10px 12px; margin: 0 0 10px; font-family: 'JetBrains Mono', Consolas, monospace;
