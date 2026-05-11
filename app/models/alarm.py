@@ -11,6 +11,8 @@ class AlarmCode(db.Model):
     name = db.Column(db.String(100), nullable=False)
     level = db.Column(db.String(10), nullable=False, default='medium')  # critical/high/medium/low
     icon = db.Column(db.String(100))
+    # 2+3 B0 (2026-05-11): 业务类别, 由驱动作者在告警字典里标
+    category = db.Column(db.String(16), nullable=False, default='fault')
 
     def to_dict(self):
         return {
@@ -19,6 +21,7 @@ class AlarmCode(db.Model):
             'name': self.name,
             'level': self.level,
             'icon': self.icon,
+            'category': self.category or 'fault',
         }
 
 
@@ -36,6 +39,8 @@ class Alarm(db.Model):
 
     alarm_name = db.Column(db.String(100))
     system_id = db.Column(db.Integer, nullable=True, default=0)
+    # 2+3 B0 (2026-05-11): 业务类别, 告警落库时由来源/规则决定, 默认 fault
+    category = db.Column(db.String(16), nullable=False, default='fault')
 
     location_desc = db.Column(db.String(200))
     area_id = db.Column(db.Integer, db.ForeignKey('areas.id', ondelete='SET NULL'))
@@ -59,6 +64,7 @@ class Alarm(db.Model):
             'system_id': self.system_id,
             'alarm_type': self.alarm_type,
             'alarm_name': self.alarm_name,
+            'category': self.category or 'fault',
             'alarm_times': self.alarm_times,
             'status': self.status,
             'location_desc': self.location_desc,
@@ -202,6 +208,8 @@ class AlarmRuleTemplateItem(db.Model):
     # 2+3 重构 A (2026-05-11): event=设备主动上报 (现有), parameter=参数实时值超阈值触发 (新)
     trigger_type = db.Column(db.String(16), nullable=False, default='event')
     level = db.Column(db.String(10), nullable=False, default='medium')  # critical/high/medium/low
+    # 2+3 B0 (2026-05-11): 业务类别 (用户配, 决定算分时归到哪一桶)
+    category = db.Column(db.String(16), nullable=False, default='fault')
     threshold = db.Column(db.JSON, nullable=True)
     notify_roles = db.Column(db.JSON, nullable=True)
     enabled = db.Column(db.Boolean, nullable=False, default=True)
@@ -224,6 +232,7 @@ class AlarmRuleTemplateItem(db.Model):
             'alarm_code': self.alarm_code,
             'trigger_type': self.trigger_type or 'event',
             'level': self.level,
+            'category': self.category or 'fault',
             'threshold': self.threshold,
             'notify_roles': self.notify_roles,
             'enabled': bool(self.enabled),

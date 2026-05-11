@@ -1018,6 +1018,18 @@ def _auto_migrate():
             print(f'[migrate] 2+3 A: constraint swap skipped: {_e}')
         print('[migrate] 2+3 A: alarm_rule_template_items.trigger_type added (+constraint swap)')
 
+    # 2+3 重构 B0 (2026-05-11): 业务类别字段地基 — 3 张表加 category
+    # 4 类固化: fault(故障)/performance(性能)/connectivity(连通)/environment(环境)
+    # 默认 'fault' 向后兼容, 现有记录全部归到故障类
+    for _tbl in ("alarm_codes", "alarm_rule_template_items", "alarms"):
+        _cols = [c["name"] for c in inspect(db.engine).get_columns(_tbl)]
+        if "category" not in _cols:
+            db.session.execute(text(
+                f"ALTER TABLE {_tbl} ADD COLUMN category VARCHAR(16) NOT NULL DEFAULT 'fault'"
+            ))
+            db.session.commit()
+            print(f'[migrate] 2+3 B0: {_tbl}.category added (default fault)')
+
     # 补差 (2026-05-11): product_types.driver_version_id → 启用健康度参数维度算法
     pt_cols_for_drv = [c["name"] for c in inspect(db.engine).get_columns("product_types")]
     if "driver_version_id" not in pt_cols_for_drv:
