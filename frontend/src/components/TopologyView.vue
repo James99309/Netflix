@@ -80,13 +80,15 @@ const STATUS_RING = {
   online:  '#22c55e',  // 正常绿
 }
 
+const GRID_SIZE = 16
+
 function initGraph() {
   if (!graphEl.value || graph) return
   graph = new Graph({
     container: graphEl.value,
     autoResize: true,
     grid: {
-      size: 16,
+      size: GRID_SIZE,
       visible: true,
       type: 'dot',
       args: { color: 'rgba(255,255,255,0.06)', thickness: 1 },
@@ -101,8 +103,20 @@ function initGraph() {
       maxScale: 3,
     },
     connecting: { allowBlank: false, allowLoop: false, allowMulti: false },
+    // T2.1: 拖动过程平滑(不 snap), 松手时再吸附 grid
+    translating: { restrict: false },
   })
   graph.use(new Snapline({ sharp: true }))
+
+  // T2.1: 节点拖动结束 → snap 到最近 grid 点
+  graph.on('node:moved', ({ node }) => {
+    const pos = node.position()
+    const sx = Math.round(pos.x / GRID_SIZE) * GRID_SIZE
+    const sy = Math.round(pos.y / GRID_SIZE) * GRID_SIZE
+    if (sx !== pos.x || sy !== pos.y) {
+      node.position(sx, sy, { silent: false })
+    }
+  })
 }
 
 function zoomToFit() {
@@ -157,21 +171,21 @@ function renderToGraph() {
       shape: 'rect',
       x: n.grid_x,
       y: n.grid_y,
-      width: 130,
-      height: 64,
+      width: 96,
+      height: 48,
       attrs: {
         body: {
-          fill: 'rgba(15, 20, 36, 0.9)',
+          fill: 'rgba(15, 20, 36, 0.92)',
           stroke: ringColor,
-          strokeWidth: 2,
-          rx: 10,
-          ry: 10,
+          strokeWidth: 1.5,
+          rx: 8,
+          ry: 8,
         },
         label: {
           text: `${style.label} · ${labelName}`,
           fill: '#e5e7eb',
-          fontSize: 12,
-          textWrap: { width: 110, height: 50, ellipsis: true, breakWord: true },
+          fontSize: 11,
+          textWrap: { width: 84, height: 38, ellipsis: true, breakWord: true },
         },
       },
       data: { dbId: n.id, deviceId: n.device_id, typeName, statusKey },
