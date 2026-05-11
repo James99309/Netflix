@@ -16,10 +16,11 @@
         <span v-if="canvas" class="topo-meta">v{{ canvas.version }} · {{ nodes.length }} 节点 · {{ links.length }} 连线</span>
       </div>
       <div class="topo-actions">
-        <button class="topo-btn" disabled title="T2 实现">
-          <Wand2 :size="14" /> 自动布局
+        <button class="topo-btn primary" @click="autoLayout" :disabled="layouting"
+                :title="'根据系统/产品库自动生成节点 + 连线'">
+          <Wand2 :size="14" /> {{ layouting ? '生成中…' : '自动布局' }}
         </button>
-        <button class="topo-btn" disabled title="T2 实现">
+        <button class="topo-btn" disabled title="T3 实现">
           <Plus :size="14" /> 添加节点
         </button>
         <button class="topo-btn" @click="zoomToFit" title="适配视野">
@@ -59,6 +60,25 @@ const canvas = ref(null)
 const nodes = ref([])
 const links = ref([])
 const loaded = ref(false)
+const layouting = ref(false)
+const deviceMap = ref({})  // device_id → device info (拉一次 /api/devices 缓存)
+
+// 设备类型 → 节点配色 / 简称
+const TYPE_STYLE = {
+  '信道机':   { color: '#06b6d4', label: '信道' },
+  '合路器':   { color: '#22c55e', label: '合路' },
+  '分路器':   { color: '#8b5cf6', label: '分路' },
+  '双工器':   { color: '#f59e0b', label: '双工' },
+  '近端机':   { color: '#3b82f6', label: '近端' },
+  '远端机':   { color: '#0ea5e9', label: '远端' },
+  '天线':     { color: '#94a3b8', label: '天线' },
+  '对讲机':   { color: '#a855f7', label: '对讲' },
+}
+const STATUS_RING = {
+  alarm:   '#ef4444',  // 告警红
+  offline: '#94a3b8',  // 离线灰
+  online:  '#22c55e',  // 正常绿
+}
 
 function initGraph() {
   if (!graphEl.value || graph) return
@@ -91,7 +111,91 @@ function zoomToFit() {
     graph.zoomTo(1)
     graph.centerContent()
   } else {
-    graph.zoomToFit({ padding: 40, maxScale: 1.2 })
+    graph.zoomToFit({ padding: 60, maxScale: 1.2 })
+  }
+}
+
+// 拉项目设备列表 → 缓存为 deviceMap (node 渲染需要 device 信息: 名称 / 状态 / 类型)
+async function loadDevices() {
+  if (!props.projectId) return
+  try {
+    const list = await api.get(`/api/devices?project_id=${props.projectId}`)
+    const items = Array.isArray(list) ? list : (list.items || [])
+    const map = {}
+    for (const d of items) map[d.id] = d
+    deviceMap.value = map
+  } catch (e) {
+    deviceMap.value = {}
+  }
+}
+
+function deviceTypeName(device) {
+  return device?.product_type_name || device?.device_type || '设备'
+}
+
+function nodeStatusKey(device) {
+  if (!device) return 'offline'
+  if (device.has_active_alarm) return 'alarm'
+  if (device.is_online || device.status === 'online') return 'online'
+  return 'offline'
+}
+
+// 把 nodes + links 同步到 X6
+function renderToGraph() {
+  if (!graph) return
+  graph.clearCells()
+  // 节点
+  for (const n of nodes.value) {
+    const dev = deviceMap.value[n.device_id]
+    const typeName = deviceTypeName(dev) || ''
+    const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
+    const statusKey = nodeStatusKey(dev)
+    const ringColor = STATUS_RING[statusKey]
+    const labelName = dev?.name || `#${n.id}`
+    graph.addNode({
+      id: `node-${n.id}`,
+      shape: 'rect',
+      x: n.grid_x,
+      y: n.grid_y,
+      width: 130,
+      height: 64,
+      attrs: {
+        body: {
+          fill: 'rgba(15, 20, 36, 0.9)',
+          stroke: ringColor,
+          strokeWidth: 2,
+          rx: 10,
+          ry: 10,
+        },
+        label: {
+          text: `${style.label} · ${labelName}`,
+          fill: '#e5e7eb',
+          fontSize: 12,
+          textWrap: { width: 110, height: 50, ellipsis: true, breakWord: true },
+        },
+      },
+      data: { dbId: n.id, deviceId: n.device_id, typeName, statusKey },
+    })
+  }
+  // 连线
+  for (const lk of links.value) {
+    graph.addEdge({
+      id: `edge-${lk.id}`,
+      source: { cell: `node-${lk.from_node_id}` },
+      target: { cell: `node-${lk.to_node_id}` },
+      attrs: {
+        line: {
+          stroke: '#06b6d4',
+          strokeWidth: 1.5,
+          targetMarker: { name: 'classic', size: 8 },
+        },
+      },
+      data: { dbId: lk.id },
+    })
+  }
+  // 适配视野
+  if (nodes.value.length > 0) {
+    zoomToFit()
   }
 }
 
@@ -108,12 +212,30 @@ async function loadCanvas() {
     links.value = []
   } finally {
     loaded.value = true
+    renderToGraph()
+  }
+}
+
+async function autoLayout() {
+  if (!props.projectId || layouting.value) return
+  layouting.value = true
+  try {
+    const data = await api.post(`/api/topology/canvas/${props.projectId}/auto-layout`, {})
+    canvas.value = data.canvas
+    nodes.value = data.nodes || []
+    links.value = data.links || []
+    renderToGraph()
+  } catch (e) {
+    console.error('auto-layout failed', e)
+  } finally {
+    layouting.value = false
   }
 }
 
 onMounted(async () => {
   await nextTick()
   initGraph()
+  await loadDevices()
   await loadCanvas()
 })
 
@@ -160,6 +282,14 @@ onUnmounted(() => {
   border-color: rgba(6,182,212,0.3);
 }
 .topo-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+.topo-btn.primary {
+  background: linear-gradient(90deg, rgba(6,182,212,0.18), rgba(139,92,246,0.18));
+  color: #06b6d4; border-color: rgba(6,182,212,0.4);
+}
+.topo-btn.primary:hover:not([disabled]) {
+  background: linear-gradient(90deg, rgba(6,182,212,0.28), rgba(139,92,246,0.28));
+  border-color: rgba(6,182,212,0.6);
+}
 
 /* 空态 / loading */
 .topo-empty, .topo-loading {
