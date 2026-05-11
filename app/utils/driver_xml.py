@@ -39,6 +39,31 @@ def _text(el, tag):
     return child.text.strip()
 
 
+def _bool_text(el, tag):
+    """Sprint 1: 读 bool 标签 (true/1/yes -> True, 其余 False, 缺失 False)."""
+    v = _text(el, tag).lower()
+    return v in ('true', '1', 'yes', 'y')
+
+
+def _param_health_thresholds(p):
+    """Sprint 1: 读 <healthDefaultThresholds> 子节点 (greenMin/Max + yellowMin/Max).
+
+    返回 dict (仅含真实出现的子键, float) 或 None (无此节点 / 无有效数字).
+    """
+    holder = p.find('healthDefaultThresholds')
+    if holder is None:
+        return None
+    out = {}
+    for key in ('greenMin', 'greenMax', 'yellowMin', 'yellowMax'):
+        child = holder.find(key)
+        if child is not None and child.text:
+            try:
+                out[key] = float(child.text.strip())
+            except (ValueError, TypeError):
+                pass
+    return out or None
+
+
 def parse_device_xml(xml_path: str) -> dict:
     """解析驱动 XML 清单。文件不存在/非法 XML → ValueError。"""
     path = Path(xml_path)
@@ -72,6 +97,10 @@ def parse_device_xml(xml_path: str) -> dict:
             if not entry['paramCode']:
                 logger.warning('xml_parser: skip <param> with empty paramCode')
                 continue
+            # Sprint 1: 健康度三标签 (不存在则 False/None, 向后兼容老驱动)
+            entry['is_health_metric'] = _bool_text(p, 'healthMetric')
+            entry['is_common_metric'] = _bool_text(p, 'isCommonMetric')
+            entry['health_default_thresholds'] = _param_health_thresholds(p)
             params.append(entry)
 
     alarms = []

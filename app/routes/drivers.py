@@ -356,6 +356,10 @@ def upload_driver():
                     unit=p.get('paramNuit') or None,
                     power_rw=p.get('powerRW') or None,
                     param_type=p.get('type') or None,
+                    # Sprint 1: 健康度元数据 (XML 中 <healthMetric>/<isCommonMetric>/<healthDefaultThresholds>)
+                    is_health_metric=bool(p.get('is_health_metric')),
+                    is_common_metric=bool(p.get('is_common_metric')),
+                    health_default_thresholds=p.get('health_default_thresholds'),
                 ))
             db.session.commit()
         except Exception:
