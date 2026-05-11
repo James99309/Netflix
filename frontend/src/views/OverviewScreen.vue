@@ -74,7 +74,8 @@
                   </button>
                 </div>
               </div>
-              <transition name="page-fade" mode="out-in">
+              <div class="page-container">
+              <transition name="page-fade">
               <div :key="panelPage" class="page-wrap">
               <template v-if="panelPage === 0">
 
@@ -221,6 +222,7 @@
               </template>
               </div>
               </transition>
+              </div>
             </div>
           </div>
         </transition>
@@ -656,21 +658,15 @@ function drawAreas() {
 
 function fitMapToAreas() {
   if (!map || polygons.length === 0) return
-  // T3e 修正: setFitView padding 在 3D 视图下不准, 改成先全屏 fit + panBy 偏移补偿
-  // 1) 用对称小 padding 让 polygon 充分占满视野
-  map.setFitView(polygons, true, [120, 120, 120, 120])
-  // 2) 算面板/侧栏覆盖的可视宽度差, 把地图视野水平偏移让 polygon 落在 inner 中心
+  // T3f 修正: 一步 padding 算法 (避免 setFitView + panBy 两步引起的视觉抖动)
+  // padding 顺序 [top, right, bottom, left]
+  // inner box 中心 = (leftPad + (W - rightPad)) / 2, polygon 居中到此
+  // 我们要 polygon 落在 (面板/侧栏 之外) 的中心: 即 [leftCover+60, W-rightCover-60] 中心
+  // → padding = [60, rightCover+60, 60, leftCover+60]
   const W = window.innerWidth
-  const rightCover = panelOpen.value ? Math.round(W * 0.5) : 0  // 面板宽度 ~50vw
-  const leftCover = 56 + 16  // 模式切换栏宽度 + left
-  const offsetX = (rightCover - leftCover) / 2
-  if (Math.abs(offsetX) > 5) {
-    // panBy 正 x 把地图视野向右移 = 显示内容向左滑 = polygon 视觉向左
-    // 我们要 polygon 从屏幕中心 (W/2) 移到 (leftCover + (W-rightCover-leftCover)/2)
-    // 即 polygon 屏幕坐标 +(W - leftCover - rightCover - W) / 2 = -(leftCover + rightCover)/2 + ...
-    // 简化: polygon 应该向"左"偏 offsetX, 等价 map 视野向"右"平移 offsetX
-    map.panBy(-offsetX, 0)
-  }
+  const rightCover = panelOpen.value ? Math.round(W * 0.5) : 0
+  const leftCover = 72  // 模式切换栏: 56 + 16
+  map.setFitView(polygons, true, [60, rightCover + 60, 60, leftCover + 60])
 }
 
 function toggleFullscreen() {
@@ -762,8 +758,11 @@ onUnmounted(() => {
 }
 
 .content { flex: 1; overflow: hidden; position: relative; }
-.map-wrap { position: absolute; inset: 0; }
-.map-canvas { width: 100%; height: 100%; }
+.map-wrap { position: absolute; inset: 0; contain: layout style; }
+.map-canvas {
+  width: 100%; height: 100%;
+  will-change: transform;  /* T3f: GPU 层, 隔离 transition 重绘 */
+}
 /* T3e: NETFLEX + 健康度 + 项目名 合并卡 (替代顶部 header) */
 .brand-health-card {
   position: absolute; top: 20px; left: 90px; z-index: 10;
@@ -883,9 +882,14 @@ onUnmounted(() => {
   box-shadow: 0 0 8px rgba(6,182,212,0.6);
 }
 
-/* T3e: 轮播分屏容器 */
-.page-wrap {
+/* T3f: 轮播分屏容器 (page-container 固定占位, page-wrap absolute 叠加避免 layout reflow) */
+.page-container {
   flex: 1; min-height: 0;
+  position: relative;
+  contain: layout style;  /* 隔离 layout, 防止 transition 时影响外部 */
+}
+.page-wrap {
+  position: absolute; inset: 0;
   display: flex; flex-direction: column; gap: 16px;
   overflow: hidden;
 }
