@@ -299,7 +299,8 @@
           <div class="form-row">
             <label>告警码 <span class="required">*</span></label>
             <div class="code-select-row">
-              <select v-model="itemDialog.alarm_code" class="form-input" :disabled="itemDialog.editing">
+              <select v-model="itemDialog.alarm_code" class="form-input" :disabled="itemDialog.editing"
+                      @change="onAlarmCodeChange">
                 <option value="">— 选告警码 —</option>
                 <option v-for="c in allAlarmCodes" :key="c.code" :value="c.code">
                   {{ c.code }} · {{ c.name }}
@@ -477,6 +478,15 @@ const availableProductTypeOptions = computed(() => {
 function alarmCodeName(code) {
   const c = allAlarmCodes.value.find(x => x.code === code)
   return c ? c.name : ''
+}
+
+// B1.5: 选告警码时自动同步业务类别 (字典里有 category 就跟着走)
+function onAlarmCodeChange() {
+  const c = allAlarmCodes.value.find(x => x.code === itemDialog.alarm_code)
+  if (c && c.category) {
+    itemDialog.category = c.category
+  }
+  // 字典里没匹配/没 category → 保持用户当前选的 (不强行覆盖)
 }
 
 // 克隆弹窗里的系统选项
