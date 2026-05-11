@@ -188,47 +188,77 @@ def _in_range(val: float, t: dict) -> bool:
 
 
 def _param_score(device: Device, rule_param_thresholds: dict) -> Tuple[float, List[dict]]:
-    """plan 5.1 参数分: 通用参量 (is_common_metric=true) 中阈值内的比例.
+    """plan 5.1 + 反馈 3 (2026-05-11): 参数维度算分.
 
-    阈值优先级: rule_set.param_thresholds[code] > driver_params.health_default_thresholds
-    缺失参量 / 阈值不完整 不计 (避免误扣).
-    
-    依赖: ProductType.driver_version_id 已绑定 (补差 2026-05-11). 未绑 → 返 1.0.
+    rule_param_thresholds 支持两种结构:
+      新格式 (嵌套, 反馈 3): { "<product_type_id>": { "<code>": {greenMin/Max/yellowMin/Max} } }
+        · "出现在字典里" = 参与计算 + 阈值定义 (一举两得)
+      旧格式 (flat, 兼容): { "<code>": {greenMin/Max/yellowMin/Max} }
+        · 仅覆盖阈值, 参与列表回退驱动 XML is_common_metric=true
+
+    降级链:
+      1. 嵌套命中该 type → 用字典 keys 作参与列表 + 嵌套阈值
+      2. flat 命中 code → 用 flat 阈值, 参与列表回退驱动默认
+      3. 都未配 → 驱动 XML <isCommonMetric> 兜底
     """
     if not device.device_type_id:
         return (1.0, [])
     pt = db.session.query(ProductType).get(device.device_type_id)
     if pt is None or not pt.driver_version_id:
-        return (1.0, [])  # 未绑驱动 → 跳过, 不扣分
+        return (1.0, [])
 
     from app.models.driver import DriverParam
-    common_params = (
+    pt_id_str = str(pt.id)
+
+    rule_for_type = (rule_param_thresholds or {}).get(pt_id_str)
+    is_nested = isinstance(rule_for_type, dict) and bool(rule_for_type)
+
+    if is_nested:
+        participating_codes = set(rule_for_type.keys())
+    else:
+        defaults = (
+            db.session.query(DriverParam)
+            .filter(
+                DriverParam.driver_version_id == pt.driver_version_id,
+                DriverParam.is_common_metric.is_(True),
+            )
+            .all()
+        )
+        participating_codes = {p.param_code for p in defaults}
+
+    if not participating_codes:
+        return (1.0, [])
+
+    all_params = (
         db.session.query(DriverParam)
         .filter(
             DriverParam.driver_version_id == pt.driver_version_id,
-            DriverParam.is_common_metric.is_(True),
+            DriverParam.param_code.in_(participating_codes),
         )
         .all()
     )
-    if not common_params:
-        return (1.0, [])
 
     store = get_telemetry_store()
     total = 0
     in_range = 0
     issues: List[dict] = []
-    for p in common_params:
+    for p in all_params:
         latest = store.latest(device.id, p.param_code)
         if latest is None:
             continue
         _, val = latest
-        thresholds = (
-            rule_param_thresholds.get(p.param_code)
-            or p.health_default_thresholds
-            or None
-        )
+        # 阈值优先级: 嵌套 > flat (旧) > 驱动 XML 默认
+        thresholds = None
+        if is_nested:
+            thresholds = rule_for_type.get(p.param_code)
         if not thresholds:
-            continue  # 无默认阈值且规则未覆盖 → 不计入
+            flat = (rule_param_thresholds or {}).get(p.param_code)
+            if isinstance(flat, dict):
+                thresholds = flat
+        if not thresholds:
+            thresholds = p.health_default_thresholds
+        if not thresholds:
+            continue
         if _in_range(val, thresholds):
             in_range += 1
         else:

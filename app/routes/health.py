@@ -122,6 +122,71 @@ def update_rule(rid: int):
     return jsonify(rule.to_dict())
 
 
+@bp.route('/api/health-rules/<int:rid>/applicable-params', methods=['GET'])
+@login_required
+def applicable_params(rid: int):
+    """反馈 3: 列出该规则可勾选的参量集 (按 ProductType 分组).
+
+    取规则适用范围 (scope=global → 所有绑驱动的 ProductType,
+         scope=system → 该系统下设备的 ProductType 去重) 内每个型号的所有 DriverParam.
+    """
+    rule = db.session.get(HealthRuleSet, rid)
+    if rule is None or not rule.is_active:
+        return jsonify({'error': 'rule not found'}), 404
+
+    from app.models.device import ProductType
+    from app.models.driver import DriverParam
+
+    if rule.scope_type == 'system' and rule.scope_id:
+        rows = (
+            db.session.query(Device.device_type_id)
+            .filter(
+                Device.system_id == rule.scope_id,
+                Device.deleted_at.is_(None),
+                Device.device_type_id.isnot(None),
+            )
+            .distinct()
+            .all()
+        )
+        type_ids = [r[0] for r in rows]
+    else:
+        rows = (
+            db.session.query(ProductType.id)
+            .filter(
+                ProductType.deleted_at.is_(None),
+                ProductType.driver_version_id.isnot(None),
+            )
+            .all()
+        )
+        type_ids = [r[0] for r in rows]
+
+    out = []
+    for tid in type_ids:
+        pt = db.session.get(ProductType, tid)
+        if pt is None or pt.driver_version_id is None:
+            continue
+        params = (
+            db.session.query(DriverParam)
+            .filter(DriverParam.driver_version_id == pt.driver_version_id)
+            .order_by(DriverParam.param_code)
+            .all()
+        )
+        out.append({
+            'product_type_id': pt.id,
+            'product_type': pt.product_type,
+            'name': pt.name,
+            'driver_version_id': pt.driver_version_id,
+            'params': [{
+                'code': p.param_code,
+                'name': p.param_name,
+                'unit': p.unit,
+                'is_common_metric_default': bool(p.is_common_metric),
+                'default_thresholds': p.health_default_thresholds or None,
+            } for p in params],
+        })
+    return jsonify({'product_types': out})
+
+
 @bp.route('/api/health-rules/<int:rid>', methods=['DELETE'])
 @role_required('admin')
 def delete_rule(rid: int):
