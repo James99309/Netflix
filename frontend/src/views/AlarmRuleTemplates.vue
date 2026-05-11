@@ -128,9 +128,6 @@
                   <span class="model-desc muted">{{ group.product.name }}</span>
                 </div>
                 <div class="model-actions" v-if="auth.isAdmin">
-                  <button class="btn-sm btn-secondary" @click="openAddItemDialog(group)">
-                    <Plus :size="13" /> 加告警码
-                  </button>
                   <button class="btn-sm btn-secondary" @click="bulkFromDriver(group)">
                     <Download :size="13" /> 从驱动带出
                   </button>
@@ -139,68 +136,142 @@
                   </button>
                 </div>
               </div>
-              <table class="item-table">
-                <thead>
-                  <tr>
-                    <th>告警码</th>
-                    <th>名称</th>
-                    <th>类别</th>
-                    <th>等级</th>
-                    <th>阈值</th>
-                    <th>通知角色</th>
-                    <th>启用</th>
-                    <th v-if="auth.isAdmin"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="it in group.items" :key="it.id">
-                    <td class="num">{{ it.alarm_code }}</td>
-                    <td>{{ alarmCodeName(it.alarm_code) }}</td>
-                    <td>
-                      <span :class="['cat-chip', categoryClass(it.category)]">
-                        {{ categoryLabel(it.category) }}
-                      </span>
-                    </td>
-                    <td>
-                      <select :value="it.level" :disabled="!auth.isAdmin"
-                              @change="patchItem(it, { level: $event.target.value })"
-                              class="inline-select">
-                        <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
-                      </select>
-                    </td>
-                    <td>
-                      <code v-if="it.threshold" class="json-inline">{{ JSON.stringify(it.threshold) }}</code>
-                      <span v-else class="muted">—</span>
-                    </td>
-                    <td>
-                      <code v-if="it.notify_roles && it.notify_roles.length" class="json-inline">
-                        {{ Array.isArray(it.notify_roles) ? it.notify_roles.join(', ') : JSON.stringify(it.notify_roles) }}
-                      </code>
-                      <span v-else class="muted">—</span>
-                    </td>
-                    <td>
-                      <label class="switch">
-                        <input type="checkbox" :checked="it.enabled" :disabled="!auth.isAdmin"
-                               @change="patchItem(it, { enabled: $event.target.checked })" />
-                        <span class="switch-slider"></span>
-                      </label>
-                    </td>
-                    <td v-if="auth.isAdmin" class="actions-cell">
-                      <button class="btn-icon" @click="openEditItem(it)" title="编辑阈值/角色">
-                        <Pencil :size="13" />
-                      </button>
-                      <button class="btn-icon danger" @click="deleteItem(it)" title="删除">
-                        <Trash2 :size="13" />
-                      </button>
-                    </td>
-                  </tr>
-                  <tr v-if="!group.items.length">
-                    <td :colspan="auth.isAdmin ? 8 : 7" class="empty-row">
-                      此型号还未配置任何告警码
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+
+              <!-- 段 1: 事件告警 -->
+              <div class="alarm-section">
+                <div class="section-head">
+                  <h4>事件告警 <span class="section-count">{{ group.eventItems.length }}</span></h4>
+                  <button v-if="auth.isAdmin" class="btn-sm btn-secondary"
+                          @click="openAddItemDialog(group, 'event')">
+                    <Plus :size="13" /> 加事件告警
+                  </button>
+                </div>
+                <table class="item-table">
+                  <thead>
+                    <tr>
+                      <th>告警码</th>
+                      <th>名称</th>
+                      <th>类别</th>
+                      <th>等级</th>
+                      <th>通知角色</th>
+                      <th>启用</th>
+                      <th v-if="auth.isAdmin"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="it in group.eventItems" :key="it.id">
+                      <td class="num">{{ it.alarm_code }}</td>
+                      <td>{{ alarmCodeName(it.alarm_code) }}</td>
+                      <td>
+                        <span :class="['cat-chip', categoryClass(it.category)]">
+                          {{ categoryLabel(it.category) }}
+                        </span>
+                      </td>
+                      <td>
+                        <select :value="it.level" :disabled="!auth.isAdmin"
+                                @change="patchItem(it, { level: $event.target.value })"
+                                class="inline-select">
+                          <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
+                        </select>
+                      </td>
+                      <td>
+                        <code v-if="it.notify_roles && it.notify_roles.length" class="json-inline">
+                          {{ Array.isArray(it.notify_roles) ? it.notify_roles.join(', ') : JSON.stringify(it.notify_roles) }}
+                        </code>
+                        <span v-else class="muted">—</span>
+                      </td>
+                      <td>
+                        <label class="switch">
+                          <input type="checkbox" :checked="it.enabled" :disabled="!auth.isAdmin"
+                                 @change="patchItem(it, { enabled: $event.target.checked })" />
+                          <span class="switch-slider"></span>
+                        </label>
+                      </td>
+                      <td v-if="auth.isAdmin" class="actions-cell">
+                        <button class="btn-icon" @click="openEditItem(it)" title="编辑">
+                          <Pencil :size="13" />
+                        </button>
+                        <button class="btn-icon danger" @click="deleteItem(it)" title="删除">
+                          <Trash2 :size="13" />
+                        </button>
+                      </td>
+                    </tr>
+                    <tr v-if="!group.eventItems.length">
+                      <td :colspan="auth.isAdmin ? 7 : 6" class="empty-row">
+                        此型号还未配置事件告警
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <!-- 段 2: 参数告警 (B2 新增) -->
+              <div class="alarm-section">
+                <div class="section-head">
+                  <h4>参数告警 <span class="section-count">{{ group.paramItems.length }}</span></h4>
+                  <button v-if="auth.isAdmin" class="btn-sm btn-secondary"
+                          @click="openAddItemDialog(group, 'parameter')">
+                    <Plus :size="13" /> 加参数告警
+                  </button>
+                </div>
+                <table class="item-table">
+                  <thead>
+                    <tr>
+                      <th>参数</th>
+                      <th>类别</th>
+                      <th>等级</th>
+                      <th>下限</th>
+                      <th>上限</th>
+                      <th>绑定事件</th>
+                      <th>启用</th>
+                      <th v-if="auth.isAdmin"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="it in group.paramItems" :key="it.id">
+                      <td class="num">{{ it.alarm_code }}</td>
+                      <td>
+                        <span :class="['cat-chip', categoryClass(it.category)]">
+                          {{ categoryLabel(it.category) }}
+                        </span>
+                      </td>
+                      <td>
+                        <select :value="it.level" :disabled="!auth.isAdmin"
+                                @change="patchItem(it, { level: $event.target.value })"
+                                class="inline-select">
+                          <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
+                        </select>
+                      </td>
+                      <td class="num">{{ thresholdMin(it.threshold) }}</td>
+                      <td class="num">{{ thresholdMax(it.threshold) }}</td>
+                      <td class="num">
+                        <span v-if="it.bound_event_code">{{ it.bound_event_code }}</span>
+                        <span v-else class="muted">—</span>
+                      </td>
+                      <td>
+                        <label class="switch">
+                          <input type="checkbox" :checked="it.enabled" :disabled="!auth.isAdmin"
+                                 @change="patchItem(it, { enabled: $event.target.checked })" />
+                          <span class="switch-slider"></span>
+                        </label>
+                      </td>
+                      <td v-if="auth.isAdmin" class="actions-cell">
+                        <button class="btn-icon" @click="openEditItem(it)" title="编辑">
+                          <Pencil :size="13" />
+                        </button>
+                        <button class="btn-icon danger" @click="deleteItem(it)" title="删除">
+                          <Trash2 :size="13" />
+                        </button>
+                      </td>
+                    </tr>
+                    <tr v-if="!group.paramItems.length">
+                      <td :colspan="auth.isAdmin ? 8 : 7" class="empty-row">
+                        此型号还未配置参数告警
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </template>
@@ -289,14 +360,15 @@
     <div class="dialog-mask" v-if="itemDialog.visible" @click.self="itemDialog.visible = false">
       <div class="dialog">
         <div class="dialog-header">
-          <h3>{{ itemDialog.editing ? '编辑告警码' : '加告警码' }}</h3>
+          <h3>{{ dialogTitle }}</h3>
           <button class="btn-icon" @click="itemDialog.visible = false"><X :size="18" /></button>
         </div>
         <form class="dialog-body" @submit.prevent="saveItem">
           <p class="sub" v-if="itemDialog.product">
             型号: <b>{{ itemDialog.product.brand }} {{ itemDialog.product.model }}</b>
           </p>
-          <div class="form-row">
+          <!-- mode = event: 选告警码 -->
+          <div class="form-row" v-if="itemDialog.trigger_type === 'event'">
             <label>告警码 <span class="required">*</span></label>
             <div class="code-select-row">
               <select v-model="itemDialog.alarm_code" class="form-input" :disabled="itemDialog.editing"
@@ -308,6 +380,43 @@
               </select>
             </div>
           </div>
+          <!-- mode = parameter: 选参数 + 阈值 + 绑定事件 -->
+          <template v-else>
+            <div class="form-row">
+              <label>参数 <span class="required">*</span></label>
+              <select v-model="itemDialog.alarm_code" class="form-input" :disabled="itemDialog.editing">
+                <option value="">— 选参数 —</option>
+                <option v-for="p in driverParamsForCurrent" :key="p.param_code" :value="p.param_code">
+                  {{ p.param_code }}<span v-if="p.param_name"> · {{ p.param_name }}</span><span v-if="p.unit"> ({{ p.unit }})</span>
+                </option>
+              </select>
+              <p class="hint muted" v-if="!driverParamsForCurrent.length">
+                此型号未绑驱动版本, 无可选参数. 请先去产品类型库配驱动版本.
+              </p>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label>下限 (alarm_min)</label>
+                <input v-model.number="itemDialog.alarm_min" type="number" step="any"
+                       class="form-input" placeholder="留空 = 不判下限" />
+              </div>
+              <div class="form-row">
+                <label>上限 (alarm_max)</label>
+                <input v-model.number="itemDialog.alarm_max" type="number" step="any"
+                       class="form-input" placeholder="留空 = 不判上限" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>绑定设备事件告警 (可选, 去重用)</label>
+              <select v-model="itemDialog.bound_event_code" class="form-input">
+                <option value="">— 不绑定 (有可能双扣) —</option>
+                <option v-for="ev in eventItemsForCurrent" :key="ev.alarm_code" :value="ev.alarm_code">
+                  {{ ev.alarm_code }} · {{ alarmCodeName(ev.alarm_code) }}
+                </option>
+              </select>
+              <p class="hint muted">绑了之后, 平台和设备触发同一告警时合并成一条, 避免重复扣分.</p>
+            </div>
+          </template>
           <div class="form-grid-2">
             <div class="form-row">
               <label>等级</label>
@@ -329,8 +438,8 @@
               <span class="switch-slider"></span>
             </label>
           </div>
-          <div class="form-row">
-            <label>阈值 (JSON)</label>
+          <div class="form-row" v-if="itemDialog.trigger_type === 'event'">
+            <label>阈值 (JSON, 可选)</label>
             <textarea v-model="itemDialog.thresholdText" class="form-input form-textarea form-code" rows="3"
                       placeholder='例: {"warn":30,"alarm":60}'></textarea>
           </div>
@@ -436,6 +545,11 @@ const modelsInCurrentDt = computed(() => {
     if (!byPt[it.product_type_id]) byPt[it.product_type_id] = []
     byPt[it.product_type_id].push(it)
   }
+  // B2: 拆 eventItems / paramItems
+  const splitItems = (arr) => ({
+    eventItems: arr.filter(it => (it.trigger_type || 'event') === 'event'),
+    paramItems: arr.filter(it => it.trigger_type === 'parameter'),
+  })
   const dt = deviceTypes.value.find(d => d.device_type === currentDeviceType.value)
   const pts = dt ? dt.product_types : []
   const ptMap = {}; pts.forEach(p => { ptMap[p.id] = p })
@@ -443,6 +557,7 @@ const modelsInCurrentDt = computed(() => {
     product_type_id: Number(id),
     product: ptMap[id] || { brand: '?', model: `型号#${id}`, name: '' },
     items: byPt[id].sort((a, b) => String(a.alarm_code).localeCompare(String(b.alarm_code))),
+    ...splitItems(byPt[id].sort((a, b) => String(a.alarm_code).localeCompare(String(b.alarm_code)))),
   }))
   // 稳定排序: 按 product.brand + model
   groups.sort((a, b) => (a.product.brand + a.product.model).localeCompare(b.product.brand + b.product.model))
@@ -692,23 +807,78 @@ async function doRemoveModel() {
 // ── 告警码 CRUD (弹窗) ──
 const itemDialog = reactive({
   visible: false, editing: null, product: null, product_type_id: null, device_type: '',
+  trigger_type: 'event',  // B2: 'event' (设备主动喊) / 'parameter' (平台监控触发)
   alarm_code: '', level: 'medium', category: 'fault', enabled: true,
+  // parameter 专用
+  alarm_min: null, alarm_max: null, bound_event_code: '',
+  // event 专用
   thresholdText: '', rolesText: '',
   error: '', saving: false,
 })
-function openAddItemDialog(group) {
+
+// B2: 当前型号的驱动参数列表 (按 product_type_id 缓存)
+const driverParamsCache = ref({})
+const driverParamsForCurrent = computed(() => {
+  return driverParamsCache.value[itemDialog.product_type_id] || []
+})
+
+// B2: 当前型号已有的 event 告警条目 (绑定下拉用)
+const eventItemsForCurrent = computed(() => {
+  const ptId = itemDialog.product_type_id
+  if (!ptId || !selectedDetail.value) return []
+  return (selectedDetail.value.items || []).filter(
+    it => it.product_type_id === ptId && (it.trigger_type || 'event') === 'event'
+  )
+})
+
+// B2: 弹窗标题 (按 mode + editing 状态切换)
+const dialogTitle = computed(() => {
+  const isParam = itemDialog.trigger_type === 'parameter'
+  const verb = itemDialog.editing ? '编辑' : '加'
+  return verb + (isParam ? '参数告警' : '事件告警')
+})
+
+// B2: 参数告警阈值显示 helper
+function thresholdMin(t) {
+  if (!t) return '—'
+  return (t.alarm_min === null || t.alarm_min === undefined) ? '—' : t.alarm_min
+}
+function thresholdMax(t) {
+  if (!t) return '—'
+  return (t.alarm_max === null || t.alarm_max === undefined) ? '—' : t.alarm_max
+}
+
+// B2: 拉某型号的驱动参数列表
+async function loadDriverParams(productTypeId) {
+  if (driverParamsCache.value[productTypeId]) return  // 缓存命中
+  try {
+    const params = await api.get(`/api/alarm-rule-templates/meta/driver-params/${productTypeId}`)
+    driverParamsCache.value = { ...driverParamsCache.value, [productTypeId]: params }
+  } catch (e) {
+    driverParamsCache.value = { ...driverParamsCache.value, [productTypeId]: [] }
+  }
+}
+function openAddItemDialog(group, triggerType = 'event') {
   itemDialog.visible = true
   itemDialog.editing = null
   itemDialog.product = group.product
   itemDialog.product_type_id = group.product_type_id
   itemDialog.device_type = currentDeviceType.value
+  itemDialog.trigger_type = triggerType
   itemDialog.alarm_code = ''
   itemDialog.level = 'medium'
   itemDialog.category = 'fault'
   itemDialog.enabled = true
+  itemDialog.alarm_min = null
+  itemDialog.alarm_max = null
+  itemDialog.bound_event_code = ''
   itemDialog.thresholdText = ''
   itemDialog.rolesText = ''
   itemDialog.error = ''
+  // B2: parameter mode 加载驱动参数列表
+  if (triggerType === 'parameter') {
+    loadDriverParams(group.product_type_id)
+  }
 }
 function openEditItem(it) {
   itemDialog.visible = true
@@ -717,11 +887,23 @@ function openEditItem(it) {
   itemDialog.product = grp?.product || null
   itemDialog.product_type_id = it.product_type_id
   itemDialog.device_type = it.device_type
+  itemDialog.trigger_type = it.trigger_type || 'event'
   itemDialog.alarm_code = it.alarm_code
   itemDialog.level = it.level
   itemDialog.category = it.category || 'fault'
   itemDialog.enabled = it.enabled
-  itemDialog.thresholdText = it.threshold ? JSON.stringify(it.threshold, null, 2) : ''
+  itemDialog.bound_event_code = it.bound_event_code || ''
+  // B2: parameter 时从 threshold 解析 alarm_min/max
+  if (itemDialog.trigger_type === 'parameter' && it.threshold) {
+    itemDialog.alarm_min = it.threshold.alarm_min ?? null
+    itemDialog.alarm_max = it.threshold.alarm_max ?? null
+    itemDialog.thresholdText = ''
+    loadDriverParams(it.product_type_id)
+  } else {
+    itemDialog.alarm_min = null
+    itemDialog.alarm_max = null
+    itemDialog.thresholdText = it.threshold ? JSON.stringify(it.threshold, null, 2) : ''
+  }
   itemDialog.rolesText = it.notify_roles ? JSON.stringify(it.notify_roles) : ''
   itemDialog.error = ''
 }
@@ -734,20 +916,39 @@ function _parseJSON(text, label) {
 async function saveItem() {
   itemDialog.error = ''; itemDialog.saving = true
   try {
+    const isParam = itemDialog.trigger_type === 'parameter'
     const body = {
       level: itemDialog.level,
       category: itemDialog.category,
       enabled: itemDialog.enabled,
-      threshold: _parseJSON(itemDialog.thresholdText, '阈值'),
       notify_roles: _parseJSON(itemDialog.rolesText, '通知角色'),
+    }
+    if (isParam) {
+      // B2: parameter — threshold 用 alarm_min/max 组装, 至少一个非空
+      const hasMin = itemDialog.alarm_min !== null && itemDialog.alarm_min !== '' && !Number.isNaN(itemDialog.alarm_min)
+      const hasMax = itemDialog.alarm_max !== null && itemDialog.alarm_max !== '' && !Number.isNaN(itemDialog.alarm_max)
+      if (!hasMin && !hasMax) {
+        itemDialog.error = '下限和上限至少填一个'; itemDialog.saving = false; return
+      }
+      body.threshold = {
+        alarm_min: hasMin ? itemDialog.alarm_min : null,
+        alarm_max: hasMax ? itemDialog.alarm_max : null,
+      }
+      body.bound_event_code = itemDialog.bound_event_code || null
+    } else {
+      body.threshold = _parseJSON(itemDialog.thresholdText, '阈值')
     }
     if (itemDialog.editing) {
       await api.patch(`/api/alarm-rule-template-items/${itemDialog.editing.id}`, body)
     } else {
-      if (!itemDialog.alarm_code) { itemDialog.error = '请选告警码'; itemDialog.saving = false; return }
+      if (!itemDialog.alarm_code) {
+        itemDialog.error = isParam ? '请选参数' : '请选告警码'
+        itemDialog.saving = false; return
+      }
       body.device_type = itemDialog.device_type
       body.product_type_id = itemDialog.product_type_id
       body.alarm_code = itemDialog.alarm_code
+      body.trigger_type = itemDialog.trigger_type
       await api.post(`/api/alarm-rule-templates/${selectedId.value}/items`, body)
     }
     itemDialog.visible = false
@@ -890,6 +1091,14 @@ onMounted(async () => {
 .inline-select:focus:not(:disabled) { border-color: var(--accent); }
 .inline-select:disabled { background: var(--surface); color: var(--text-3); }
 .json-inline { font-family: var(--font-num); font-size: 11px; padding: 2px 6px; background: var(--surface); border-radius: 3px; }
+/* 2+3 B2: 告警段落 (事件 / 参数 分段) */
+.alarm-section { margin-top: 12px; }
+.alarm-section:first-of-type { margin-top: 0; }
+.section-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; background: var(--white); border-top: 1px solid var(--border-light); }
+.section-head:first-child { border-top: none; }
+.section-head h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
+.section-count { display: inline-block; margin-left: 6px; padding: 1px 7px; font-size: 11px; background: var(--surface); color: var(--text-3); border-radius: 9px; }
+.hint { font-size: 11px; margin: 4px 0 0; }
 /* 2+3 B1: 业务类别 chip 4 类配色 */
 .cat-chip { display: inline-block; padding: 2px 8px; font-size: 11px; border-radius: 9px; font-weight: 500; white-space: nowrap; }
 .cat-chip.cat-fault { background: #fef2f2; color: #dc2626; }

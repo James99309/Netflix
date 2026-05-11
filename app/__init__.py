@@ -1055,6 +1055,16 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] 2+3 B1: alarm_codes 30 conds classified (fault=4 perf=8 conn=10 env=8)')
 
+    # 2+3 重构 B2 (2026-05-11): alarm_rule_template_items 加 bound_event_code
+    # parameter 类型 item 绑定的 event 告警 code, 用于去重 (实测值过线时合并)
+    ari_cols_b2 = [c["name"] for c in inspect(db.engine).get_columns("alarm_rule_template_items")]
+    if "bound_event_code" not in ari_cols_b2:
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items ADD COLUMN bound_event_code VARCHAR(20)"
+        ))
+        db.session.commit()
+        print('[migrate] 2+3 B2: alarm_rule_template_items.bound_event_code added')
+
     # 补差 (2026-05-11): product_types.driver_version_id → 启用健康度参数维度算法
     pt_cols_for_drv = [c["name"] for c in inspect(db.engine).get_columns("product_types")]
     if "driver_version_id" not in pt_cols_for_drv:

@@ -210,6 +210,8 @@ class AlarmRuleTemplateItem(db.Model):
     level = db.Column(db.String(10), nullable=False, default='medium')  # critical/high/medium/low
     # 2+3 B0 (2026-05-11): 业务类别 (用户配, 决定算分时归到哪一桶)
     category = db.Column(db.String(16), nullable=False, default='fault')
+    # 2+3 B2 (2026-05-11): parameter 类型 item 绑定的 event 告警 code (用于去重)
+    bound_event_code = db.Column(db.String(20), nullable=True)
     threshold = db.Column(db.JSON, nullable=True)
     notify_roles = db.Column(db.JSON, nullable=True)
     enabled = db.Column(db.Boolean, nullable=False, default=True)
@@ -233,6 +235,7 @@ class AlarmRuleTemplateItem(db.Model):
             'trigger_type': self.trigger_type or 'event',
             'level': self.level,
             'category': self.category or 'fault',
+            'bound_event_code': self.bound_event_code,
             'threshold': self.threshold,
             'notify_roles': self.notify_roles,
             'enabled': bool(self.enabled),

@@ -34,6 +34,8 @@ _ALLOWED_LEVELS = ('critical', 'high', 'medium', 'low')
 # 2+3 B1 (2026-05-11): 业务类别 4 选 1
 # fault=故障, performance=性能, connectivity=连通, environment=环境
 _ALLOWED_CATEGORIES = ('fault', 'performance', 'connectivity', 'environment')
+# 2+3 B2 (2026-05-11): 触发类型 2 选 1 (event=设备主动喊, parameter=平台监控触发)
+_ALLOWED_TRIGGER_TYPES = ('event', 'parameter')
 
 
 def _current_uid():
@@ -145,6 +147,26 @@ def list_all_alarm_codes():
     """全局 alarm_codes (用户手动增补告警码时用)。"""
     codes = AlarmCode.query.order_by(AlarmCode.code).all()
     return jsonify([c.to_dict() for c in codes])
+
+
+@bp.route('/api/alarm-rule-templates/meta/driver-params/<int:product_type_id>', methods=['GET'])
+@login_required
+def list_driver_params_for_product(product_type_id):
+    """B2: 返回某型号驱动的参数列表 (用于参数告警下拉).
+
+    若 product_type 未绑驱动版本 → 返回空数组.
+    """
+    from app.models.device import ProductType
+    from app.models.driver import DriverParam
+    pt = ProductType.query.filter_by(id=product_type_id).filter(
+        ProductType.deleted_at.is_(None)
+    ).first()
+    if not pt or not pt.driver_version_id:
+        return jsonify([])
+    params = DriverParam.query.filter_by(
+        driver_version_id=pt.driver_version_id
+    ).order_by(DriverParam.param_code).all()
+    return jsonify([p.to_dict() for p in params])
 
 
 # ── 模板 CRUD ──
@@ -323,6 +345,26 @@ def add_item(tid):
     if not alarm_code:
         return jsonify({'error': 'alarm_code 不能为空'}), 400
 
+    # 2+3 B2: 触发类型 (event=设备主动喊, parameter=平台监控)
+    trigger_type = (data.get('trigger_type') or 'event').lower()
+    if trigger_type not in _ALLOWED_TRIGGER_TYPES:
+        return jsonify({'error': f'trigger_type 必须是 {_ALLOWED_TRIGGER_TYPES} 之一'}), 400
+
+    # parameter 时校验 alarm_code 是该型号驱动 driver_params 里的 param_code
+    bound_event_code = (data.get('bound_event_code') or '').strip() or None
+    if trigger_type == 'parameter':
+        from app.models.device import ProductType
+        from app.models.driver import DriverParam
+        pt = ProductType.query.get(int(product_type_id))
+        if pt and pt.driver_version_id:
+            _params = {p.param_code for p in DriverParam.query.filter_by(
+                driver_version_id=pt.driver_version_id
+            ).all()}
+            if alarm_code not in _params:
+                return jsonify({
+                    'error': f'参数告警的 alarm_code ("{alarm_code}") 必须是该型号驱动的参数 code'
+                }), 400
+
     level = (data.get('level') or 'medium').lower()
     if level not in _ALLOWED_LEVELS:
         return jsonify({'error': f'level 必须是 {_ALLOWED_LEVELS} 之一'}), 400
@@ -335,20 +377,23 @@ def add_item(tid):
     if category not in _ALLOWED_CATEGORIES:
         return jsonify({'error': f'category 必须是 {_ALLOWED_CATEGORIES} 之一'}), 400
 
-    # 唯一性
+    # 唯一性 (B2: trigger_type 也是唯一键的一部分, event 和 parameter 即使 code 相同也独立)
     dup = AlarmRuleTemplateItem.query.filter_by(
-        template_id=t.id, product_type_id=int(product_type_id), alarm_code=alarm_code,
+        template_id=t.id, product_type_id=int(product_type_id),
+        trigger_type=trigger_type, alarm_code=alarm_code,
     ).first()
     if dup:
-        return jsonify({'error': '该型号下此告警码已存在'}), 409
+        return jsonify({'error': '该型号下此告警码 (同触发类型) 已存在'}), 409
 
     item = AlarmRuleTemplateItem(
         template_id=t.id,
         device_type=device_type,
         product_type_id=int(product_type_id),
         alarm_code=alarm_code,
+        trigger_type=trigger_type,
         level=level,
         category=category,
+        bound_event_code=bound_event_code,
         threshold=data.get('threshold'),
         notify_roles=data.get('notify_roles'),
         enabled=bool(data.get('enabled', True)),
@@ -373,6 +418,9 @@ def update_item(iid):
         if cg not in _ALLOWED_CATEGORIES:
             return jsonify({'error': f'category 必须是 {_ALLOWED_CATEGORIES} 之一'}), 400
         it.category = cg
+    if 'bound_event_code' in data:
+        bec = (data.get('bound_event_code') or '').strip() or None
+        it.bound_event_code = bec
     if 'threshold' in data: it.threshold = data['threshold']
     if 'notify_roles' in data: it.notify_roles = data['notify_roles']
     if 'enabled' in data: it.enabled = bool(data['enabled'])
