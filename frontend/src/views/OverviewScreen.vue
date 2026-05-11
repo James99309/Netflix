@@ -235,11 +235,7 @@
           </button>
         </transition>
       </div>
-      <div v-show="mode === 'topo'" class="mode-placeholder">
-        <Network :size="64" class="placeholder-icon" />
-        <h2>拓扑模式</h2>
-        <p>Sprint 4 实现: X6 + 一级拓扑 + 自动布局 + 流光线</p>
-      </div>
+      <TopologyView v-if="mode === 'topo' && projectId" :project-id="projectId" />
     </main>
 
     <div v-if="locked" class="lock-overlay">
@@ -258,6 +254,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { Map, Network, Maximize2, Minimize2, X, Lock, ChevronLeft, ChevronRight, Building2 } from 'lucide-vue-next'
+import TopologyView from '../components/TopologyView.vue'
 
 // T3d: ECharts 按需引入 (vue-echarts 8 + echarts 6)
 import { use } from 'echarts/core'

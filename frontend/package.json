@@ -9,6 +9,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@antv/x6": "^2.19.2",
+    "@antv/x6-plugin-minimap": "^2.0.7",
+    "@antv/x6-plugin-snapline": "^2.1.7",
     "dayjs": "^1.11.20",
     "echarts": "^6.0.0",
     "lucide-vue-next": "^0.577.0",
