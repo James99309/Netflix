@@ -146,6 +146,11 @@ class DriverParam(db.Model):
     power_rw = db.Column(db.String(8), nullable=True)
     param_type = db.Column(db.String(32), nullable=True)
 
+    # Sprint 1: 健康度元数据 (2026-05-11)
+    is_health_metric = db.Column(db.Boolean, nullable=False, default=False)
+    is_common_metric = db.Column(db.Boolean, nullable=False, default=False)
+    health_default_thresholds = db.Column(db.JSON, nullable=True)
+
     __table_args__ = (
         db.UniqueConstraint('driver_version_id', 'param_code', name='uq_driver_param_version'),
     )
@@ -160,6 +165,9 @@ class DriverParam(db.Model):
             'unit': self.unit,
             'power_rw': self.power_rw,
             'param_type': self.param_type,
+            'is_health_metric': bool(self.is_health_metric),
+            'is_common_metric': bool(self.is_common_metric),
+            'health_default_thresholds': self.health_default_thresholds or None,
         }
 
 

@@ -925,6 +925,123 @@ def _auto_migrate():
         db.session.rollback()
         print(f"[migrate] Sprint 0: gateway_id backfill skipped: {_e}")
 
+    # Sprint 1 (overview module health-score backbone, 2026-05-11):
+    #   - driver_params: +is_health_metric +is_common_metric +health_default_thresholds
+    #   - new tables: health_rule_sets / health_score_history / device_telemetry_ts
+    #   - default global health_rule_set seed
+    dp_cols_s1 = [c["name"] for c in inspect(db.engine).get_columns("driver_params")]
+    if "is_health_metric" not in dp_cols_s1:
+        db.session.execute(text(
+            "ALTER TABLE driver_params ADD COLUMN is_health_metric BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
+        db.session.commit()
+    if "is_common_metric" not in dp_cols_s1:
+        db.session.execute(text(
+            "ALTER TABLE driver_params ADD COLUMN is_common_metric BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
+        db.session.commit()
+    if "health_default_thresholds" not in dp_cols_s1:
+        db.session.execute(text(
+            "ALTER TABLE driver_params ADD COLUMN health_default_thresholds JSONB"
+        ))
+        db.session.commit()
+
+    if not inspect(db.engine).has_table("health_rule_sets"):
+        db.session.execute(text("""
+            CREATE TABLE health_rule_sets (
+                id SERIAL PRIMARY KEY,
+                name VARCHAR(128) NOT NULL,
+                scope_type VARCHAR(16) NOT NULL,
+                scope_id INTEGER,
+                weights JSONB NOT NULL,
+                param_thresholds JSONB,
+                alarm_severity_weights JSONB,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                version INTEGER NOT NULL DEFAULT 1,
+                created_at TIMESTAMP DEFAULT now(),
+                updated_at TIMESTAMP DEFAULT now()
+            )
+        """))
+        db.session.commit()
+        print('[migrate] Sprint 1: health_rule_sets table created')
+
+    # Sprint 1 fix: default-global INSERT moved out of has_table block — bindparams to avoid
+    # SQLAlchemy text() treating JSON colons (e.g. '"online":0.4') as named parameters.
+    _has_default = db.session.execute(text(
+        "SELECT COUNT(*) FROM health_rule_sets WHERE name=:n"
+    ), {"n": "default-global"}).scalar()
+    if not _has_default:
+        db.session.execute(
+            text(
+                "INSERT INTO health_rule_sets "
+                "(name, scope_type, scope_id, weights, param_thresholds, alarm_severity_weights) "
+                "VALUES (:n, :st, NULL, CAST(:w AS JSONB), CAST(:p AS JSONB), CAST(:a AS JSONB))"
+            ),
+            {
+                "n": "default-global",
+                "st": "global",
+                "w": '{"online":0.4,"alarm":0.3,"param":0.2,"link":0.1}',
+                "p": '{}',
+                "a": '{"critical":1.0,"major":0.6,"minor":0.3,"warning":0.1}',
+            },
+        )
+        db.session.commit()
+        print('[migrate] Sprint 1: default-global health rule inserted')
+
+    if not inspect(db.engine).has_table("health_score_history"):
+        db.session.execute(text("""
+            CREATE TABLE health_score_history (
+                ts TIMESTAMP NOT NULL,
+                scope_type VARCHAR(16) NOT NULL,
+                scope_id INTEGER NOT NULL,
+                score NUMERIC(5,2) NOT NULL,
+                rule_set_version INTEGER NOT NULL,
+                breakdown JSONB,
+                PRIMARY KEY (ts, scope_type, scope_id)
+            )
+        """))
+        db.session.commit()
+        try:
+            db.session.execute(text(
+                "SELECT create_hypertable('health_score_history','ts', if_not_exists => TRUE)"
+            ))
+            db.session.commit()
+        except Exception as _e:
+            db.session.rollback()
+            print(f'[migrate] Sprint 1: health_score_history hypertable skipped: {_e}')
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_health_score_history_scope "
+            "ON health_score_history (scope_type, scope_id, ts DESC)"
+        ))
+        db.session.commit()
+        print('[migrate] Sprint 1: health_score_history created (+hypertable+index)')
+
+    if not inspect(db.engine).has_table("device_telemetry_ts"):
+        db.session.execute(text("""
+            CREATE TABLE device_telemetry_ts (
+                ts TIMESTAMP NOT NULL,
+                device_id INTEGER NOT NULL,
+                metric VARCHAR(64) NOT NULL,
+                value NUMERIC,
+                PRIMARY KEY (ts, device_id, metric)
+            )
+        """))
+        db.session.commit()
+        try:
+            db.session.execute(text(
+                "SELECT create_hypertable('device_telemetry_ts','ts', if_not_exists => TRUE)"
+            ))
+            db.session.commit()
+        except Exception as _e:
+            db.session.rollback()
+            print(f'[migrate] Sprint 1: device_telemetry_ts hypertable skipped: {_e}')
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_device_telemetry_ts_device_metric "
+            "ON device_telemetry_ts (device_id, metric, ts DESC)"
+        ))
+        db.session.commit()
+        print('[migrate] Sprint 1: device_telemetry_ts created (+hypertable+index)')
+
     if 'description' not in proj_cols:
         db.session.execute(text('ALTER TABLE projects ADD COLUMN description TEXT DEFAULT \'\''))
         db.session.commit()

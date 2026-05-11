@@ -27,6 +27,7 @@ from app.models.role import Role, Permission, RolePermission, UserRole
 from app.models.icon_category import IconCategory
 from app.models.icon_asset import IconAsset
 from app.models.building_marker import BuildingMarker
+from app.models.health import HealthRuleSet, HealthScoreHistory, DeviceTelemetryTs  # Sprint 1
 
 __all__ = [
     "Area", "Floor", "WorkUnit", "Project", "System", "Department",
