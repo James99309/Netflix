@@ -25,6 +25,8 @@ class ProductType(db.Model):
     # Sprint 0: combiner sub-classification for topology rendering
     sub_type = db.Column(db.String(32))                          # 'same_band'|'cross_band'|'duplexer'|None
     supported_bands = db.Column(db.JSON, default=list)           # ['350M','400M'] for cross-band combiner / single for same-band
+    # 补差 (2026-05-11): 绑定驱动版本 — 启用健康度参数维度的真实计算
+    driver_version_id = db.Column(db.Integer, db.ForeignKey('driver_versions.id', ondelete='SET NULL'), nullable=True)
     icon_asset = db.relationship('IconAsset', foreign_keys=[icon_asset_id], lazy='joined')
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
@@ -43,6 +45,7 @@ class ProductType(db.Model):
             'description': self.description,
             'sub_type': self.sub_type,
             'supported_bands': self.supported_bands or [],
+            'driver_version_id': self.driver_version_id,
             'capabilities': self.capabilities or [],
             'frequency_range': self.frequency_range,
             'transmit_power': self.transmit_power,

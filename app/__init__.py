@@ -997,6 +997,16 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] Sprint 1 fix: health_rule_sets.included_device_ids added')
 
+    # 补差 (2026-05-11): product_types.driver_version_id → 启用健康度参数维度算法
+    pt_cols_for_drv = [c["name"] for c in inspect(db.engine).get_columns("product_types")]
+    if "driver_version_id" not in pt_cols_for_drv:
+        db.session.execute(text(
+            "ALTER TABLE product_types ADD COLUMN driver_version_id INTEGER "
+            "REFERENCES driver_versions(id) ON DELETE SET NULL"
+        ))
+        db.session.commit()
+        print('[migrate] 补差: product_types.driver_version_id added')
+
     if not inspect(db.engine).has_table("health_score_history"):
         db.session.execute(text("""
             CREATE TABLE health_score_history (

@@ -170,9 +170,78 @@ def _alarm_score(device_id: int, severity_weights: dict) -> Tuple[float, List[di
     return (score, briefs)
 
 
+def _in_range(val: float, t: dict) -> bool:
+    """阈值判定 — green 区算合格.
+
+    单向 (仅 greenMax/yellowMax): val <= greenMax → 合格
+    双向 (4 全): greenMin <= val <= greenMax → 合格
+    """
+    g_min = t.get('greenMin')
+    g_max = t.get('greenMax')
+    if g_min is not None and g_max is not None:
+        return g_min <= val <= g_max
+    if g_max is not None:
+        return val <= g_max
+    if g_min is not None:
+        return val >= g_min
+    return True  # 阈值不完整, 不判 (避免误扣)
+
+
 def _param_score(device: Device, rule_param_thresholds: dict) -> Tuple[float, List[dict]]:
-    """Sprint 1 限制: 暂返 1.0 (产品库未对接驱动)."""
-    return (1.0, [])
+    """plan 5.1 参数分: 通用参量 (is_common_metric=true) 中阈值内的比例.
+
+    阈值优先级: rule_set.param_thresholds[code] > driver_params.health_default_thresholds
+    缺失参量 / 阈值不完整 不计 (避免误扣).
+    
+    依赖: ProductType.driver_version_id 已绑定 (补差 2026-05-11). 未绑 → 返 1.0.
+    """
+    if not device.device_type_id:
+        return (1.0, [])
+    pt = db.session.query(ProductType).get(device.device_type_id)
+    if pt is None or not pt.driver_version_id:
+        return (1.0, [])  # 未绑驱动 → 跳过, 不扣分
+
+    from app.models.driver import DriverParam
+    common_params = (
+        db.session.query(DriverParam)
+        .filter(
+            DriverParam.driver_version_id == pt.driver_version_id,
+            DriverParam.is_common_metric.is_(True),
+        )
+        .all()
+    )
+    if not common_params:
+        return (1.0, [])
+
+    store = get_telemetry_store()
+    total = 0
+    in_range = 0
+    issues: List[dict] = []
+    for p in common_params:
+        latest = store.latest(device.id, p.param_code)
+        if latest is None:
+            continue
+        _, val = latest
+        thresholds = (
+            rule_param_thresholds.get(p.param_code)
+            or p.health_default_thresholds
+            or None
+        )
+        if not thresholds:
+            continue  # 无默认阈值且规则未覆盖 → 不计入
+        if _in_range(val, thresholds):
+            in_range += 1
+        else:
+            issues.append({
+                'param_code': p.param_code,
+                'param_name': p.param_name,
+                'value': float(val),
+                'thresholds': thresholds,
+            })
+        total += 1
+    if total == 0:
+        return (1.0, [])
+    return (in_range / total, issues)
 
 
 def _link_score(device: Device) -> float:
