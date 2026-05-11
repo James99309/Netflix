@@ -40,6 +40,48 @@
         <div ref="mapEl" class="map-canvas"></div>
         <div v-if="mapLoading" class="map-state">地图加载中…</div>
         <div v-else-if="!areas.length" class="map-state">该项目暂无区域</div>
+
+        <!-- T3a: 左上角健康度圆环 -->
+        <div v-if="projectHealth" class="health-ring" @click="healthOpen = !healthOpen">
+          <svg width="120" height="120" viewBox="0 0 120 120">
+            <circle cx="60" cy="60" r="50" fill="none"
+                    stroke="rgba(255,255,255,0.06)" stroke-width="8" />
+            <circle cx="60" cy="60" r="50" fill="none"
+                    :stroke="projectHealth.grade_color || '#06b6d4'"
+                    stroke-width="8" stroke-linecap="round"
+                    :stroke-dasharray="ringDash"
+                    transform="rotate(-90 60 60)"
+                    style="transition: stroke-dasharray 0.6s ease" />
+          </svg>
+          <div class="health-num" :style="{ color: projectHealth.grade_color || '#06b6d4' }">
+            {{ healthScoreDisplay }}
+          </div>
+          <div class="health-grade">{{ projectHealth.grade || '—' }}</div>
+        </div>
+
+        <!-- T3a: 健康度下钻 panel -->
+        <transition name="slide-right">
+          <div v-if="healthOpen && projectHealth" class="health-panel">
+            <div class="panel-head">
+              <h3>系统健康度</h3>
+              <button class="icon-btn" @click="healthOpen = false"><X :size="14" /></button>
+            </div>
+            <div class="panel-body">
+              <div v-if="!projectHealth.systems?.length" class="empty">该项目暂无系统</div>
+              <div v-for="s in projectHealth.systems" :key="s.system_id" class="sys-row">
+                <div class="sys-info">
+                  <span class="sys-name">{{ s.system_name || ('系统 #' + s.system_id) }}</span>
+                  <span class="sys-meta">
+                    远端 {{ s.system_weight }} · 设备 {{ s.aggregated_count || 0 }} / {{ s.device_count || 0 }}
+                  </span>
+                </div>
+                <span class="sys-score" :style="{ color: s.grade_color || '#94a3b8' }">
+                  {{ s.score ?? '—' }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </transition>
       </div>
       <div v-show="mode === 'topo'" class="mode-placeholder">
         <Network :size="64" class="placeholder-icon" />
@@ -75,6 +117,22 @@ const polygons = []
 const markers = []
 const areas = ref([])
 const mapLoading = ref(false)
+
+// T3a: 健康度圆环状态
+const projectHealth = ref(null)
+const healthOpen = ref(false)
+const ringDash = computed(() => {
+  const score = Number(projectHealth.value?.score) || 0
+  const R = 50
+  const C = 2 * Math.PI * R
+  const fill = (Math.min(100, Math.max(0, score)) / 100) * C
+  return `${fill} ${C}`
+})
+const healthScoreDisplay = computed(() => {
+  const s = projectHealth.value?.score
+  if (s === null || s === undefined) return '—'
+  return Math.round(s)
+})
 
 // 告警严重度 → polygon 配色
 const SEVERITY_STYLE = {
@@ -121,6 +179,16 @@ async function loadProject() {
 }
 
 // Sprint 3 T1: 地图初始化 + 区域渲染
+// T3a: 拉项目健康度
+async function loadProjectHealth() {
+  if (!projectId.value) return
+  try {
+    projectHealth.value = await api.get(`/api/overview/health/${projectId.value}`)
+  } catch (e) {
+    if (e?.status === 401) locked.value = true
+  }
+}
+
 async function initMapWhenReady() {
   // AMap script 已在 index.html 加载, 但可能未 ready, polling 检测
   for (let i = 0; i < 50; i++) {
@@ -225,6 +293,7 @@ function onKey(e) {
 onMounted(() => {
   document.title = '项目总览大屏 — NETFLEX'
   loadProject()
+  loadProjectHealth()
   initMapWhenReady()
   document.addEventListener('fullscreenchange', onFullscreenChange)
   window.addEventListener('keydown', onKey)
@@ -318,6 +387,68 @@ onUnmounted(() => {
 .content { flex: 1; overflow: hidden; position: relative; }
 .map-wrap { position: absolute; inset: 0; }
 .map-canvas { width: 100%; height: 100%; }
+/* T3a: 左上角健康度圆环 */
+.health-ring {
+  position: absolute; top: 20px; left: 20px; z-index: 10;
+  width: 120px; height: 120px; cursor: pointer;
+  filter: drop-shadow(0 0 12px rgba(6,182,212,0.3));
+  transition: transform 0.2s;
+}
+.health-ring:hover { transform: scale(1.05); }
+.health-num {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 36px; font-weight: 700; line-height: 1;
+  margin-top: -8px; pointer-events: none;
+}
+.health-grade {
+  position: absolute; bottom: 24px; left: 0; right: 0;
+  text-align: center; font-size: 12px; color: #94a3b8;
+  pointer-events: none; letter-spacing: 1px;
+}
+
+/* T3a: 健康度下钻 panel */
+.health-panel {
+  position: absolute; top: 20px; right: 20px; z-index: 10;
+  width: 320px; max-height: calc(100% - 40px);
+  background: rgba(15, 20, 36, 0.92); backdrop-filter: blur(12px);
+  border: 1px solid rgba(255,255,255,0.1); border-radius: 12px;
+  display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+}
+.panel-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+.panel-head h3 { margin: 0; font-size: 14px; font-weight: 600; color: #e5e7eb; }
+.panel-body { flex: 1; overflow-y: auto; padding: 8px; }
+.panel-body .empty {
+  padding: 24px; text-align: center; color: #64748b; font-size: 13px;
+}
+.sys-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 12px; border-radius: 6px;
+  transition: background 0.2s;
+}
+.sys-row:hover { background: rgba(255,255,255,0.04); }
+.sys-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sys-name {
+  font-size: 13px; color: #e5e7eb;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sys-meta { font-size: 11px; color: #64748b; }
+.sys-score {
+  font-size: 20px; font-weight: 700; min-width: 48px; text-align: right;
+}
+
+/* T3a: panel slide 动画 */
+.slide-right-enter-from, .slide-right-leave-to {
+  opacity: 0; transform: translateX(20px);
+}
+.slide-right-enter-active, .slide-right-leave-active {
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
 .map-state {
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
   color: #94a3b8; font-size: 14px;
