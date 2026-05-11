@@ -1,7 +1,13 @@
 <template>
-  <PageLayout title="健康度规则">
-    <template #toolbar>
-      <button class="ctrl ctrl-primary" @click="createDraft">+ 新建规则</button>
+  <PageLayout>
+    <template #top>
+      <div class="hr-top">
+        <h2 class="hr-title">健康度规则</h2>
+        <div class="hr-top-actions">
+          <button class="ctrl" @click="docDrawerOpen = true">健康度说明</button>
+          <button class="ctrl ctrl-primary" @click="createDraft">+ 新建规则</button>
+        </div>
+      </div>
     </template>
 
     <div class="hr-layout">
@@ -14,7 +20,7 @@
             v-for="r in rules"
             :key="r.id"
             class="hr-list-item"
-            :class="{ active: editing?.id === r.id }"
+            :class="{ active: editing && editing.id === r.id }"
             @click="selectRule(r)"
           >
             <div class="hr-list-row">
@@ -51,19 +57,12 @@
           </div>
           <div class="form-row">
             <label v-if="editing.scope_type === 'system'">绑定系统</label>
-            <label v-else-if="editing.scope_type === 'product_type'">绑定产品类型</label>
             <label v-else>—</label>
             <NfSelect
               v-if="editing.scope_type === 'system'"
               v-model="editing.scope_id"
               :options="systemOptions"
               placeholder="选系统"
-            />
-            <NfSelect
-              v-else-if="editing.scope_type === 'product_type'"
-              v-model="editing.scope_id"
-              :options="productOptions"
-              placeholder="选产品类型"
             />
             <div v-else class="hint-inline">全局规则, 无需绑定</div>
           </div>
@@ -95,7 +94,7 @@
         <h3 class="sec-title">告警严重度权重</h3>
         <div class="severity-grid">
           <div v-for="level in SEVERITY_KEYS" :key="level" class="severity-row">
-            <label>{{ level }}</label>
+            <label>{{ SEVERITY_LABEL[level] }}</label>
             <input
               type="number" step="0.1" min="0" max="2"
               :value="editing.alarm_severity_weights[level] ?? 0"
@@ -105,7 +104,7 @@
           </div>
         </div>
         <div class="hint">
-          DB AlarmCode.level 实际取值: critical/high/medium/low. plan 默认用 critical/major/minor/warning. 配置外的 level 权重 0.
+          四个级别按"该级别告警发生时的扣分系数"配置, 取值 0-2 (0 = 该级别不扣分).
         </div>
 
         <h3 class="sec-title">
@@ -182,7 +181,7 @@
               <div class="contrib-title">设备贡献:</div>
               <div v-for="d in previewSystemResult.devices.slice(0, 8)" :key="d.device_id" class="contrib-row">
                 <span class="contrib-id">设备 #{{ d.device_id }}</span>
-                <span class="contrib-weight">w={{ d.weight }}</span>
+                <span class="contrib-weight">权重 {{ d.weight }}</span>
                 <span class="contrib-score">{{ d.score }}</span>
               </div>
               <div v-if="previewSystemResult.devices.length > 8" class="hint">
@@ -247,6 +246,63 @@
         请从左侧选择一条规则编辑, 或点 [+ 新建规则].
       </section>
     </div>
+
+    <!-- 健康度说明抽屉 -->
+    <Teleport to="body">
+      <div v-if="docDrawerOpen" class="doc-mask" @click="docDrawerOpen = false">
+        <aside class="doc-drawer" @click.stop>
+          <header class="doc-head">
+            <h3>健康度说明</h3>
+            <button class="doc-close" @click="docDrawerOpen = false">×</button>
+          </header>
+          <div class="doc-body">
+            <h4>评分公式 (设备级)</h4>
+            <pre class="doc-formula">total = 100 × ( 在线 × W_在线
+        + 在线 × (告警 × W_告警 + 参数 × W_参数 + 链路 × W_链路) )</pre>
+            <p>采用 <b>乘性折扣</b>: 设备离线 (在线=0) 时, 告警/参数/链路三维度无意义, 直接不计入扣分, 总分=0.</p>
+
+            <h4>四维度含义</h4>
+            <ul>
+              <li><b>在线</b>: 设备 effective_status (后期叠加网关在线状态). 取 1 (在线) / 0 (离线).</li>
+              <li><b>告警</b>: 1 - min(1, Σ 严重度权重 / N_max). N_max 默认 3.0. 当前未恢复告警越多扣越多.</li>
+              <li><b>参数</b>: 通用参量 (is_common_metric=true) 中, 落入阈值的比例. 当前由于产品库尚未对接驱动, 此项暂返 1.0.</li>
+              <li><b>链路</b>: 远端机看上游近端机的 effective_status. 一期简化为 1.0.</li>
+            </ul>
+
+            <h4>系统分聚合</h4>
+            <pre class="doc-formula">系统分 = (Σ远端机×0.5 + Σ近端机×0.3 + Σ信道机×0.2) / 加权设备数
+跨频合路器不参与聚合 (决策 13, 独立在大屏右下角显示状态)</pre>
+
+            <h4>项目分聚合</h4>
+            <pre class="doc-formula">项目分 = Σ(系统分 × 系统权重) / Σ系统权重
+系统权重 = 该系统下挂的远端机数</pre>
+
+            <h4>评级</h4>
+            <table class="doc-table">
+              <thead><tr><th>分数区间</th><th>评级</th><th>颜色</th><th>行为</th></tr></thead>
+              <tbody>
+                <tr><td>≥ 90</td><td>优秀</td><td><span class="grade-dot" style="background:#22C55E"></span> 绿</td><td>正常</td></tr>
+                <tr><td>75-89</td><td>良好</td><td><span class="grade-dot" style="background:#06B6D4"></span> 青</td><td>正常</td></tr>
+                <tr><td>60-74</td><td>关注</td><td><span class="grade-dot" style="background:#EAB308"></span> 黄</td><td>顶部出现 minor 告警 toast</td></tr>
+                <tr><td>&lt; 60</td><td>异常</td><td><span class="grade-dot" style="background:#EF4444"></span> 红</td><td>自动写一条 major 告警入告警表</td></tr>
+              </tbody>
+            </table>
+
+            <h4>规则分层覆盖优先级</h4>
+            <p>同一设备如果同时被多个规则覆盖, 按以下优先级取生效规则:</p>
+            <pre class="doc-formula">绑定系统的规则  >  全局规则 (default-global)</pre>
+            <p>例如: 某设备所属系统已配规则集 A, 同时也存在全局规则 B, 实际算分用 A.</p>
+
+            <h4>评估范围 (设备白名单)</h4>
+            <p>每条规则可指定参与评估的设备列表 (按类型筛选 + 多选). 留空则默认所有设备都参与该规则下的评估.</p>
+            <p>典型用法: 试运行新阈值规则时, 仅勾选 1-2 台设备验证, 不影响其他设备的现有评分.</p>
+
+            <h4>降噪</h4>
+            <p>同方向连续跌落 (例如分数从 70 跌到 50) 5 分钟内不重复告警, 避免告警风暴.</p>
+          </div>
+        </aside>
+      </div>
+    </Teleport>
   </PageLayout>
 </template>
 
@@ -259,11 +315,11 @@ import NfSelect from '../components/NfSelect.vue'
 const WEIGHT_KEYS = ['online', 'alarm', 'param', 'link']
 const WEIGHT_LABEL = { online: '在线', alarm: '告警', param: '参数', link: '链路' }
 const SEVERITY_KEYS = ['critical', 'major', 'minor', 'warning']
+const SEVERITY_LABEL = { critical: '严重', major: '主要', minor: '次要', warning: '警告' }
 
 const scopeOptions = [
-  { value: 'global', label: '全局 (global)' },
-  { value: 'system', label: '按系统 (system)' },
-  { value: 'product_type', label: '按产品类型 (product_type)' },
+  { value: 'global', label: '全局 (所有系统)' },
+  { value: 'system', label: '按系统' },
 ]
 
 // ── state ──
@@ -271,9 +327,9 @@ const rules = ref([])
 const editing = ref(null)
 const devices = ref([])
 const systems = ref([])
-const productTypes = ref([])
-const scopeMode = ref('all')        // 'all' | 'custom'
+const scopeMode = ref('all')
 const deviceTypeFilter = ref('')
+const docDrawerOpen = ref(false)
 
 const previewSystemId = ref('')
 const previewSystemResult = ref(null)
@@ -289,10 +345,7 @@ const saveErr = ref(false)
 
 // ── computed ──
 const systemOptions = computed(() =>
-  systems.value.map(s => ({ value: s.id, label: `${s.name} (id=${s.id})` })),
-)
-const productOptions = computed(() =>
-  productTypes.value.map(p => ({ value: p.id, label: `${p.product_type}/${p.name}` })),
+  systems.value.map(s => ({ value: s.id, label: s.name })),
 )
 const deviceTypeOptions = computed(() => {
   const types = new Set(devices.value.map(d => d.product_type).filter(Boolean))
@@ -309,10 +362,9 @@ const filteredSelectedCount = computed(() => {
 })
 const previewDeviceOptions = computed(() => {
   if (!editing.value) return []
-  // 白名单非空: 只显示白名单内; 空白名单 (scopeMode all): 全部
   const idsSet = new Set(editing.value.included_device_ids || [])
   const pool = (idsSet.size > 0) ? devices.value.filter(d => idsSet.has(d.id)) : devices.value
-  return pool.map(d => ({ value: d.id, label: `${d.name} (id=${d.id})` }))
+  return pool.map(d => ({ value: d.id, label: d.name }))
 })
 const weightsSumPct = computed(() =>
   WEIGHT_KEYS.reduce((s, k) => s + weightPct(k), 0),
@@ -323,9 +375,11 @@ function weightPct(k) {
 }
 
 function scopeBadgeLabel(r) {
-  if (r.scope_type === 'global') return 'global'
-  if (r.scope_type === 'system') return `system #${r.scope_id ?? '?'}`
-  if (r.scope_type === 'product_type') return `pt #${r.scope_id ?? '?'}`
+  if (r.scope_type === 'global') return '全局'
+  if (r.scope_type === 'system') {
+    const s = systems.value.find(x => x.id === r.scope_id)
+    return `系统 · ${s ? s.name : ('#' + (r.scope_id ?? '?'))}`
+  }
   return r.scope_type
 }
 
@@ -347,19 +401,13 @@ async function loadSystems() {
     systems.value = data.items || data || []
   } catch (e) { console.warn('loadSystems', e) }
 }
-async function loadProductTypes() {
-  try {
-    const data = await api.get('/api/product-types')
-    productTypes.value = data.items || data || []
-  } catch (e) { console.warn('loadProductTypes', e) }
-}
 
 // ── 选规则 ──
 function selectRule(r) {
   editing.value = {
     id: r.id,
     name: r.name,
-    scope_type: r.scope_type,
+    scope_type: r.scope_type === 'product_type' ? 'global' : r.scope_type,  // 老 product_type 规则降级显示为 global
     scope_id: r.scope_id,
     weights: { ...(r.weights || {}) },
     alarm_severity_weights: { ...(r.alarm_severity_weights || {}) },
@@ -395,31 +443,26 @@ function createDraft() {
 function cancelEdit() { editing.value = null }
 
 function onScopeChange(newScope) {
-  // 切换 scope_type 时清空 scope_id (避免错配)
   if (newScope === 'global') editing.value.scope_id = null
-  else editing.value.scope_id = null  // 等用户重新选
+  else editing.value.scope_id = null
 }
 
-// ── 问题 3: 权重联动 (按比例分摊) ──
+// ── 权重联动 ──
 function onWeightChange(changedKey, newPct) {
   if (!editing.value) return
   const newVal = Math.max(0, Math.min(100, Number(newPct) || 0))
   const oldPct = weightPct(changedKey)
-  const diff = newVal - oldPct       // 正 = 增加, 其他要分摊扣减
+  const diff = newVal - oldPct
   if (diff === 0) return
 
   editing.value.weights[changedKey] = newVal / 100
-
-  // 其他 3 个键按当前比例分摊 -diff
   const others = WEIGHT_KEYS.filter(k => k !== changedKey)
   const others_pct_sum = others.reduce((s, k) => s + weightPct(k), 0)
 
   if (others_pct_sum === 0) {
-    // 其他三个都是 0 — 平均放回剩余 (100 - newVal)
     const remaining = 100 - newVal
     others.forEach(k => { editing.value.weights[k] = (remaining / 3) / 100 })
   } else {
-    // 按当前比例分摊扣减 (或增加)
     others.forEach(k => {
       const oldOtherPct = weightPct(k)
       const ratio = oldOtherPct / others_pct_sum
@@ -427,8 +470,6 @@ function onWeightChange(changedKey, newPct) {
       editing.value.weights[k] = Math.max(0, Math.min(100, newOtherPct)) / 100
     })
   }
-
-  // 最终归一化处理浮点误差 (合计 ≈ 100)
   schedulePreview()
 }
 
@@ -438,10 +479,8 @@ function onSeverityInput(level, e) {
   schedulePreview()
 }
 
-// ── 问题 4: 设备白名单 toggle ──
-function isDeviceSelected(id) {
-  return editing.value?.included_device_ids?.includes(id)
-}
+// ── 设备白名单 ──
+function isDeviceSelected(id) { return editing.value?.included_device_ids?.includes(id) }
 function toggleDevice(id) {
   if (!editing.value) return
   const arr = editing.value.included_device_ids
@@ -464,12 +503,11 @@ function clearAllFiltered() {
   schedulePreview()
 }
 
-// scopeMode 切回 all → 清空 included_device_ids
 watch(scopeMode, (v) => {
   if (v === 'all' && editing.value) editing.value.included_device_ids = []
 })
 
-// ── 预览 (节流) ──
+// ── 预览 ──
 let previewTimer = null
 function schedulePreview() {
   clearTimeout(previewTimer)
@@ -480,119 +518,107 @@ function schedulePreview() {
 }
 
 async function runPreviewSystem() {
-  if (!previewSystemId.value || !editing.value) {
-    previewSystemResult.value = null
-    return
-  }
+  if (!previewSystemId.value || !editing.value) { previewSystemResult.value = null; return }
   previewSystemLoading.value = true
   try {
-    const r = await api.post('/api/health-rules/preview', {
+    previewSystemResult.value = await api.post('/api/health-rules/preview', {
       scope: 'system',
       system_id: previewSystemId.value,
       weights: editing.value.weights,
       alarm_severity_weights: editing.value.alarm_severity_weights,
       included_device_ids: editing.value.included_device_ids,
     })
-    previewSystemResult.value = r
   } catch (e) {
     previewSystemResult.value = null
-    console.warn('preview-system failed', e)
-  } finally {
-    previewSystemLoading.value = false
-  }
+    console.warn('preview-system', e)
+  } finally { previewSystemLoading.value = false }
 }
 
 async function runPreviewDevice() {
-  if (!previewDeviceId.value || !editing.value) {
-    previewDeviceResult.value = null
-    return
-  }
+  if (!previewDeviceId.value || !editing.value) { previewDeviceResult.value = null; return }
   previewDeviceLoading.value = true
   try {
-    const r = await api.post('/api/health-rules/preview', {
+    previewDeviceResult.value = await api.post('/api/health-rules/preview', {
       scope: 'device',
       device_id: previewDeviceId.value,
       weights: editing.value.weights,
       alarm_severity_weights: editing.value.alarm_severity_weights,
       included_device_ids: editing.value.included_device_ids,
     })
-    previewDeviceResult.value = r
   } catch (e) {
     previewDeviceResult.value = null
-    console.warn('preview-device failed', e)
-  } finally {
-    previewDeviceLoading.value = false
-  }
+    console.warn('preview-device', e)
+  } finally { previewDeviceLoading.value = false }
 }
 
-// ── 保存 ──
+// ── 保存/删除 ──
 async function saveRule() {
-  if (!editing.value.name?.trim()) {
-    saveMsg.value = '名称不能为空'; saveErr.value = true; return
-  }
-  if (editing.value.scope_type !== 'global' && !editing.value.scope_id) {
-    saveMsg.value = `scope=${editing.value.scope_type} 时必须选 scope_id`; saveErr.value = true; return
+  if (!editing.value.name?.trim()) { saveMsg.value = '名称不能为空'; saveErr.value = true; return }
+  if (editing.value.scope_type === 'system' && !editing.value.scope_id) {
+    saveMsg.value = '作用域=按系统时必须选绑定系统'; saveErr.value = true; return
   }
   saving.value = true; saveMsg.value = ''; saveErr.value = false
   try {
-    let r
     const payload = {
       name: editing.value.name,
+      scope_type: editing.value.scope_type,
+      scope_id: editing.value.scope_id,
       weights: editing.value.weights,
       param_thresholds: editing.value.param_thresholds,
       alarm_severity_weights: editing.value.alarm_severity_weights,
       included_device_ids: scopeMode.value === 'custom' ? editing.value.included_device_ids : [],
-      scope_id: editing.value.scope_id,
     }
-    if (editing.value.id) {
-      payload.scope_type = editing.value.scope_type
-      r = await api.put(`/api/health-rules/${editing.value.id}`, payload)
-    } else {
-      payload.scope_type = editing.value.scope_type
-      r = await api.post('/api/health-rules', payload)
-    }
+    const r = editing.value.id
+      ? await api.put(`/api/health-rules/${editing.value.id}`, payload)
+      : await api.post('/api/health-rules', payload)
     saveMsg.value = `已保存 (v${r.version})`
     await loadRules()
     selectRule(r)
   } catch (e) {
     saveMsg.value = e?.message || '保存失败'; saveErr.value = true
-  } finally {
-    saving.value = false
-  }
+  } finally { saving.value = false }
 }
 
 async function confirmDelete(rule) {
-  if (rule.name === 'default-global') {
-    alert('default-global 是内置规则, 不允许删除')
-    return
-  }
+  if (rule.name === 'default-global') { alert('default-global 是内置规则, 不允许删除'); return }
   if (!confirm(`确定删除规则 "${rule.name}"? (软删, 可后期恢复)`)) return
   try {
     await api.delete(`/api/health-rules/${rule.id}`)
     if (editing.value?.id === rule.id) cancelEdit()
     await loadRules()
-  } catch (e) {
-    alert(e?.message || '删除失败')
-  }
+  } catch (e) { alert(e?.message || '删除失败') }
 }
 
 onMounted(() => {
   loadRules()
   loadDevices()
   loadSystems()
-  loadProductTypes()
 })
 </script>
 
 <style scoped>
-.hr-layout { display: grid; grid-template-columns: 300px 1fr; gap: 16px; min-height: 70vh; }
+/* 顶部 toolbar */
+.hr-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.hr-title { margin: 0; font-size: 18px; font-weight: 600; }
+.hr-top-actions { display: flex; gap: 8px; }
+
+/* 主布局 — 撑满 PageLayout.pg-scroll 可用区 */
+.hr-layout {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 16px;
+  height: 100%;
+  min-height: 0;       /* grid item 关键: 允许子项 overflow */
+}
+.hr-list, .hr-editor {
+  min-height: 0;        /* 同上 */
+  overflow-y: auto;
+}
 .hr-list {
   background: var(--surface-elevated, #fafafa);
   border: 1px solid var(--border, #e5e7eb);
   border-radius: 8px;
   padding: 12px;
-  overflow-y: auto;
-  max-height: calc(100vh - 200px);
 }
 .hr-list-head { font-weight: 600; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
 .count-badge {
@@ -620,9 +646,9 @@ onMounted(() => {
 .hr-editor {
   padding: 20px; background: var(--surface, #fff);
   border: 1px solid var(--border, #e5e7eb); border-radius: 8px;
-  overflow-y: auto; max-height: calc(100vh - 200px);
 }
 .hr-editor.hr-empty { display: flex; align-items: center; justify-content: center; color: var(--text-secondary, #9ca3af); }
+
 .sec-title {
   font-size: 14px; font-weight: 600; margin: 20px 0 10px;
   padding-bottom: 6px; border-bottom: 1px solid var(--border, #e5e7eb);
@@ -634,7 +660,6 @@ onMounted(() => {
 .form-row { display: flex; flex-direction: column; gap: 4px; }
 .form-row label { font-size: 12px; color: var(--text-secondary, #6b7280); }
 
-/* ctrl-input — 对齐 ProductTypeDrawer (问题 2) */
 .ctrl-input {
   width: 100%; height: 38px; padding: 0 12px;
   border: 1px solid var(--border, #d1d5db); border-radius: 6px;
@@ -714,4 +739,46 @@ onMounted(() => {
 .ctrl-danger:hover { background: #dc2626; }
 .save-msg { font-size: 12px; color: #22c55e; }
 .save-msg.err { color: #ef4444; }
+
+/* 健康度说明抽屉 */
+.doc-mask {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0, 0, 0, 0.35); z-index: 1000;
+  display: flex; justify-content: flex-end;
+}
+.doc-drawer {
+  width: min(540px, 100vw);
+  height: 100vh;
+  background: #fff;
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.12);
+  display: flex; flex-direction: column;
+}
+.doc-head {
+  padding: 16px 20px; border-bottom: 1px solid #e5e7eb;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.doc-head h3 { margin: 0; font-size: 16px; }
+.doc-close {
+  border: none; background: transparent; cursor: pointer;
+  font-size: 22px; line-height: 1; color: #6b7280;
+}
+.doc-close:hover { color: #111827; }
+.doc-body {
+  padding: 16px 20px; overflow-y: auto; font-size: 13px; line-height: 1.7;
+  flex: 1;
+}
+.doc-body h4 { margin: 16px 0 8px; font-size: 14px; color: #6366f1; }
+.doc-body h4:first-child { margin-top: 0; }
+.doc-body p { margin: 0 0 8px; }
+.doc-body ul { padding-left: 20px; margin: 0 0 10px; }
+.doc-body li { margin-bottom: 4px; }
+.doc-formula {
+  background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px;
+  padding: 10px 12px; margin: 0 0 10px; font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px; line-height: 1.6; white-space: pre-wrap;
+}
+.doc-table { width: 100%; border-collapse: collapse; margin: 4px 0 12px; font-size: 12px; }
+.doc-table th, .doc-table td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; }
+.doc-table th { background: #f9fafb; font-weight: 600; }
+.grade-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 </style>
