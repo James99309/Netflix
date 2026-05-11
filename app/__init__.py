@@ -1139,6 +1139,9 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] Sprint 1: device_telemetry_ts created (+hypertable+index)')
 
+    # Sprint 4 T1: 拓扑画布/节点/连线表已通过 SQL 直接建 (避免 startup DDL 死锁),
+    # 模型已在 app/models/topology.py 注册到 metadata, 此处不再走 startup migration
+
     if 'description' not in proj_cols:
         db.session.execute(text('ALTER TABLE projects ADD COLUMN description TEXT DEFAULT \'\''))
         db.session.commit()
