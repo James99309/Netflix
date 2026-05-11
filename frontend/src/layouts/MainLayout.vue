@@ -73,6 +73,15 @@
     <!-- Sidebar (三分区: 我的项目 / 业务应用 / 系统管理) -->
     <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <nav class="sidebar-nav">
+        <!-- Sprint 2: 大屏入口 (置顶, a target=_blank 新开 tab) -->
+        <a class="nav-bigscreen"
+           :href="bigScreenUrl"
+           target="_blank" rel="noopener"
+           :title="sidebarCollapsed ? '项目总览(新)' : ''">
+          <MonitorPlay :size="18" />
+          <span class="nav-label" v-show="!sidebarCollapsed">项目总览(新)</span>
+          <span class="new-badge" v-show="!sidebarCollapsed">NEW</span>
+        </a>
         <div v-for="sec in menuSections" :key="sec.key" class="nav-section">
           <div v-if="!sidebarCollapsed" class="nav-section-head"
                @click="toggleSection(sec.key)">
@@ -120,7 +129,8 @@ import {
   ClipboardList, UserCog, Link, Package, CalendarClock, Route,
   Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
   LocateFixed,
-  HardDrive, Server, ShieldCheck, Network
+  HardDrive, Server, ShieldCheck, Network,
+  MonitorPlay,  // Sprint 2: 大屏入口图标
 } from 'lucide-vue-next'
 
 const router = useRouter()
@@ -261,6 +271,12 @@ const menuSections = computed(() => {
     })
   }
   return sections
+})
+
+// Sprint 2: 大屏 URL (带当前 project_id)
+const bigScreenUrl = computed(() => {
+  const pid = projectStore.currentProjectId
+  return pid ? `/overview-screen?project_id=${pid}` : '/overview-screen'
 })
 
 function toggleTheme() {
@@ -486,6 +502,28 @@ onUnmounted(() => {
 
 .sidebar.collapsed {
   width: var(--sidebar-collapsed-w);
+}
+
+/* Sprint 2: 大屏入口 (sidebar 顶部 special link) */
+.nav-bigscreen {
+  display: flex; align-items: center; gap: 10px;
+  margin: 8px 12px; padding: 10px 12px;
+  border-radius: 8px; cursor: pointer;
+  background: linear-gradient(135deg, rgba(6,182,212,0.12), rgba(139,92,246,0.12));
+  border: 1px solid rgba(6,182,212,0.2);
+  color: #06b6d4; text-decoration: none; font-size: 13px; font-weight: 500;
+  transition: all 0.2s;
+}
+.nav-bigscreen:hover {
+  background: linear-gradient(135deg, rgba(6,182,212,0.20), rgba(139,92,246,0.20));
+  border-color: rgba(6,182,212,0.4);
+}
+.sidebar.collapsed .nav-bigscreen {
+  justify-content: center; padding: 10px 0; margin: 8px 8px;
+}
+.new-badge {
+  margin-left: auto; padding: 1px 6px; font-size: 9px; font-weight: 700;
+  background: #f59e0b; color: white; border-radius: 4px; letter-spacing: 0.5px;
 }
 
 .sidebar-nav {

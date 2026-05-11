@@ -20,6 +20,15 @@ async function request(url, options = {}) {
         bodyMsg = d.error || d.message || bodyMsg
       }
     } catch { /* ignore */ }
+    // Sprint 2: 大屏 tab 不跳登录 (新开 tab, 主 tab 会处理), 仅锁屏
+    if (window.location.pathname.startsWith('/overview-screen')) {
+      if (typeof window.__nfBigScreenLock === 'function') {
+        window.__nfBigScreenLock()
+      }
+      const err = new Error(bodyMsg)
+      err.status = 401
+      throw err
+    }
     setTimeout(() => {
       localStorage.removeItem('netflex_token')
       localStorage.removeItem('netflex_user')

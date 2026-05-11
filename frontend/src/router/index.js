@@ -20,6 +20,13 @@ const routes = [
     meta: { title: '系统初始化', allowMustChange: true, allowNoProject: true },
   },
   {
+    // Sprint 2: 大屏 (独立路由, 无 MainLayout, 新开 tab 用)
+    path: '/overview-screen',
+    name: 'OverviewScreen',
+    component: () => import('../views/OverviewScreen.vue'),
+    meta: { title: '项目总览大屏', bigScreen: true },
+  },
+  {
     path: '/',
     component: () => import('../layouts/MainLayout.vue'),
     children: [
