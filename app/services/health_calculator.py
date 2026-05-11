@@ -370,7 +370,10 @@ def compute_project_score(
     from app.models.org import System
     systems: List[System] = (
         db.session.query(System)
-        .filter(System.project_id == project_id)
+        .filter(
+            System.project_id == project_id,
+            System.deleted_at.is_(None),  # bugfix: 过滤软删系统
+        )
         .all()
     )
     if not systems:
