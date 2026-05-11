@@ -294,3 +294,13 @@ def health_history():
         'to': to_ts.isoformat(),
         'items': [r.to_dict() for r in rows],
     })
+
+# 2+3 B3 (2026-05-11): 参数告警触发开发端点 (admin, 手动触发用于测试)
+@bp.route('/api/dev/trigger-param-alarms/<int:project_id>', methods=['POST'])
+@role_required('admin')
+def dev_trigger_param_alarms(project_id):
+    from app.services.parameter_alarm_service import (
+        trigger_parameter_alarms_for_project,
+    )
+    result = trigger_parameter_alarms_for_project(project_id)
+    return jsonify(result)
