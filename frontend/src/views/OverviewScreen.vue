@@ -163,8 +163,9 @@
                     </div>
                   </div>
                   <div class="chart-card chart-top10">
-                    <div class="chart-title">TOP10 告警设备 <span class="section-tag">DEMO</span></div>
-                    <v-chart class="chart chart-tall" :option="top10Opt" autoresize />
+                    <div class="chart-title">TOP10 告警设备 · 近 24h</div>
+                    <div v-if="!topAlarmsList.length" class="section-empty chart-empty">24h 内无告警 ✓</div>
+                    <v-chart v-else class="chart chart-tall" :option="top10Opt" autoresize />
                   </div>
                 </div>
 
@@ -312,19 +313,8 @@ const bizMock = ref([
   { label: '通话统计', num: 152, plan: null, ratio: null, trend: [120, 135, 148, 130, 158, 162, 152] },
 ])
 
-// T3d: TOP10 告警设备 mock (一期 DEMO, 等 /api/overview/top-alarms API)
-const top10Mock = ref([
-  { name: '信道机-A1', count: 23 },
-  { name: '远端机-B5', count: 17 },
-  { name: '近端机-C2', count: 14 },
-  { name: '远端机-D7', count: 12 },
-  { name: '信道机-A2', count: 9 },
-  { name: '远端机-B3', count: 7 },
-  { name: '近端机-C5', count: 5 },
-  { name: '远端机-D2', count: 4 },
-  { name: '远端机-B1', count: 3 },
-  { name: '近端机-C1', count: 2 },
-])
+// Sprint 3 A: TOP10 告警设备真实数据 (24h 窗口)
+const topAlarmsList = ref([])
 
 // T3d: sparkline 7d 折线 SVG points (viewBox 100x20)
 function sparkPoints(arr) {
@@ -375,9 +365,9 @@ const totalDevices = computed(() => {
   return (s.dev_healthy || 0) + (s.dev_offline || 0) + (s.dev_alarm || 0)
 })
 
-// T3d: TOP10 告警设备横向条形图 (mock)
+// Sprint 3 A: TOP10 告警设备横向条形图 (真实数据, 24h 窗口)
 const top10Opt = computed(() => {
-  const data = top10Mock.value.slice().reverse()  // echarts y 倒序显示, reverse 让最高在顶
+  const data = topAlarmsList.value.slice().reverse()  // echarts y 倒序: reverse 让最高在顶
   return {
     grid: { left: 88, right: 24, top: 6, bottom: 6, containLabel: false },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: '{b}: {c} 次' },
@@ -387,7 +377,7 @@ const top10Opt = computed(() => {
     },
     yAxis: {
       type: 'category', inverse: false,
-      data: data.map(x => x.name),
+      data: data.map(x => x.device_name),
       axisLabel: { color: '#94a3b8', fontSize: 11 },
       axisLine: { show: false }, axisTick: { show: false }
     },
@@ -530,6 +520,7 @@ async function refreshAll() {
     loadProjectHealth(),
     loadAlarmStats(),
     loadActiveAlarms(),
+    loadTopAlarms(),
   ])
 }
 
@@ -550,6 +541,17 @@ async function loadAlarmStats() {
   } catch (e) {
     if (e?.status === 401) locked.value = true
     else alarmStats.value = { status_counts: {}, trend_24h: [], dev_healthy: 0, dev_offline: 0, dev_alarm: 0 }
+  }
+}
+
+// Sprint 3 A: 拉 TOP10 告警设备 (24h)
+async function loadTopAlarms() {
+  if (!projectId.value) return
+  try {
+    topAlarmsList.value = await api.get(`/api/overview/top-alarms/${projectId.value}?limit=10&hours=24`)
+  } catch (e) {
+    if (e?.status === 401) locked.value = true
+    else topAlarmsList.value = []
   }
 }
 
@@ -739,6 +741,7 @@ onMounted(() => {
   loadProjectHealth()
   loadAlarmStats()
   loadActiveAlarms()
+  loadTopAlarms()
   initMapWhenReady()
   // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())
@@ -1065,6 +1068,10 @@ onUnmounted(() => {
 .chart { width: 100%; height: 140px; }
 .chart-tall { height: 200px; }
 .chart-trend { height: 160px; }
+.chart-empty {
+  display: flex; align-items: center; justify-content: center;
+  height: 200px; font-size: 12px;
+}
 .chart-full { width: 100%; }
 
 /* 甜甜圈中心叠加层 */

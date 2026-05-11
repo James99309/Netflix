@@ -361,6 +361,67 @@ def overview_areas(project_id):
     return jsonify(result)
 
 
+# Sprint 3 A (2026-05-11): 总览大屏 - TOP N 告警设备 (运维区 TOP10 真实数据源)
+@bp.route('/api/overview/top-alarms/<int:project_id>', methods=['GET'])
+@login_required
+def overview_top_alarms(project_id):
+    """返回项目下告警次数最多的设备 TOP N (大屏运维区用).
+
+    Query params:
+      - limit: int, 默认 10, 最大 20
+      - hours: int, 时间窗口 (小时), 默认 24; 传 0 表示不限时间
+    返回: [{ device_id, device_name, count, latest_at }]
+    """
+    from sqlalchemy import func
+    from app.models.alarm import Alarm
+    from app.models.device import Device
+
+    try:
+        limit = min(max(1, int(request.args.get('limit', 10))), 20)
+    except (TypeError, ValueError):
+        limit = 10
+    try:
+        hours = int(request.args.get('hours', 24))
+    except (TypeError, ValueError):
+        hours = 24
+
+    q = (
+        db.session.query(
+            Alarm.device_id,
+            Device.name.label('device_name'),
+            func.count(Alarm.id).label('count'),
+            func.max(Alarm.created_at).label('latest_at'),
+        )
+        .join(Device, Device.id == Alarm.device_id)
+        .filter(
+            Device.deleted_at.is_(None),
+            Device.project_id == project_id,
+        )
+    )
+    if hours > 0:
+        from datetime import datetime, timedelta
+        from_ts = datetime.utcnow() - timedelta(hours=hours)
+        q = q.filter(Alarm.created_at >= from_ts)
+
+    rows = (
+        q.group_by(Alarm.device_id, Device.name)
+         .order_by(func.count(Alarm.id).desc())
+         .limit(limit)
+         .all()
+    )
+
+    result = [
+        {
+            'device_id': r.device_id,
+            'device_name': r.device_name or f'设备 #{r.device_id}',
+            'count': int(r.count or 0),
+            'latest_at': r.latest_at.isoformat() if r.latest_at else None,
+        }
+        for r in rows
+    ]
+    return jsonify(result)
+
+
 # 2+3 B3 (2026-05-11): 参数告警触发开发端点 (admin, 手动触发用于测试)
 @bp.route('/api/dev/trigger-param-alarms/<int:project_id>', methods=['POST'])
 @role_required('admin')
