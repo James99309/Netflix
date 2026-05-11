@@ -154,6 +154,72 @@
           </div>
         </div>
 
+        <h3 class="sec-title">
+          参与算分的参量与阈值
+          <span class="sec-hint">勾选哪些参量参与"参数"维度评分, 同时配阈值</span>
+        </h3>
+        <div v-if="!editing.id" class="hint hint-info">
+          请先点击下方"创建规则"保存基本信息, 再回来配置参量列表.
+        </div>
+        <div v-else-if="applicableParams.length === 0" class="hint">
+          当前规则适用范围内, 没有"已绑定驱动版本"的产品型号.<br>
+          请先到"系统管理 → 产品类型库"编辑产品并绑定驱动版本.
+        </div>
+        <div v-else class="param-types">
+          <div v-for="t in applicableParams" :key="t.product_type_id" class="param-type">
+            <div class="param-type-head" @click="toggleType(t.product_type_id)">
+              <span class="param-type-toggle">{{ expandedTypes[t.product_type_id] ? '▼' : '▶' }}</span>
+              <span class="param-type-name">{{ t.product_type }} · {{ t.name }}</span>
+              <span class="param-type-stat">{{ paramSelectedCount(t.product_type_id) }} / {{ t.params.length }} 已选</span>
+            </div>
+            <div v-if="expandedTypes[t.product_type_id]" class="param-rows">
+              <div class="param-row param-row-head">
+                <span></span>
+                <span>参量</span>
+                <span>下限合格</span>
+                <span>上限合格</span>
+                <span>下限警告</span>
+                <span>上限警告</span>
+              </div>
+              <div v-for="p in t.params" :key="p.code" class="param-row">
+                <input
+                  type="checkbox"
+                  :checked="isParamChecked(t.product_type_id, p.code)"
+                  @change="toggleParam(t.product_type_id, p.code, p.default_thresholds)"
+                />
+                <span class="param-name" :title="p.code">
+                  {{ p.name || p.code }}
+                  <span class="param-unit" v-if="p.unit">{{ p.unit }}</span>
+                </span>
+                <input
+                  type="number" step="any" class="ctrl-input ctrl-input-sm"
+                  :disabled="!isParamChecked(t.product_type_id, p.code)"
+                  :value="getThreshold(t.product_type_id, p.code, 'greenMin')"
+                  @input="setThreshold(t.product_type_id, p.code, 'greenMin', $event)"
+                />
+                <input
+                  type="number" step="any" class="ctrl-input ctrl-input-sm"
+                  :disabled="!isParamChecked(t.product_type_id, p.code)"
+                  :value="getThreshold(t.product_type_id, p.code, 'greenMax')"
+                  @input="setThreshold(t.product_type_id, p.code, 'greenMax', $event)"
+                />
+                <input
+                  type="number" step="any" class="ctrl-input ctrl-input-sm"
+                  :disabled="!isParamChecked(t.product_type_id, p.code)"
+                  :value="getThreshold(t.product_type_id, p.code, 'yellowMin')"
+                  @input="setThreshold(t.product_type_id, p.code, 'yellowMin', $event)"
+                />
+                <input
+                  type="number" step="any" class="ctrl-input ctrl-input-sm"
+                  :disabled="!isParamChecked(t.product_type_id, p.code)"
+                  :value="getThreshold(t.product_type_id, p.code, 'yellowMax')"
+                  @input="setThreshold(t.product_type_id, p.code, 'yellowMax', $event)"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
         <h3 class="sec-title">实时预览 — 系统级</h3>
         <div class="preview-block">
           <div class="form-row" style="max-width: 320px">
@@ -375,6 +441,10 @@ const scopeMode = ref('all')
 const deviceTypeFilter = ref('')
 const docDrawerOpen = ref(false)
 
+// 问题 3: 参与算分的参量列表 (按 ProductType 分组, 后端 applicable-params 返)
+const applicableParams = ref([])              // [{product_type_id, product_type, name, driver_version_id, params:[{code,name,unit,is_common_metric_default,default_thresholds}]}]
+const expandedTypes = ref({})                  // {[type_id]: true} 折叠状态
+
 const previewSystemId = ref('')
 const previewSystemResult = ref(null)
 const previewSystemLoading = ref(false)
@@ -424,6 +494,73 @@ function onPreviewTypeChange() {
 function getDeviceName(id) {
   const d = devices.value.find(x => x.id === id)
   return d ? d.name : `#${id}`
+}
+
+// ── 问题 3: 参量勾选 + 阈值编辑 helpers ──
+async function loadApplicableParams(rid) {
+  if (!rid) { applicableParams.value = []; return }
+  try {
+    const data = await api.get(`/api/health-rules/${rid}/applicable-params`)
+    applicableParams.value = data.product_types || []
+    // 默认展开第一个 type
+    expandedTypes.value = {}
+    if (applicableParams.value.length > 0) {
+      expandedTypes.value[applicableParams.value[0].product_type_id] = true
+    }
+  } catch (e) {
+    console.warn('loadApplicableParams', e)
+    applicableParams.value = []
+  }
+}
+
+function toggleType(typeId) {
+  expandedTypes.value[typeId] = !expandedTypes.value[typeId]
+}
+
+function isParamChecked(typeId, code) {
+  const t = editing.value?.param_thresholds?.[String(typeId)]
+  return !!(t && t[code])
+}
+
+function toggleParam(typeId, code, defaultThresholds) {
+  if (!editing.value) return
+  const pt = editing.value.param_thresholds = editing.value.param_thresholds || {}
+  const typeKey = String(typeId)
+  const typeEntry = pt[typeKey] = pt[typeKey] || {}
+  if (typeEntry[code]) {
+    delete typeEntry[code]
+    if (Object.keys(typeEntry).length === 0) delete pt[typeKey]
+  } else {
+    // 从默认阈值初始化, 没默认则空 dict (用户后续输入)
+    typeEntry[code] = { ...(defaultThresholds || {}) }
+  }
+  schedulePreview()
+}
+
+function getThreshold(typeId, code, key) {
+  const t = editing.value?.param_thresholds?.[String(typeId)]?.[code]
+  return t && t[key] !== undefined && t[key] !== null ? t[key] : ''
+}
+
+function setThreshold(typeId, code, key, e) {
+  if (!editing.value) return
+  const pt = editing.value.param_thresholds = editing.value.param_thresholds || {}
+  const typeKey = String(typeId)
+  const typeEntry = pt[typeKey] = pt[typeKey] || {}
+  const entry = typeEntry[code] = typeEntry[code] || {}
+  const v = e.target.value
+  if (v === '' || v === null) {
+    delete entry[key]
+  } else {
+    const num = Number(v)
+    if (!isNaN(num)) entry[key] = num
+  }
+  schedulePreview()
+}
+
+function paramSelectedCount(typeId) {
+  const t = editing.value?.param_thresholds?.[String(typeId)]
+  return t ? Object.keys(t).length : 0
 }
 const weightsSumPct = computed(() =>
   WEIGHT_KEYS.reduce((s, k) => s + weightPct(k), 0),
@@ -479,6 +616,7 @@ function selectRule(r) {
   saveErr.value = false
   previewSystemResult.value = null
   previewDeviceResult.value = null
+  loadApplicableParams(r.id)
   if (previewSystemId.value) runPreviewSystem()
   if (previewDeviceId.value) runPreviewDevice()
 }
@@ -787,6 +925,42 @@ onMounted(() => {
 .contrib-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
 .contrib-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; font-size: 12px; padding: 2px 0; }
 .contrib-name { color: var(--text, #111827); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 参与算分的参量与阈值 — 问题 3 */
+.param-types { display: flex; flex-direction: column; gap: 10px; }
+.param-type {
+  border: 1px solid var(--border, #e5e7eb); border-radius: 6px; overflow: hidden;
+}
+.param-type-head {
+  background: var(--surface-elevated, #fafafa); padding: 8px 12px;
+  display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px;
+  user-select: none;
+}
+.param-type-head:hover { background: rgba(99, 102, 241, 0.06); }
+.param-type-toggle { color: var(--text-secondary, #6b7280); width: 12px; font-size: 11px; }
+.param-type-name { flex: 1; font-weight: 500; }
+.param-type-stat {
+  background: rgba(99, 102, 241, 0.1); color: #6366f1;
+  padding: 2px 8px; border-radius: 10px; font-size: 11px;
+}
+.param-rows { padding: 8px 12px 12px; }
+.param-row {
+  display: grid;
+  grid-template-columns: 24px 1.6fr 1fr 1fr 1fr 1fr;
+  gap: 8px; align-items: center; padding: 4px 0; font-size: 12px;
+}
+.param-row-head {
+  font-size: 11px; color: var(--text-secondary, #6b7280);
+  border-bottom: 1px solid var(--border, #e5e7eb); padding-bottom: 6px; margin-bottom: 4px;
+}
+.param-row input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
+.param-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.param-unit {
+  margin-left: 4px; padding: 1px 5px; background: rgba(99, 102, 241, 0.08);
+  color: #6366f1; border-radius: 3px; font-size: 10px;
+}
+.ctrl-input-sm { height: 28px; padding: 0 8px; font-size: 12px; }
+.ctrl-input-sm:disabled { background: var(--surface-elevated, #f5f5f5); color: var(--text-secondary, #9ca3af); cursor: not-allowed; }
 .contrib-weight { color: var(--text-secondary, #9ca3af); }
 .contrib-score { font-weight: 600; }
 
