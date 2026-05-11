@@ -64,19 +64,18 @@
             </div>
           </div>
 
-          <!-- Sprint 0: sub_type + supported_bands (合路器/双工器 子分类) -->
-          <div class="ctrl-row">
-            <div>
-              <label>子类型 (仅合路器/双工器用)</label>
+          <!-- Sprint 0 (v3): sub_type 仅合路器 + 用 form-row-2col 对齐其他字段样式 -->
+          <div class="form-row-2col" v-if="isCombiner">
+            <div class="form-row">
+              <label>合路器子类型</label>
               <select v-model="form.sub_type" class="ctrl-input">
-                <option value="">— 无 —</option>
-                <option value="same_band">同频合路器 (same_band)</option>
-                <option value="cross_band">跨频合路器 (cross_band)</option>
-                <option value="duplexer">双工器 (duplexer)</option>
+                <option value="">— 请选择 —</option>
+                <option value="same_band">同频合路器 (信道机侧)</option>
+                <option value="cross_band">跨频合路器 (远端机末端汇合)</option>
               </select>
             </div>
-            <div>
-              <label>支持频段 (逗号分隔, 跨频合路器用)</label>
+            <div class="form-row" v-if="form.sub_type === 'cross_band'">
+              <label>支持频段 (逗号分隔)</label>
               <input v-model="form.supported_bands_str" class="ctrl-input" placeholder="如 350M, 400M, 800M" />
             </div>
           </div>
@@ -194,6 +193,10 @@ function emptyForm() {
   }
 }
 
+// Sprint 0 (v2): only 合路器 needs sub_type, only cross_band needs supported_bands
+const isCombiner = computed(() => form.value.product_type === '合路器')
+
+
 // sync form when drawer opens
 watch(() => props.visible, (v) => {
   if (v) {
@@ -295,9 +298,11 @@ async function handleSave() {
       device_category: form.value.device_category || null,
       icon_asset_id:   form.value.icon_asset_id || null,
       display_color:   form.value.display_color || null,
-      // Sprint 0: combiner sub_type + supported_bands
-      sub_type:        form.value.sub_type || null,
-      supported_bands: (form.value.supported_bands_str || '').split(',').map(s => s.trim()).filter(Boolean),
+      // Sprint 0 (v2): only 合路器 carries sub_type; only cross_band carries supported_bands
+      sub_type:        (form.value.product_type === '合路器' ? (form.value.sub_type || null) : null),
+      supported_bands: ((form.value.product_type === '合路器' && form.value.sub_type === 'cross_band')
+                          ? (form.value.supported_bands_str || '').split(',').map(s => s.trim()).filter(Boolean)
+                          : []),
     }
 
     if (props.editing) {

@@ -889,10 +889,9 @@ def _auto_migrate():
         "WHERE product_type='合路器' AND name LIKE '系统合路器%' "
         "AND sub_type IS NULL AND deleted_at IS NULL"
     )).rowcount
-    _r3 = db.session.execute(text(
-        "UPDATE product_types SET sub_type='duplexer' "
-        "WHERE product_type='双工器' AND sub_type IS NULL AND deleted_at IS NULL"
-    )).rowcount
+    # NOTE: duplexer (双工器) does NOT need sub_type — product_type itself expresses it.
+    # Earlier code tagged sub_type='duplexer' which was redundant; removed 2026-05-11.
+    _r3 = 0
     if _r1 or _r2 or _r3:
         db.session.commit()
         print(f"[migrate] Sprint 0: combiner sub_type tagged: "
