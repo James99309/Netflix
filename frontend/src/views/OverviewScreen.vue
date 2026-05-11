@@ -4,26 +4,6 @@
 -->
 <template>
   <div class="overview-screen">
-    <header class="top-bar">
-      <div class="left">
-        <span class="brand">NETFLEX</span>
-      </div>
-      <div class="right">
-        <span class="updated">
-          <span class="updated-dot" :class="{ active: secAgo < 3 }"></span>
-          更新于 {{ updatedHint }}
-        </span>
-        <button class="icon-btn" @click="toggleFullscreen"
-                :title="isFullscreen ? '退出全屏 (F11)' : '全屏 (F11)'">
-          <Maximize2 v-if="!isFullscreen" :size="16" />
-          <Minimize2 v-else :size="16" />
-        </button>
-        <button class="icon-btn" @click="exit" title="退出大屏">
-          <X :size="16" />
-        </button>
-      </div>
-    </header>
-
     <main class="content">
       <!-- 模式切换 (左侧纵向, 按用户截图调子) -->
       <div class="mode-side-switch">
@@ -42,10 +22,15 @@
         <div v-if="mapLoading" class="map-state">地图加载中…</div>
         <div v-else-if="!areas.length" class="map-state">该项目暂无区域</div>
 
-        <!-- T3c: 左上角健康度卡片 (圆环 + 项目名组合, 按参考图调子) -->
-        <div v-if="projectHealth" class="health-card">
-          <div class="health-ring" @click="scrollToOps" title="点击查看运维明细">
-            <svg width="88" height="88" viewBox="0 0 120 120">
+        <!-- T3e: NETFLEX + 健康度 + 项目名 合并卡 (替代顶部 header) -->
+        <div class="brand-health-card">
+          <div class="brand-block">
+            <div class="brand-main">NETFLEX</div>
+            <div class="brand-sub">SMART BUILDING</div>
+          </div>
+          <div class="brand-divider"></div>
+          <div v-if="projectHealth" class="health-ring" @click="scrollToOps" title="点击查看运维明细">
+            <svg width="76" height="76" viewBox="0 0 120 120">
               <circle cx="60" cy="60" r="50" fill="none"
                       stroke="rgba(255,255,255,0.06)" stroke-width="8" />
               <circle cx="60" cy="60" r="50" fill="none"
@@ -68,7 +53,8 @@
 
         <!-- T3c: 右侧 ~50% 平铺信息面板 (Dec 25 修正版) -->
         <transition name="panel-slide">
-          <div v-show="panelOpen" class="info-panel-v2">
+          <div v-show="panelOpen" class="info-panel-v2"
+               @mouseenter="panelHover = true" @mouseleave="panelHover = false">
             <div class="panel-body-v2">
               <div class="panel-top">
                 <div class="panel-top-left">
@@ -77,10 +63,20 @@
                     <ChevronRight :size="16" />
                   </button>
                 </div>
-                <button class="indoor-btn" disabled title="Sprint 5 接入: 点击区域 / 缩放至 18+ 进入楼层平面图">
-                  <Building2 :size="14" /> 进入室内
-                </button>
+                <div class="panel-top-right">
+                  <div class="page-indicator">
+                    <span v-for="i in PAGE_COUNT" :key="i"
+                          :class="{ active: panelPage === (i - 1) }"
+                          @click="setPage(i - 1)" :title="`第 ${i} 屏`"></span>
+                  </div>
+                  <button class="indoor-btn" disabled title="Sprint 5 接入: 点击区域 / 缩放至 18+ 进入楼层平面图">
+                    <Building2 :size="14" /> 进入室内
+                  </button>
+                </div>
               </div>
+              <transition name="page-fade" mode="out-in">
+              <div :key="panelPage" class="page-wrap">
+              <template v-if="panelPage === 0">
 
             <!-- 业务数据 (5 卡, T3d 设计: 主数字 + 完成率小环 + 7d sparkline + DEMO 角标) -->
             <section class="panel-section biz">
@@ -176,21 +172,23 @@
                   <div class="chart-title">24 小时告警趋势 · 共 {{ alarmStats.last_24h ?? 0 }} 条</div>
                   <v-chart class="chart chart-trend" :option="trend24hOpt" autoresize />
                 </div>
-
-                <!-- 系统健康度明细 -->
-                <div v-if="projectHealth?.systems?.length" class="systems-block">
-                  <div class="trend-label">系统健康度明细</div>
-                  <div class="sys-list">
-                    <div v-for="s in projectHealth.systems" :key="s.system_id" class="sys-row">
-                      <div class="sys-info">
-                        <span class="sys-name">{{ s.system_name || ('系统 #' + s.system_id) }}</span>
-                        <span class="sys-meta">远端 {{ s.system_weight }} · 设备 {{ s.aggregated_count || 0 }} / {{ s.device_count || 0 }}</span>
-                      </div>
-                      <span class="sys-score" :style="{ color: s.grade_color || '#94a3b8' }">{{ s.score ?? '—' }}</span>
-                    </div>
-                  </div>
-                </div>
               </template>
+            </section>
+              </template>
+              <template v-else>
+            <!-- 系统健康度明细 -->
+            <section class="panel-section systems">
+              <h3>系统健康度明细</h3>
+              <div v-if="!projectHealth?.systems?.length" class="section-hint">暂无系统</div>
+              <div v-else class="sys-list">
+                <div v-for="s in projectHealth.systems" :key="s.system_id" class="sys-row">
+                  <div class="sys-info">
+                    <span class="sys-name">{{ s.system_name || ('系统 #' + s.system_id) }}</span>
+                    <span class="sys-meta">远端 {{ s.system_weight }} · 设备 {{ s.aggregated_count || 0 }} / {{ s.device_count || 0 }}</span>
+                  </div>
+                  <span class="sys-score" :style="{ color: s.grade_color || '#94a3b8' }">{{ s.score ?? '—' }}</span>
+                </div>
+              </div>
             </section>
 
             <!-- 实时遥测 (placeholder) -->
@@ -220,6 +218,9 @@
               <h3>区域横向比较</h3>
               <p class="section-hint">区域间同类指标对比柱图 (Sprint X 接入)</p>
             </section>
+              </template>
+              </div>
+              </transition>
             </div>
           </div>
         </transition>
@@ -278,6 +279,26 @@ const mapLoading = ref(false)
 const panelOpen = ref(true)
 const alarmStats = ref(null)
 const activeAlarms = ref(null)
+
+// T3e: 分屏轮播 (内容超一屏 → 分 2 page 自动切换, 不显示滚动条)
+const panelPage = ref(0)
+const PAGE_COUNT = 2
+const PAGE_INTERVAL_MS = 12000  // 12s 切一次
+let pageTimer = null
+const panelHover = ref(false)
+function setPage(i) {
+  panelPage.value = ((i % PAGE_COUNT) + PAGE_COUNT) % PAGE_COUNT
+}
+function startPageRotation() {
+  if (pageTimer) clearInterval(pageTimer)
+  pageTimer = setInterval(() => {
+    if (panelHover.value) return  // 鼠标在面板上时暂停
+    setPage(panelPage.value + 1)
+  }, PAGE_INTERVAL_MS)
+}
+function stopPageRotation() {
+  if (pageTimer) { clearInterval(pageTimer); pageTimer = null }
+}
 
 // T3d: 业务 5 卡 mock 数据 (一期 DEMO, 等 patrol/workorder/通话录音 API)
 // 每卡: label / num 主数字 / plan 计划基数 / ratio 完成率% / trend 7d 数组 / unit
@@ -572,12 +593,13 @@ function initMap() {
   if (!mapEl.value || map) return
   map = new window.AMap.Map(mapEl.value, {
     viewMode: '3D',
-    pitch: 45,
+    pitch: 20,           // T3e: 减小到 20 (原 45 导致顶部蓝天明显)
     pitchEnable: true,
     rotateEnable: true,
     zoom: 16,
     center: [121.473701, 31.230416],
     mapStyle: 'amap://styles/dark',
+    skyColor: '#0a0e1a', // T3e: 天空背景跟主题对齐 (如不支持则忽略)
   })
 }
 
@@ -634,11 +656,21 @@ function drawAreas() {
 
 function fitMapToAreas() {
   if (!map || polygons.length === 0) return
-  // 面板覆盖区域: 宽 (50vw - 40), 右边距 20, 所以从右边算让 50vw - 20 (+ 40 buffer 防贴边)
-  // 收起时只剩 36px 浮动按钮 + 20 边距 → 给 80 right padding
-  const rightPad = panelOpen.value ? Math.round(window.innerWidth * 0.5) + 20 : 80
-  const leftPad = 100  // 左侧模式切换栏: 56 width + 16 left + 28 buffer
-  map.setFitView(polygons, false, [80, rightPad, 80, leftPad])
+  // T3e 修正: setFitView padding 在 3D 视图下不准, 改成先全屏 fit + panBy 偏移补偿
+  // 1) 用对称小 padding 让 polygon 充分占满视野
+  map.setFitView(polygons, true, [120, 120, 120, 120])
+  // 2) 算面板/侧栏覆盖的可视宽度差, 把地图视野水平偏移让 polygon 落在 inner 中心
+  const W = window.innerWidth
+  const rightCover = panelOpen.value ? Math.round(W * 0.5) : 0  // 面板宽度 ~50vw
+  const leftCover = 56 + 16  // 模式切换栏宽度 + left
+  const offsetX = (rightCover - leftCover) / 2
+  if (Math.abs(offsetX) > 5) {
+    // panBy 正 x 把地图视野向右移 = 显示内容向左滑 = polygon 视觉向左
+    // 我们要 polygon 从屏幕中心 (W/2) 移到 (leftCover + (W-rightCover-leftCover)/2)
+    // 即 polygon 屏幕坐标 +(W - leftCover - rightCover - W) / 2 = -(leftCover + rightCover)/2 + ...
+    // 简化: polygon 应该向"左"偏 offsetX, 等价 map 视野向"右"平移 offsetX
+    map.panBy(-offsetX, 0)
+  }
 }
 
 function toggleFullscreen() {
@@ -671,6 +703,8 @@ onMounted(() => {
   // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())
   window.addEventListener('resize', fitMapToAreas)
+  // T3e: 启动分屏轮播 (12s 一次, hover 暂停)
+  startPageRotation()
   // T4a: 启动 10s 持续刷新 (首次 fetch 由 onMounted 内各 load 函数处理)
   refreshTimer = setInterval(() => { refreshAll() }, REFRESH_INTERVAL_MS)
   document.addEventListener('fullscreenchange', onFullscreenChange)
@@ -683,6 +717,7 @@ onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('resize', fitMapToAreas)
+  stopPageRotation()
   if (nowTimer) clearInterval(nowTimer)
   if (refreshTimer) clearInterval(refreshTimer)  // T4a
   delete window.__nfBigScreenLock
@@ -696,19 +731,6 @@ onUnmounted(() => {
   background: #0a0e1a; color: #e5e7eb;
   display: flex; flex-direction: column;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-}
-
-.top-bar {
-  height: 56px; flex-shrink: 0;
-  display: flex; justify-content: space-between;
-  align-items: center; padding: 0 24px;
-  background: #0a0e1a;
-}
-.left { display: flex; align-items: center; gap: 16px; }
-.brand {
-  font-size: 18px; font-weight: 700; letter-spacing: 2px;
-  background: linear-gradient(90deg, #06b6d4, #8b5cf6);
-  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
 }
 
 /* 左侧纵向模式切换 (浮在地图左缘, 用户截图调子) */
@@ -739,49 +761,33 @@ onUnmounted(() => {
   font-size: 11px; letter-spacing: 2px;
 }
 
-.right { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
-.updated {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; color: #94a3b8;
-}
-.updated-dot {
-  width: 6px; height: 6px; border-radius: 50%;
-  background: #475569; transition: background 0.3s;
-}
-.updated-dot.active {
-  background: #22c55e; box-shadow: 0 0 8px #22c55e;
-  animation: pulse 1s ease-in-out infinite;
-}
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-
-.icon-btn {
-  width: 32px; height: 32px;
-  display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 6px; border: none;
-  background: rgba(255, 255, 255, 0.05); color: #94a3b8; cursor: pointer;
-  transition: all 0.2s;
-}
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.1); color: #e5e7eb;
-}
-
 .content { flex: 1; overflow: hidden; position: relative; }
 .map-wrap { position: absolute; inset: 0; }
 .map-canvas { width: 100%; height: 100%; }
-/* T3c: 左上角健康度卡片 (圆环 + 项目名组合, 按参考图调子) */
-.health-card {
+/* T3e: NETFLEX + 健康度 + 项目名 合并卡 (替代顶部 header) */
+.brand-health-card {
   position: absolute; top: 20px; left: 90px; z-index: 10;
-  display: flex; align-items: center; gap: 14px;
-  padding: 10px 18px 10px 10px;
-  background: rgba(15, 20, 36, 0.85); backdrop-filter: blur(12px);
-  border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
-  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+  display: flex; align-items: center; gap: 16px;
+  padding: 12px 20px 12px 16px;
+  background: rgba(15, 20, 36, 0.78); backdrop-filter: blur(16px);
+  border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;
+  box-shadow: 0 12px 36px rgba(0,0,0,0.4);
+}
+.brand-block { display: flex; flex-direction: column; gap: 2px; }
+.brand-main {
+  font-size: 22px; font-weight: 800; letter-spacing: 3px; line-height: 1;
+  background: linear-gradient(90deg, #06b6d4, #8b5cf6);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.brand-sub {
+  font-size: 9px; color: #64748b; letter-spacing: 2px;
+}
+.brand-divider {
+  width: 1px; height: 56px; background: rgba(255,255,255,0.08);
 }
 .health-ring {
-  position: relative; width: 88px; height: 88px; cursor: pointer;
+  position: relative; width: 76px; height: 76px; cursor: pointer;
   filter: drop-shadow(0 0 10px rgba(6,182,212,0.3));
   transition: transform 0.2s;
 }
@@ -789,11 +795,11 @@ onUnmounted(() => {
 .health-num {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
-  font-size: 28px; font-weight: 700; line-height: 1;
+  font-size: 24px; font-weight: 700; line-height: 1;
   margin-top: -6px; pointer-events: none;
 }
 .health-grade {
-  position: absolute; bottom: 14px; left: 0; right: 0;
+  position: absolute; bottom: 10px; left: 0; right: 0;
   text-align: center; font-size: 10px; color: #94a3b8;
   pointer-events: none; letter-spacing: 1px;
 }
@@ -804,11 +810,9 @@ onUnmounted(() => {
   border-radius: 4px; align-self: flex-start;
 }
 .meta-project-name {
-  font-size: 20px; font-weight: 700; letter-spacing: 1px;
-  background: linear-gradient(90deg, #06b6d4, #8b5cf6);
-  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-  background-clip: text;
-  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 18px; font-weight: 700; letter-spacing: 1px;
+  color: #e5e7eb;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
 /* T3c: 右侧 ~50% 平铺信息面板 (Dec 25 修正版, 浮在地图上 + 边距 + 圆角 + 毛玻璃) */
@@ -850,7 +854,7 @@ onUnmounted(() => {
 
 .panel-body-v2 {
   position: absolute; inset: 0;
-  overflow-y: auto; padding: 18px 22px;
+  overflow: hidden; padding: 18px 22px;  /* T3e: 隐藏滚动条, 改分屏轮播 */
   display: flex; flex-direction: column; gap: 16px;
 }
 .panel-top {
@@ -860,6 +864,36 @@ onUnmounted(() => {
 .panel-top-left {
   display: flex; align-items: center; gap: 8px;
 }
+.panel-top-right {
+  display: flex; align-items: center; gap: 14px;
+}
+
+/* T3e: 分屏轮播 page indicator (小圆点) */
+.page-indicator {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.page-indicator span {
+  width: 18px; height: 4px; border-radius: 2px;
+  background: rgba(255,255,255,0.15);
+  cursor: pointer; transition: all 0.3s;
+}
+.page-indicator span:hover { background: rgba(255,255,255,0.3); }
+.page-indicator span.active {
+  width: 28px; background: #06b6d4;
+  box-shadow: 0 0 8px rgba(6,182,212,0.6);
+}
+
+/* T3e: 轮播分屏容器 */
+.page-wrap {
+  flex: 1; min-height: 0;
+  display: flex; flex-direction: column; gap: 16px;
+  overflow: hidden;
+}
+.page-fade-enter-active, .page-fade-leave-active {
+  transition: opacity 0.5s ease, transform 0.5s ease;
+}
+.page-fade-enter-from { opacity: 0; transform: translateY(12px); }
+.page-fade-leave-to { opacity: 0; transform: translateY(-12px); }
 .panel-top h2 {
   margin: 0; font-size: 18px; font-weight: 600; color: #e5e7eb;
   letter-spacing: 1px;
