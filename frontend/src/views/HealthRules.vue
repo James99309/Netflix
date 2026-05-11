@@ -286,7 +286,7 @@
               跨频合路器: {{ previewDeviceResult.note }}
             </div>
             <div v-else class="preview-breakdown">
-              <div v-for="dim in ['online','alarm','param','link']" :key="dim" class="bd-row">
+              <div v-for="dim in ['online','fault','performance','connectivity','environment']" :key="dim" class="bd-row">
                 <span class="bd-label">{{ WEIGHT_LABEL[dim] }}</span>
                 <div class="bd-bar"><div :style="{ width: (previewDeviceResult.breakdown[dim] || 0) + '%' }"></div></div>
                 <span class="bd-val">{{ previewDeviceResult.breakdown[dim] ?? 0 }}</span>
@@ -338,21 +338,23 @@
             <table class="doc-table">
               <thead><tr><th style="width:80px">维度</th><th>含义</th></tr></thead>
               <tbody>
-                <tr><td><b>在线</b></td><td>设备当前是否正常通信 (在线 / 离线)</td></tr>
-                <tr><td><b>告警</b></td><td>当前未处理告警的数量与严重程度. 告警越多、越严重, 此维度得分越低</td></tr>
-                <tr><td><b>参数</b></td><td>关键运行参数 (功率 / 驻波比 / 温度等) 是否处于正常工作范围</td></tr>
-                <tr><td><b>链路</b></td><td>设备与上下游链路的通信质量, 反映组网整体稳定性</td></tr>
+                <tr><td><b>在线</b></td><td>设备当前是否正常通信 (在线 / 离线), 离线则综合分直接计为 0</td></tr>
+                <tr><td><b>故障</b></td><td>设备级硬故障 (掉电 / 模组故障 / 功放电压超限等) 的活跃告警</td></tr>
+                <tr><td><b>性能</b></td><td>性能类告警 (驻波超限 / 输出功率偏 / ALC 等), 影响业务但不致命</td></tr>
+                <tr><td><b>连通</b></td><td>连通类告警 (信道不通 / 回传中断 / 光口断开 / 离线等), 链路相关</td></tr>
+                <tr><td><b>环境</b></td><td>环境类告警 (温度过高/过低 / 风扇 / 电压异常等), 工况环境相关</td></tr>
               </tbody>
             </table>
-            <pre class="doc-formula">设备评分 = 100 × 在线得分 × ( 在线权重
-                          + 告警得分 × 告警权重
-                          + 参数得分 × 参数权重
-                          + 链路得分 × 链路权重 )</pre>
+            <pre class="doc-formula">设备评分 = 100 × 在线 × ( 故障得分 × 故障权重
+                              + 性能得分 × 性能权重
+                              + 连通得分 × 连通权重
+                              + 环境得分 × 环境权重 )</pre>
             <p>关键规则:</p>
             <ul>
-              <li>设备<b>离线</b>时, 后三个维度无评估意义, 综合得分直接计为 <b>0</b></li>
-              <li>设备<b>在线</b>时, 各维度按用户配置的权重加权, 得到 0-100 之间的综合得分</li>
-              <li>用户可在"维度权重"区段调整四个维度的重要性, 拖动滑块自动等比分摊, 合计始终保持 100%</li>
+              <li>设备<b>离线</b>时, 综合得分直接计为 <b>0</b> (在线是乘性基础门槛)</li>
+              <li>设备<b>在线</b>时, 4 类业务类别按用户配置的权重加权, 得到 0-100 之间的综合得分</li>
+              <li>每类得分基于该类内活跃告警的严重度累计扣分, 无告警则该类满分</li>
+              <li>用户可在"维度权重"区段调整四类的重要性, 拖动滑块自动等比分摊, 合计始终保持 100%</li>
             </ul>
 
             <h4>二、告警严重度权重</h4>
@@ -361,12 +363,12 @@
               <thead><tr><th style="width:80px">级别</th><th>典型场景</th></tr></thead>
               <tbody>
                 <tr><td><b>严重</b></td><td>设备掉电 / 联网中断等致命故障</td></tr>
-                <tr><td><b>主要</b></td><td>功放电压超限 / 驻波超限 / 过温等需立即处理的故障</td></tr>
-                <tr><td><b>次要</b></td><td>发射功率偏低等影响业务但不致命的异常</td></tr>
-                <tr><td><b>警告</b></td><td>性能轻度异常, 仅供观察</td></tr>
+                <tr><td><b>高</b></td><td>功放电压超限 / 驻波超限 / 过温等需立即处理的故障</td></tr>
+                <tr><td><b>中</b></td><td>发射功率偏低等影响业务但不致命的异常</td></tr>
+                <tr><td><b>低</b></td><td>性能轻度异常, 仅供观察</td></tr>
               </tbody>
             </table>
-            <p>典型场景: 安全关键业务可将"次要""警告"权重调高, 让轻微问题也及时暴露; 一般运维场景保持默认即可.</p>
+            <p>典型场景: 安全关键业务可将"中""低"权重调高, 让轻微问题也及时暴露; 一般运维场景保持默认即可.</p>
 
             <h4>三、系统健康度</h4>
             <p>一个系统下挂多台设备 (信道机 / 近端机 / 远端机等), 系统健康度按各类设备分数加权汇总:</p>
@@ -419,10 +421,18 @@ import { api } from '../api'
 import PageLayout from '../components/PageLayout.vue'
 import NfSelect from '../components/NfSelect.vue'
 
-const WEIGHT_KEYS = ['online', 'alarm', 'param', 'link']
-const WEIGHT_LABEL = { online: '在线', alarm: '告警', param: '参数', link: '链路' }
-const SEVERITY_KEYS = ['critical', 'major', 'minor', 'warning']
-const SEVERITY_LABEL = { critical: '严重', major: '主要', minor: '次要', warning: '警告' }
+// 2+3 E (2026-05-11): 维度从 4 (online/alarm/param/link) 改成 4 类业务类别加权
+// online 不进滑块 (它是基础门槛, 离线直接 0), 但预览 breakdown 仍显示
+const WEIGHT_KEYS = ['fault', 'performance', 'connectivity', 'environment']
+const WEIGHT_LABEL = {
+  online: '在线',
+  fault: '故障',
+  performance: '性能',
+  connectivity: '连通',
+  environment: '环境',
+}
+const SEVERITY_KEYS = ['critical', 'high', 'medium', 'low']
+const SEVERITY_LABEL = { critical: '严重', high: '高', medium: '中', low: '低' }
 
 const scopeOptions = [
   { value: 'global', label: '全局 (所有系统)' },
@@ -629,8 +639,9 @@ async function createDraft() {
       name: `新规则 ${ts}`,
       scope_type: 'global',
       scope_id: null,
-      weights: { online: 0.4, alarm: 0.3, param: 0.2, link: 0.1 },
-      alarm_severity_weights: { critical: 1.0, major: 0.6, minor: 0.3, warning: 0.1 },
+      // 2+3 E: 4 类业务类别权重 (和 = 1.0); 严重度 4 级
+      weights: { fault: 0.40, performance: 0.25, connectivity: 0.20, environment: 0.15 },
+      alarm_severity_weights: { critical: 1.0, high: 0.7, medium: 0.4, low: 0.2 },
       param_thresholds: {},
       included_device_ids: [],
     })
