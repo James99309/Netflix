@@ -82,23 +82,53 @@
                 </button>
               </div>
 
-            <!-- 业务数据 (一期 placeholder, 待 patrol / workorder 聚合 API) -->
+            <!-- 业务数据 (5 卡, T3d 设计: 主数字 + 完成率小环 + 7d sparkline + DEMO 角标) -->
             <section class="panel-section biz">
-              <h3>业务数据</h3>
-              <div class="grid-4">
-                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">在岗人员</div></div>
-                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">今日巡更</div></div>
-                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">今日工单</div></div>
-                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">设备利用</div></div>
+              <h3>业务数据 <span class="section-tag">DEMO 数据</span></h3>
+              <div class="biz-grid">
+                <div v-for="(b, i) in bizMock" :key="i" class="biz-card-v2">
+                  <div class="biz-card-head">
+                    <span class="biz-card-label">{{ b.label }}</span>
+                  </div>
+                  <div class="biz-card-body">
+                    <div class="biz-card-num">
+                      {{ b.num }}<span v-if="b.unit" class="biz-card-unit">{{ b.unit }}</span>
+                    </div>
+                    <div v-if="b.ratio !== null" class="biz-card-ratio">
+                      <svg width="36" height="36" viewBox="0 0 40 40">
+                        <circle cx="20" cy="20" r="16" fill="none"
+                                stroke="rgba(255,255,255,0.08)" stroke-width="3" />
+                        <circle cx="20" cy="20" r="16" fill="none"
+                                stroke="#06b6d4" stroke-width="3" stroke-linecap="round"
+                                :stroke-dasharray="ratioDash(b.ratio)"
+                                pathLength="100"
+                                transform="rotate(-90 20 20)" />
+                      </svg>
+                      <div class="ratio-num">{{ b.ratio }}%</div>
+                    </div>
+                  </div>
+                  <div class="biz-card-meta" v-if="b.plan !== null">
+                    今日 / 计划 {{ b.plan }}{{ b.unit || '' }}
+                  </div>
+                  <div class="biz-card-meta" v-else>今日累计</div>
+                  <div class="biz-card-foot">
+                    <svg class="sparkline" viewBox="0 0 100 20" preserveAspectRatio="none">
+                      <polyline :points="sparkPoints(b.trend)" fill="none"
+                                stroke="#06b6d4" stroke-width="1.5" stroke-linecap="round" />
+                    </svg>
+                    <span class="sparkline-tag">7d</span>
+                  </div>
+                </div>
               </div>
-              <p class="section-hint">Sprint 后续接 patrol / workorder 聚合 API</p>
+              <p class="section-hint">Sprint 后续接 patrol / workorder / 通话录音 聚合 API</p>
             </section>
 
-            <!-- 运维数据 (真实) -->
+            <!-- 运维数据 (4 KPI + 状态甜甜圈 + TOP10 + 24h 趋势 + 系统列表) -->
             <section class="panel-section ops">
               <h3>运维数据</h3>
               <div v-if="!alarmStats" class="section-loading">加载中…</div>
               <template v-else>
+                <!-- 顶部 4 KPI 小卡 -->
                 <div class="grid-4">
                   <div class="kpi-card">
                     <div class="kpi-num healthy">{{ alarmStats.dev_healthy ?? 0 }}</div>
@@ -117,14 +147,37 @@
                     <div class="kpi-label">待处理告警</div>
                   </div>
                 </div>
-                <div class="trend-block">
-                  <div class="trend-label">24 小时告警趋势 · 共 {{ alarmStats.last_24h ?? 0 }} 条</div>
-                  <div class="trend-chart">
-                    <div v-for="(v,i) in (alarmStats.trend_24h || [])" :key="i"
-                         class="trend-item" :style="{ height: trendHeight(v) }"
-                         :title="`${23-i}h 前: ${v} 条`"></div>
+
+                <!-- 设备状态甜甜圈 + TOP10 告警设备 横排 -->
+                <div class="chart-row">
+                  <div class="chart-card chart-donut">
+                    <div class="chart-title">设备状态分布</div>
+                    <div class="donut-wrap">
+                      <v-chart class="chart" :option="statusDonutOpt" autoresize />
+                      <div class="donut-center">
+                        <div class="donut-num">{{ totalDevices }}</div>
+                        <div class="donut-label">设备总数</div>
+                      </div>
+                    </div>
+                    <div class="donut-legend">
+                      <span><i class="dot healthy"></i>健康 {{ alarmStats.dev_healthy || 0 }}</span>
+                      <span><i class="dot offline"></i>离线 {{ alarmStats.dev_offline || 0 }}</span>
+                      <span><i class="dot alarm"></i>告警 {{ alarmStats.dev_alarm || 0 }}</span>
+                    </div>
+                  </div>
+                  <div class="chart-card chart-top10">
+                    <div class="chart-title">TOP10 告警设备 <span class="section-tag">DEMO</span></div>
+                    <v-chart class="chart chart-tall" :option="top10Opt" autoresize />
                   </div>
                 </div>
+
+                <!-- 24h 告警趋势 (柱 + 折线均值) -->
+                <div class="chart-card chart-full">
+                  <div class="chart-title">24 小时告警趋势 · 共 {{ alarmStats.last_24h ?? 0 }} 条</div>
+                  <v-chart class="chart chart-trend" :option="trend24hOpt" autoresize />
+                </div>
+
+                <!-- 系统健康度明细 -->
                 <div v-if="projectHealth?.systems?.length" class="systems-block">
                   <div class="trend-label">系统健康度明细</div>
                   <div class="sys-list">
@@ -202,6 +255,14 @@ import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { Map, Network, Maximize2, Minimize2, X, Lock, ChevronLeft, ChevronRight, Building2 } from 'lucide-vue-next'
 
+// T3d: ECharts 按需引入 (vue-echarts 8 + echarts 6)
+import { use } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
+import VChart from 'vue-echarts'
+use([CanvasRenderer, BarChart, LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent])
+
 const route = useRoute()
 const projectId = computed(() => Number(route.query.project_id) || null)
 
@@ -217,6 +278,146 @@ const mapLoading = ref(false)
 const panelOpen = ref(true)
 const alarmStats = ref(null)
 const activeAlarms = ref(null)
+
+// T3d: 业务 5 卡 mock 数据 (一期 DEMO, 等 patrol/workorder/通话录音 API)
+// 每卡: label / num 主数字 / plan 计划基数 / ratio 完成率% / trend 7d 数组 / unit
+const bizMock = ref([
+  { label: '在岗人员', num: 668, plan: 980, ratio: 68, trend: [620, 640, 658, 642, 660, 672, 668] },
+  { label: '今日巡更', num: 24,  plan: 32,  ratio: 75, trend: [18, 22, 26, 20, 28, 25, 24] },
+  { label: '今日工单', num: 36,  plan: 45,  ratio: 80, trend: [28, 34, 30, 38, 40, 35, 36] },
+  { label: '设备利用', num: 89,  plan: 100, ratio: 89, trend: [76, 80, 82, 85, 88, 91, 89], unit: '%' },
+  { label: '通话统计', num: 152, plan: null, ratio: null, trend: [120, 135, 148, 130, 158, 162, 152] },
+])
+
+// T3d: TOP10 告警设备 mock (一期 DEMO, 等 /api/overview/top-alarms API)
+const top10Mock = ref([
+  { name: '信道机-A1', count: 23 },
+  { name: '远端机-B5', count: 17 },
+  { name: '近端机-C2', count: 14 },
+  { name: '远端机-D7', count: 12 },
+  { name: '信道机-A2', count: 9 },
+  { name: '远端机-B3', count: 7 },
+  { name: '近端机-C5', count: 5 },
+  { name: '远端机-D2', count: 4 },
+  { name: '远端机-B1', count: 3 },
+  { name: '近端机-C1', count: 2 },
+])
+
+// T3d: sparkline 7d 折线 SVG points (viewBox 100x20)
+function sparkPoints(arr) {
+  if (!arr || arr.length < 2) return ''
+  const max = Math.max(1, ...arr)
+  const min = Math.min(...arr)
+  const range = Math.max(1, max - min)
+  const step = 100 / (arr.length - 1)
+  return arr.map((v, i) => {
+    const x = (i * step).toFixed(1)
+    const y = (18 - ((v - min) / range) * 14).toFixed(1)
+    return `${x},${y}`
+  }).join(' ')
+}
+
+// T3d: 完成率小圆环 dashArray (周长 100, pathLength=100)
+function ratioDash(ratio) {
+  if (ratio === null || ratio === undefined) return '0 100'
+  const r = Math.min(100, Math.max(0, ratio))
+  return `${r} 100`
+}
+
+// T3d: 设备状态分布甜甜圈 (真实数据)
+const statusDonutOpt = computed(() => {
+  const s = alarmStats.value || { dev_healthy: 0, dev_offline: 0, dev_alarm: 0 }
+  return {
+    tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    color: ['#22c55e', '#94a3b8', '#ef4444'],
+    series: [{
+      type: 'pie', radius: ['58%', '85%'], center: ['50%', '50%'],
+      avoidLabelOverlap: false,
+      itemStyle: { borderRadius: 4, borderColor: 'rgba(15,20,36,0.95)', borderWidth: 2 },
+      label: { show: false },
+      labelLine: { show: false },
+      data: [
+        { name: '健康', value: s.dev_healthy || 0 },
+        { name: '离线', value: s.dev_offline || 0 },
+        { name: '告警', value: s.dev_alarm || 0 },
+      ]
+    }]
+  }
+})
+
+// T3d: 设备状态甜甜圈中心总数显示
+const totalDevices = computed(() => {
+  const s = alarmStats.value
+  if (!s) return 0
+  return (s.dev_healthy || 0) + (s.dev_offline || 0) + (s.dev_alarm || 0)
+})
+
+// T3d: TOP10 告警设备横向条形图 (mock)
+const top10Opt = computed(() => {
+  const data = top10Mock.value.slice().reverse()  // echarts y 倒序显示, reverse 让最高在顶
+  return {
+    grid: { left: 88, right: 24, top: 6, bottom: 6, containLabel: false },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: '{b}: {c} 次' },
+    xAxis: {
+      type: 'value', show: false,
+      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }
+    },
+    yAxis: {
+      type: 'category', inverse: false,
+      data: data.map(x => x.name),
+      axisLabel: { color: '#94a3b8', fontSize: 11 },
+      axisLine: { show: false }, axisTick: { show: false }
+    },
+    series: [{
+      type: 'bar', barWidth: 10,
+      data: data.map(x => x.count),
+      itemStyle: {
+        borderRadius: [0, 6, 6, 0],
+        color: { type: 'linear', x: 0, y: 0, x2: 1, y2: 0,
+                 colorStops: [{offset: 0, color: '#06b6d4'}, {offset: 1, color: '#8b5cf6'}] }
+      },
+      label: { show: true, position: 'right', color: '#e5e7eb', fontSize: 11, formatter: '{c}' }
+    }]
+  }
+})
+
+// T3d: 24h 告警趋势 (柱图 + 折线均值, 真实数据)
+const trend24hOpt = computed(() => {
+  const arr = alarmStats.value?.trend_24h || Array(24).fill(0)
+  const avg = arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0
+  const labels = arr.map((_, i) => `${arr.length - 1 - i}h`)
+  return {
+    grid: { left: 32, right: 16, top: 16, bottom: 24, containLabel: false },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    xAxis: {
+      type: 'category', data: labels,
+      axisLabel: { color: '#64748b', fontSize: 10, interval: Math.max(1, Math.floor(arr.length / 8)) },
+      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.08)' } },
+      axisTick: { show: false }
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: { color: '#64748b', fontSize: 10 },
+      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }
+    },
+    series: [
+      {
+        name: '告警数', type: 'bar', barWidth: '60%', data: arr,
+        itemStyle: {
+          borderRadius: [2, 2, 0, 0],
+          color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+                   colorStops: [{offset: 0, color: '#06b6d4'}, {offset: 1, color: 'rgba(6,182,212,0.15)'}] }
+        }
+      },
+      {
+        name: '均值', type: 'line', smooth: false,
+        data: Array(arr.length).fill(Number(avg.toFixed(2))),
+        symbol: 'none', lineStyle: { color: '#f59e0b', width: 1.2, type: 'dashed' },
+        z: 10
+      }
+    ]
+  }
+})
 const pendingCount = computed(() => {
   const sc = alarmStats.value?.status_counts || {}
   return (sc.pending || 0) + (sc.processing || 0)
@@ -698,6 +899,112 @@ onUnmounted(() => {
   font-size: 12px; color: #64748b; padding: 6px 0; line-height: 1.6;
 }
 .section-empty { color: #22c55e; }
+
+/* T3d: section h3 旁边的 DEMO/标签 */
+.section-tag {
+  display: inline-block; margin-left: 8px;
+  padding: 1px 6px; font-size: 9px; font-weight: 700;
+  background: rgba(245,158,11,0.15); color: #f59e0b;
+  border-radius: 3px; letter-spacing: 1px;
+}
+
+/* T3d: 业务 5 卡新设计 (主数字 + 完成率小环 + 7d sparkline) */
+.biz-grid {
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px;
+}
+.biz-card-v2 {
+  padding: 12px 12px 8px;
+  background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.05);
+  border-radius: 8px;
+  display: flex; flex-direction: column; gap: 6px;
+  transition: background 0.2s, border-color 0.2s;
+}
+.biz-card-v2:hover {
+  background: rgba(255,255,255,0.06);
+  border-color: rgba(6,182,212,0.2);
+}
+.biz-card-head {
+  display: flex; justify-content: space-between; align-items: center;
+}
+.biz-card-label {
+  font-size: 11px; color: #94a3b8; letter-spacing: 1px;
+}
+.biz-card-body {
+  display: flex; justify-content: space-between; align-items: flex-end;
+  gap: 4px;
+}
+.biz-card-num {
+  font-size: 24px; font-weight: 700; line-height: 1; color: #e5e7eb;
+  display: flex; align-items: baseline; gap: 2px;
+}
+.biz-card-unit {
+  font-size: 12px; color: #94a3b8; font-weight: 500;
+}
+.biz-card-ratio {
+  position: relative; flex-shrink: 0;
+  width: 36px; height: 36px;
+}
+.ratio-num {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 9px; color: #06b6d4; font-weight: 600;
+}
+.biz-card-meta {
+  font-size: 10px; color: #64748b;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.biz-card-foot {
+  display: flex; align-items: center; gap: 4px; margin-top: 2px;
+}
+.sparkline {
+  flex: 1; height: 20px; overflow: visible;
+  filter: drop-shadow(0 0 4px rgba(6,182,212,0.3));
+}
+.sparkline-tag {
+  font-size: 9px; color: #64748b; letter-spacing: 1px;
+}
+
+/* T3d: 图表卡 (甜甜圈 / TOP10 / 24h) */
+.chart-row {
+  display: grid; grid-template-columns: 280px 1fr; gap: 12px;
+}
+.chart-card {
+  padding: 12px 14px;
+  background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.05);
+  border-radius: 8px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.chart-title {
+  font-size: 11px; color: #94a3b8; letter-spacing: 1px;
+  display: flex; align-items: center;
+}
+.chart { width: 100%; height: 140px; }
+.chart-tall { height: 200px; }
+.chart-trend { height: 160px; }
+.chart-full { width: 100%; }
+
+/* 甜甜圈中心叠加层 */
+.chart-donut .donut-wrap {
+  position: relative; width: 100%; height: 140px;
+}
+.donut-center {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  pointer-events: none;
+}
+.donut-num { font-size: 26px; font-weight: 700; color: #e5e7eb; line-height: 1; }
+.donut-label { font-size: 10px; color: #94a3b8; letter-spacing: 1px; margin-top: 4px; }
+.donut-legend {
+  display: flex; flex-direction: column; gap: 4px;
+  font-size: 11px; color: #94a3b8;
+}
+.donut-legend span { display: flex; align-items: center; gap: 6px; }
+.donut-legend .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.donut-legend .dot.healthy { background: #22c55e; }
+.donut-legend .dot.offline { background: #94a3b8; }
+.donut-legend .dot.alarm { background: #ef4444; }
 
 /* biz / ops 卡片 (4 列) */
 .grid-4 {
