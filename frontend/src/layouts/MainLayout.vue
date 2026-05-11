@@ -73,10 +73,10 @@
     <!-- Sidebar (三分区: 我的项目 / 业务应用 / 系统管理) -->
     <aside class="sidebar" :class="{ collapsed: sidebarCollapsed }">
       <nav class="sidebar-nav">
-        <!-- Sprint 2: 大屏入口 (置顶, a target=_blank 新开 tab) -->
+        <!-- Sprint 2: 大屏入口 (置顶, a target=NetflexOverview 同名复用 Dec 27) -->
         <a class="nav-bigscreen"
            :href="bigScreenUrl"
-           target="_blank" rel="noopener"
+           target="NetflexOverview" rel="noopener"
            :title="sidebarCollapsed ? '项目总览(新)' : ''">
           <MonitorPlay :size="18" />
           <span class="nav-label" v-show="!sidebarCollapsed">项目总览(新)</span>
