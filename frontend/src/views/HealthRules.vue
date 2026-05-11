@@ -180,7 +180,7 @@
             <div v-if="previewSystemResult.devices?.length" class="device-contrib">
               <div class="contrib-title">设备贡献:</div>
               <div v-for="d in previewSystemResult.devices.slice(0, 8)" :key="d.device_id" class="contrib-row">
-                <span class="contrib-id">设备 #{{ d.device_id }}</span>
+                <span class="contrib-name">{{ getDeviceName(d.device_id) }}</span>
                 <span class="contrib-weight">权重 {{ d.weight }}</span>
                 <span class="contrib-score">{{ d.score }}</span>
               </div>
@@ -194,14 +194,24 @@
 
         <h3 class="sec-title">实时预览 — 设备级</h3>
         <div class="preview-block">
-          <div class="form-row" style="max-width: 320px">
-            <label>选择设备 (受白名单筛选)</label>
-            <NfSelect
-              v-model="previewDeviceId"
-              :options="previewDeviceOptions"
-              placeholder="选一个设备"
-              @update:modelValue="runPreviewDevice"
-            />
+          <div class="form-row-2col" style="max-width: 640px">
+            <div class="form-row">
+              <label>设备类型</label>
+              <NfSelect
+                v-model="previewDeviceTypeFilter"
+                :options="deviceTypeOptions"
+                @update:modelValue="onPreviewTypeChange"
+              />
+            </div>
+            <div class="form-row">
+              <label>选择设备 (受白名单 + 类型筛选)</label>
+              <NfSelect
+                v-model="previewDeviceId"
+                :options="previewDeviceOptions"
+                placeholder="选一个设备"
+                @update:modelValue="runPreviewDevice"
+              />
+            </div>
           </div>
           <div v-if="previewDeviceLoading" class="preview-state">计算中…</div>
           <div v-else-if="previewDeviceResult" class="preview-card">
@@ -370,6 +380,7 @@ const previewSystemResult = ref(null)
 const previewSystemLoading = ref(false)
 
 const previewDeviceId = ref('')
+const previewDeviceTypeFilter = ref('')
 const previewDeviceResult = ref(null)
 const previewDeviceLoading = ref(false)
 
@@ -397,9 +408,23 @@ const filteredSelectedCount = computed(() => {
 const previewDeviceOptions = computed(() => {
   if (!editing.value) return []
   const idsSet = new Set(editing.value.included_device_ids || [])
-  const pool = (idsSet.size > 0) ? devices.value.filter(d => idsSet.has(d.id)) : devices.value
+  let pool = (idsSet.size > 0) ? devices.value.filter(d => idsSet.has(d.id)) : devices.value
+  if (previewDeviceTypeFilter.value) {
+    pool = pool.filter(d => d.product_type === previewDeviceTypeFilter.value)
+  }
   return pool.map(d => ({ value: d.id, label: d.name }))
 })
+
+function onPreviewTypeChange() {
+  // 切换类型时清空设备选择, 避免残留无效 device_id
+  previewDeviceId.value = ''
+  previewDeviceResult.value = null
+}
+
+function getDeviceName(id) {
+  const d = devices.value.find(x => x.id === id)
+  return d ? d.name : `#${id}`
+}
 const weightsSumPct = computed(() =>
   WEIGHT_KEYS.reduce((s, k) => s + weightPct(k), 0),
 )
@@ -761,7 +786,7 @@ onMounted(() => {
 .device-contrib { margin-top: 10px; padding: 10px; background: var(--white, #fff); border-radius: 6px; }
 .contrib-title { font-size: 12px; font-weight: 600; margin-bottom: 6px; }
 .contrib-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; font-size: 12px; padding: 2px 0; }
-.contrib-id { color: var(--text, #111827); }
+.contrib-name { color: var(--text, #111827); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contrib-weight { color: var(--text-secondary, #9ca3af); }
 .contrib-score { font-weight: 600; }
 
