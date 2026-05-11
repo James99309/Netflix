@@ -658,15 +658,25 @@ function drawAreas() {
 
 function fitMapToAreas() {
   if (!map || polygons.length === 0) return
-  // T3f 修正: 一步 padding 算法 (避免 setFitView + panBy 两步引起的视觉抖动)
-  // padding 顺序 [top, right, bottom, left]
-  // inner box 中心 = (leftPad + (W - rightPad)) / 2, polygon 居中到此
-  // 我们要 polygon 落在 (面板/侧栏 之外) 的中心: 即 [leftCover+60, W-rightCover-60] 中心
-  // → padding = [60, rightCover+60, 60, leftCover+60]
+  // T3g 终极版: setFitView 立即模式确定理想 zoom (1 帧内被覆盖, 用户看不见) +
+  //            setCenter 带动画偏移到 inner 中心 (单段平滑动画, 不抖)
   const W = window.innerWidth
   const rightCover = panelOpen.value ? Math.round(W * 0.5) : 0
   const leftCover = 72  // 模式切换栏: 56 + 16
-  map.setFitView(polygons, true, [60, rightCover + 60, 60, leftCover + 60])
+  const offsetX = (rightCover - leftCover) / 2  // panel/侧栏覆盖宽差的一半
+
+  // step 1: 立即 fit 确定 zoom 和中心 (此帧不渲染, 紧接着 setCenter 覆盖)
+  map.setFitView(polygons, true, [120, 120, 120, 120])
+
+  // step 2: 把 map center 移到 "屏幕中心右移 offsetX" 对应的经纬度
+  // 这样 polygon 在新 map 状态下落在屏幕 (W/2 - offsetX, H/2), 即 inner 中心
+  if (Math.abs(offsetX) > 5) {
+    const fitCenter = map.getCenter()
+    const fitPx = map.lngLatToContainer(fitCenter)
+    const targetPx = new window.AMap.Pixel(fitPx.x + offsetX, fitPx.y)
+    const targetLngLat = map.containerToLngLat(targetPx)
+    map.setCenter(targetLngLat, false)  // false = 带动画过渡
+  }
 }
 
 function toggleFullscreen() {
