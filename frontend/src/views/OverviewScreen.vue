@@ -7,17 +7,6 @@
     <header class="top-bar">
       <div class="left">
         <span class="brand">NETFLEX</span>
-        <span class="project-name">{{ projectName || '加载中...' }}</span>
-      </div>
-      <div class="center">
-        <div class="mode-switch">
-          <button :class="{ active: mode === 'map' }" @click="mode = 'map'">
-            <Map :size="14" /> 地图
-          </button>
-          <button :class="{ active: mode === 'topo' }" @click="mode = 'topo'">
-            <Network :size="14" /> 拓扑
-          </button>
-        </div>
       </div>
       <div class="right">
         <span class="updated">
@@ -36,6 +25,18 @@
     </header>
 
     <main class="content">
+      <!-- 模式切换 (左侧纵向, 按用户截图调子) -->
+      <div class="mode-side-switch">
+        <button :class="{ active: mode === 'map' }" @click="mode = 'map'" title="地图模式">
+          <Map :size="22" />
+          <span class="ms-label">地图</span>
+        </button>
+        <button :class="{ active: mode === 'topo' }" @click="mode = 'topo'" title="拓扑模式">
+          <Network :size="22" />
+          <span class="ms-label">拓扑</span>
+        </button>
+      </div>
+
       <div v-show="mode === 'map'" class="map-wrap">
         <div ref="mapEl" class="map-canvas"></div>
         <div v-if="mapLoading" class="map-state">地图加载中…</div>
@@ -66,19 +67,20 @@
         </div>
 
         <!-- T3c: 右侧 ~50% 平铺信息面板 (Dec 25 修正版) -->
-        <div class="info-panel-v2" :class="{ collapsed: !panelOpen }">
-          <button class="panel-handle" @click="panelOpen = !panelOpen"
-                  :title="panelOpen ? '收起面板' : '展开面板'">
-            <ChevronRight v-if="panelOpen" :size="20" />
-            <ChevronLeft v-else :size="20" />
-          </button>
-          <div v-show="panelOpen" class="panel-body-v2">
-            <div class="panel-top">
-              <h2>项目总览</h2>
-              <button class="indoor-btn" disabled title="Sprint 5 接入: 点击区域 / 缩放至 18+ 进入楼层平面图">
-                <Building2 :size="14" /> 进入室内
-              </button>
-            </div>
+        <transition name="panel-slide">
+          <div v-show="panelOpen" class="info-panel-v2">
+            <div class="panel-body-v2">
+              <div class="panel-top">
+                <div class="panel-top-left">
+                  <h2>项目总览</h2>
+                  <button class="title-toggle" @click="panelOpen = false" title="收起面板">
+                    <ChevronRight :size="16" />
+                  </button>
+                </div>
+                <button class="indoor-btn" disabled title="Sprint 5 接入: 点击区域 / 缩放至 18+ 进入楼层平面图">
+                  <Building2 :size="14" /> 进入室内
+                </button>
+              </div>
 
             <!-- 业务数据 (一期 placeholder, 待 patrol / workorder 聚合 API) -->
             <section class="panel-section biz">
@@ -165,8 +167,16 @@
               <h3>区域横向比较</h3>
               <p class="section-hint">区域间同类指标对比柱图 (Sprint X 接入)</p>
             </section>
+            </div>
           </div>
-        </div>
+        </transition>
+
+        <!-- 收起时浮动展开按钮 -->
+        <transition name="fade">
+          <button v-show="!panelOpen" class="panel-reopen" @click="panelOpen = true" title="展开面板">
+            <ChevronLeft :size="20" />
+          </button>
+        </transition>
       </div>
       <div v-show="mode === 'topo'" class="mode-placeholder">
         <Network :size="64" class="placeholder-icon" />
@@ -423,8 +433,11 @@ function drawAreas() {
 
 function fitMapToAreas() {
   if (!map || polygons.length === 0) return
-  const rightPad = panelOpen.value ? Math.round(window.innerWidth * 0.5) + 40 : 60
-  map.setFitView(polygons, false, [80, rightPad, 80, 80])
+  // 面板覆盖区域: 宽 (50vw - 40), 右边距 20, 所以从右边算让 50vw - 20 (+ 40 buffer 防贴边)
+  // 收起时只剩 36px 浮动按钮 + 20 边距 → 给 80 right padding
+  const rightPad = panelOpen.value ? Math.round(window.innerWidth * 0.5) + 20 : 80
+  const leftPad = 100  // 左侧模式切换栏: 56 width + 16 left + 28 buffer
+  map.setFitView(polygons, false, [80, rightPad, 80, leftPad])
 }
 
 function toggleFullscreen() {
@@ -454,8 +467,9 @@ onMounted(() => {
   loadAlarmStats()
   loadActiveAlarms()
   initMapWhenReady()
-  // T3c: 面板开合时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
+  // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())
+  window.addEventListener('resize', fitMapToAreas)
   // T4a: 启动 10s 持续刷新 (首次 fetch 由 onMounted 内各 load 函数处理)
   refreshTimer = setInterval(() => { refreshAll() }, REFRESH_INTERVAL_MS)
   document.addEventListener('fullscreenchange', onFullscreenChange)
@@ -467,6 +481,7 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', fitMapToAreas)
   if (nowTimer) clearInterval(nowTimer)
   if (refreshTimer) clearInterval(refreshTimer)  // T4a
   delete window.__nfBigScreenLock
@@ -483,40 +498,44 @@ onUnmounted(() => {
 }
 
 .top-bar {
-  height: 60px; flex-shrink: 0;
-  display: grid; grid-template-columns: 1fr auto 1fr;
+  height: 56px; flex-shrink: 0;
+  display: flex; justify-content: space-between;
   align-items: center; padding: 0 24px;
-  background: linear-gradient(180deg, #0f1424 0%, #0a0e1a 100%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0a0e1a;
 }
 .left { display: flex; align-items: center; gap: 16px; }
 .brand {
-  font-size: 18px; font-weight: 700; letter-spacing: 1px;
+  font-size: 18px; font-weight: 700; letter-spacing: 2px;
   background: linear-gradient(90deg, #06b6d4, #8b5cf6);
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
 }
-.project-name {
-  font-size: 14px; padding: 4px 12px;
-  background: rgba(255, 255, 255, 0.06); border-radius: 6px;
-}
 
-.center { display: flex; justify-content: center; }
-.mode-switch {
-  display: inline-flex; gap: 4px;
-  background: rgba(255, 255, 255, 0.05); border-radius: 8px; padding: 4px;
+/* 左侧纵向模式切换 (浮在地图左缘, 用户截图调子) */
+.mode-side-switch {
+  position: absolute; top: 50%; left: 16px; transform: translateY(-50%);
+  z-index: 11;
+  display: flex; flex-direction: column; gap: 10px;
 }
-.mode-switch button {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 6px 16px; border-radius: 6px; border: none;
-  background: transparent; color: #94a3b8; font-size: 13px; cursor: pointer;
+.mode-side-switch button {
+  width: 56px; padding: 12px 6px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  border: 1px solid rgba(255,255,255,0.08);
+  background: rgba(15, 20, 36, 0.7); backdrop-filter: blur(10px);
+  color: #94a3b8; cursor: pointer; border-radius: 10px;
   transition: all 0.2s;
 }
-.mode-switch button.active {
-  background: rgba(6, 182, 212, 0.15); color: #06b6d4;
-  box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.3);
+.mode-side-switch button:hover {
+  background: rgba(15, 20, 36, 0.9); color: #e5e7eb;
+  transform: translateX(2px);
+  border-color: rgba(6,182,212,0.3);
 }
-.mode-switch button:hover:not(.active) {
-  background: rgba(255, 255, 255, 0.05); color: #e5e7eb;
+.mode-side-switch button.active {
+  background: rgba(6, 182, 212, 0.12); color: #06b6d4;
+  border-color: rgba(6, 182, 212, 0.4);
+  box-shadow: 0 0 16px rgba(6,182,212,0.2);
+}
+.ms-label {
+  font-size: 11px; letter-spacing: 2px;
 }
 
 .right { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
@@ -553,7 +572,7 @@ onUnmounted(() => {
 .map-canvas { width: 100%; height: 100%; }
 /* T3c: 左上角健康度卡片 (圆环 + 项目名组合, 按参考图调子) */
 .health-card {
-  position: absolute; top: 20px; left: 20px; z-index: 10;
+  position: absolute; top: 20px; left: 90px; z-index: 10;
   display: flex; align-items: center; gap: 14px;
   padding: 10px 18px 10px 10px;
   background: rgba(15, 20, 36, 0.85); backdrop-filter: blur(12px);
@@ -591,41 +610,67 @@ onUnmounted(() => {
   max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 
-/* T3c: 右侧 ~50% 平铺信息面板 (Dec 25 修正版, Q1B 默认展开+把手) */
+/* T3c: 右侧 ~50% 平铺信息面板 (Dec 25 修正版, 浮在地图上 + 边距 + 圆角 + 毛玻璃) */
 .info-panel-v2 {
-  position: absolute; top: 0; right: 0; bottom: 0; z-index: 9;
-  width: 50vw; max-width: 960px; min-width: 480px;
-  background: rgba(15, 20, 36, 0.9); backdrop-filter: blur(16px);
-  border-left: 1px solid rgba(255,255,255,0.08);
-  box-shadow: -8px 0 32px rgba(0,0,0,0.4);
-  display: flex; flex-direction: row;
-  transition: transform 0.3s ease;
+  position: absolute; top: 20px; right: 20px; bottom: 20px; z-index: 9;
+  width: calc(50vw - 40px); max-width: 920px; min-width: 460px;
+  background: rgba(15, 20, 36, 0.75);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;
+  box-shadow: 0 16px 48px rgba(0,0,0,0.5);
+  overflow: hidden;
 }
-.info-panel-v2.collapsed {
-  /* 留 40px 把手在屏幕内, 面板主体滑出 */
-  transform: translateX(calc(100% - 40px));
-}
-.panel-handle {
-  width: 40px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
-  background: rgba(255,255,255,0.04);
-  border: none; border-right: 1px solid rgba(255,255,255,0.08);
+/* 浮动展开按钮 (面板收起时显示) */
+.panel-reopen {
+  position: absolute; top: 50%; right: 20px; transform: translateY(-50%);
+  z-index: 9; width: 36px; height: 64px; border: none;
+  background: rgba(15, 20, 36, 0.75); backdrop-filter: blur(16px);
+  border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 10px 0 0 10px;
   color: #94a3b8; cursor: pointer;
-  transition: background 0.2s, color 0.2s;
+  display: flex; align-items: center; justify-content: center;
+  transition: all 0.2s;
+  box-shadow: -4px 0 16px rgba(0,0,0,0.3);
 }
-.panel-handle:hover { background: rgba(255,255,255,0.1); color: #06b6d4; }
+.panel-reopen:hover {
+  color: #06b6d4; background: rgba(15, 20, 36, 0.9);
+  width: 40px;
+}
+/* slide / fade 动画 */
+.panel-slide-enter-active, .panel-slide-leave-active {
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+.panel-slide-enter-from, .panel-slide-leave-to {
+  opacity: 0; transform: translateX(20px);
+}
+.fade-enter-active, .fade-leave-active { transition: opacity 0.25s ease; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+
 .panel-body-v2 {
-  flex: 1; overflow-y: auto; padding: 20px 24px;
-  display: flex; flex-direction: column; gap: 18px;
+  position: absolute; inset: 0;
+  overflow-y: auto; padding: 18px 22px;
+  display: flex; flex-direction: column; gap: 16px;
 }
 .panel-top {
   display: flex; justify-content: space-between; align-items: center;
-  padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.08);
+  padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+.panel-top-left {
+  display: flex; align-items: center; gap: 8px;
 }
 .panel-top h2 {
   margin: 0; font-size: 18px; font-weight: 600; color: #e5e7eb;
   letter-spacing: 1px;
 }
+.title-toggle {
+  width: 26px; height: 26px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 6px;
+  background: rgba(255,255,255,0.05); color: #94a3b8; cursor: pointer;
+  transition: all 0.2s;
+}
+.title-toggle:hover { background: rgba(6,182,212,0.15); color: #06b6d4; }
 .indoor-btn {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 14px; border-radius: 6px;
