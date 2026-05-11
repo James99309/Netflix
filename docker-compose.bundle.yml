@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16
+    image: timescale/timescaledb:latest-pg16
     container_name: netflex-db
     restart: unless-stopped
     environment:

@@ -9,6 +9,7 @@ from app.utils.auth import login_required, role_required
 from app.utils.comm_log_hook import log_edge_inbound
 from app.utils.data_scope import apply_project_scope
 from app.utils.notification import notify_admins
+from app.utils.timezone_helper import (project_now, utc_naive_to_local_hour_bucket, utc_naive_to_local_day_bucket)  # Sprint -1
 
 bp = Blueprint('alarms', __name__)
 
@@ -147,30 +148,34 @@ def alarm_stats():
         else:
             dev_healthy += 1
 
-    # Alarm.created_at is stored naive (server local time); compare with naive now.
-    now_naive = datetime.now()
+    # Sprint -1 (overview module timezone refactor 2026-05-10):
+    #   Alarm.created_at is stored naive UTC. Buckets use project timezone.
+    local_now = project_now()  # aware in project tz
 
-    # Trend: 24 hourly buckets ending at current hour (index 0 = 23h ago, index 23 = this hour)
-    hour_start = now_naive.replace(minute=0, second=0, microsecond=0)
+    # 24 hourly buckets in project tz (index 0 = 23h ago, index 23 = current hour)
+    hour_start_local = local_now.replace(minute=0, second=0, microsecond=0)
+    since_24h_local = hour_start_local - timedelta(hours=23)
+    since_24h_utc_naive = since_24h_local.astimezone(timezone.utc).replace(tzinfo=None)
+    hour_start_naive = hour_start_local.replace(tzinfo=None)
     trend_24h = [0] * 24
-    since_24h_floor = hour_start - timedelta(hours=23)
-    trend_q = base_q.filter(Alarm.created_at >= since_24h_floor)
-    rows_24 = trend_q.all()
+    rows_24 = base_q.filter(Alarm.created_at >= since_24h_utc_naive).all()
     for a in rows_24:
-        created_h = a.created_at.replace(minute=0, second=0, microsecond=0)
-        delta_h = int((hour_start - created_h).total_seconds() // 3600)
+        created_h_local = utc_naive_to_local_hour_bucket(a.created_at)
+        delta_h = int((hour_start_naive - created_h_local).total_seconds() // 3600)
         idx = 23 - delta_h
         if 0 <= idx < 24:
             trend_24h[idx] += 1
 
-    # Trend: 7 daily buckets ending today (index 0 = 6d ago, index 6 = today)
-    day_start = now_naive.replace(hour=0, minute=0, second=0, microsecond=0)
+    # 7 daily buckets in project tz (index 0 = 6d ago, index 6 = today)
+    day_start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    since_7d_local = day_start_local - timedelta(days=6)
+    since_7d_utc_naive = since_7d_local.astimezone(timezone.utc).replace(tzinfo=None)
+    day_start_naive = day_start_local.replace(tzinfo=None)
     trend_7d = [0] * 7
-    since_7d = day_start - timedelta(days=6)
-    rows_7 = base_q.filter(Alarm.created_at >= since_7d).all()
+    rows_7 = base_q.filter(Alarm.created_at >= since_7d_utc_naive).all()
     for a in rows_7:
-        created_d = a.created_at.replace(hour=0, minute=0, second=0, microsecond=0)
-        delta_d = (day_start - created_d).days
+        created_d_local = utc_naive_to_local_day_bucket(a.created_at)
+        delta_d = (day_start_naive - created_d_local).days
         idx = 6 - delta_d
         if 0 <= idx < 7:
             trend_7d[idx] += 1

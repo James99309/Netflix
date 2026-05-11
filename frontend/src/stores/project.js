@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { api } from '../api'
+import { setProjectTimezone } from '../utils/formatDate'  // Sprint -1: project tz
 
 export const useProjectStore = defineStore('project', () => {
   const projects = ref([])
@@ -25,6 +26,9 @@ export const useProjectStore = defineStore('project', () => {
       if (!currentProjectId.value && projects.value.length) {
         setProject(projects.value[0].id)
       }
+      // Sprint -1: apply project timezone to date formatter
+      const cur = projects.value.find(p => p.id === currentProjectId.value)
+      if (cur && cur.timezone) setProjectTimezone(cur.timezone)
     } catch {
       projects.value = []
     }
@@ -50,6 +54,9 @@ export const useProjectStore = defineStore('project', () => {
       localStorage.removeItem('netflex_project_id')
     }
     systems.value = []
+    // Sprint -1: re-apply timezone on project switch
+    const cur = projects.value.find(p => p.id === id)
+    if (cur && cur.timezone) setProjectTimezone(cur.timezone)
     if (id) fetchSystems()
   }
 

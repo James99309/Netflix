@@ -10,6 +10,7 @@ from app.utils.patrol import ensure_daily_tasks, update_overdue_tasks
 from app.utils.auth import login_required
 from app.utils.data_scope import apply_project_scope
 from app.utils.notification import notify_admins
+from app.utils.timezone_helper import project_today  # Sprint -1: timezone refactor
 
 bp = Blueprint('patrol', __name__)
 
@@ -283,7 +284,7 @@ def list_patrol_tasks():
     if target_date:
         target_date = date_type.fromisoformat(target_date)
     else:
-        target_date = date_type.today()
+        target_date = project_today()
 
     ensure_daily_tasks(target_date)
     update_overdue_tasks(target_date)
@@ -311,7 +312,7 @@ def create_patrol_task():
         name=data['name'],
         route_id=data['route_id'],
         member_ids=member_ids or None,
-        task_date=date_type.fromisoformat(data['task_date']) if 'task_date' in data else date_type.today(),
+        task_date=date_type.fromisoformat(data['task_date']) if 'task_date' in data else project_today(),
         time_start=data['time_start'],
         time_end=data['time_end'],
         status='pending',
@@ -382,7 +383,7 @@ def create_patrol_checkin():
     if not personnel_id:
         return jsonify({'error': 'personnel_id or device_id required'}), 400
 
-    today = date_type.today()
+    today = project_today()
     task = None
 
     candidate_tasks = PatrolTask.query.filter(
@@ -558,7 +559,7 @@ def patrol_stats():
     if target_date:
         target_date = date_type.fromisoformat(target_date)
     else:
-        target_date = date_type.today()
+        target_date = project_today()
 
     ensure_daily_tasks(target_date)
     update_overdue_tasks(target_date)

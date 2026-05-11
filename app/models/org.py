@@ -103,6 +103,9 @@ class Project(db.Model):
     beacon_threshold_max = db.Column(db.Integer, nullable=True)
     effective_time = db.Column(db.Integer, default=0)  # 定位有效时间（分钟）
 
+    # Sprint -1: project timezone for overview module (DB stores UTC, UI shows project tz)
+    timezone = db.Column(db.String(64), default='Asia/Shanghai')
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -141,6 +144,7 @@ class Project(db.Model):
             'beacon_threshold_min': self.beacon_threshold_min,
             'beacon_threshold_max': self.beacon_threshold_max,
             'effective_time': self.effective_time,
+            'timezone': self.timezone or 'Asia/Shanghai',
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
         }

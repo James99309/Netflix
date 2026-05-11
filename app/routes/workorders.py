@@ -12,6 +12,7 @@ from app.models.user import User
 from app.utils.auth import login_required
 from app.utils.data_scope import apply_project_scope
 from app.utils.notification import notify_admins
+from app.utils.timezone_helper import project_now  # Sprint -1: timezone refactor
 
 bp = Blueprint('workorders', __name__)
 
@@ -23,7 +24,7 @@ def _utcnow():
 
 
 def _generate_order_no():
-    today_str = _utcnow().strftime('%Y%m%d')
+    today_str = project_now().strftime('%Y%m%d')  # Sprint -1: project tz, not UTC
     prefix = f'GD{today_str}'
     rows = db.session.execute(
         text("SELECT id FROM work_orders WHERE order_no LIKE :p FOR UPDATE"),

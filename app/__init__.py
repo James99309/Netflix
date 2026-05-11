@@ -834,6 +834,13 @@ def _auto_migrate():
     # A. Project 新增 description / construction_unit_id
     insp = inspect(db.engine)
     proj_cols = [c['name'] for c in insp.get_columns('projects')]
+    # Sprint -1: projects.timezone for overview module (timezone refactor 2026-05-10)
+    if 'timezone' not in proj_cols:
+        db.session.execute(text(
+            "ALTER TABLE projects ADD COLUMN timezone VARCHAR(64) DEFAULT 'Asia/Shanghai'"
+        ))
+        db.session.commit()
+
     if 'description' not in proj_cols:
         db.session.execute(text('ALTER TABLE projects ADD COLUMN description TEXT DEFAULT \'\''))
         db.session.commit()
