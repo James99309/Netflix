@@ -41,47 +41,132 @@
         <div v-if="mapLoading" class="map-state">地图加载中…</div>
         <div v-else-if="!areas.length" class="map-state">该项目暂无区域</div>
 
-        <!-- T3a: 左上角健康度圆环 -->
-        <div v-if="projectHealth" class="health-ring" @click="healthOpen = !healthOpen">
-          <svg width="120" height="120" viewBox="0 0 120 120">
-            <circle cx="60" cy="60" r="50" fill="none"
-                    stroke="rgba(255,255,255,0.06)" stroke-width="8" />
-            <circle cx="60" cy="60" r="50" fill="none"
-                    :stroke="projectHealth.grade_color || '#06b6d4'"
-                    stroke-width="8" stroke-linecap="round"
-                    :stroke-dasharray="ringDash"
-                    transform="rotate(-90 60 60)"
-                    style="transition: stroke-dasharray 0.6s ease" />
-          </svg>
-          <div class="health-num" :style="{ color: projectHealth.grade_color || '#06b6d4' }">
-            {{ healthScoreDisplay }}
+        <!-- T3c: 左上角健康度卡片 (圆环 + 项目名组合, 按参考图调子) -->
+        <div v-if="projectHealth" class="health-card">
+          <div class="health-ring" @click="scrollToOps" title="点击查看运维明细">
+            <svg width="88" height="88" viewBox="0 0 120 120">
+              <circle cx="60" cy="60" r="50" fill="none"
+                      stroke="rgba(255,255,255,0.06)" stroke-width="8" />
+              <circle cx="60" cy="60" r="50" fill="none"
+                      :stroke="projectHealth.grade_color || '#06b6d4'"
+                      stroke-width="8" stroke-linecap="round"
+                      :stroke-dasharray="ringDash"
+                      transform="rotate(-90 60 60)"
+                      style="transition: stroke-dasharray 0.6s ease" />
+            </svg>
+            <div class="health-num" :style="{ color: projectHealth.grade_color || '#06b6d4' }">
+              {{ healthScoreDisplay }}
+            </div>
+            <div class="health-grade">{{ projectHealth.grade || '—' }}</div>
           </div>
-          <div class="health-grade">{{ projectHealth.grade || '—' }}</div>
+          <div class="health-meta">
+            <div class="meta-tag">健康度 · HEALTH</div>
+            <div class="meta-project-name">{{ projectName || '—' }}</div>
+          </div>
         </div>
 
-        <!-- T3a: 健康度下钻 panel -->
-        <transition name="slide-right">
-          <div v-if="healthOpen && projectHealth" class="health-panel">
-            <div class="panel-head">
-              <h3>系统健康度</h3>
-              <button class="icon-btn" @click="healthOpen = false"><X :size="14" /></button>
+        <!-- T3c: 右侧 ~50% 平铺信息面板 (Dec 25 修正版) -->
+        <div class="info-panel-v2" :class="{ collapsed: !panelOpen }">
+          <button class="panel-handle" @click="panelOpen = !panelOpen"
+                  :title="panelOpen ? '收起面板' : '展开面板'">
+            <ChevronRight v-if="panelOpen" :size="20" />
+            <ChevronLeft v-else :size="20" />
+          </button>
+          <div v-show="panelOpen" class="panel-body-v2">
+            <div class="panel-top">
+              <h2>项目总览</h2>
+              <button class="indoor-btn" disabled title="Sprint 5 接入: 点击区域 / 缩放至 18+ 进入楼层平面图">
+                <Building2 :size="14" /> 进入室内
+              </button>
             </div>
-            <div class="panel-body">
-              <div v-if="!projectHealth.systems?.length" class="empty">该项目暂无系统</div>
-              <div v-for="s in projectHealth.systems" :key="s.system_id" class="sys-row">
-                <div class="sys-info">
-                  <span class="sys-name">{{ s.system_name || ('系统 #' + s.system_id) }}</span>
-                  <span class="sys-meta">
-                    远端 {{ s.system_weight }} · 设备 {{ s.aggregated_count || 0 }} / {{ s.device_count || 0 }}
-                  </span>
-                </div>
-                <span class="sys-score" :style="{ color: s.grade_color || '#94a3b8' }">
-                  {{ s.score ?? '—' }}
-                </span>
+
+            <!-- 业务数据 (一期 placeholder, 待 patrol / workorder 聚合 API) -->
+            <section class="panel-section biz">
+              <h3>业务数据</h3>
+              <div class="grid-4">
+                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">在岗人员</div></div>
+                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">今日巡更</div></div>
+                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">今日工单</div></div>
+                <div class="kpi-card"><div class="kpi-num">—</div><div class="kpi-label">设备利用</div></div>
               </div>
-            </div>
+              <p class="section-hint">Sprint 后续接 patrol / workorder 聚合 API</p>
+            </section>
+
+            <!-- 运维数据 (真实) -->
+            <section class="panel-section ops">
+              <h3>运维数据</h3>
+              <div v-if="!alarmStats" class="section-loading">加载中…</div>
+              <template v-else>
+                <div class="grid-4">
+                  <div class="kpi-card">
+                    <div class="kpi-num healthy">{{ alarmStats.dev_healthy ?? 0 }}</div>
+                    <div class="kpi-label">健康设备</div>
+                  </div>
+                  <div class="kpi-card">
+                    <div class="kpi-num offline">{{ alarmStats.dev_offline ?? 0 }}</div>
+                    <div class="kpi-label">离线设备</div>
+                  </div>
+                  <div class="kpi-card">
+                    <div class="kpi-num alarm">{{ alarmStats.dev_alarm ?? 0 }}</div>
+                    <div class="kpi-label">告警设备</div>
+                  </div>
+                  <div class="kpi-card">
+                    <div class="kpi-num pending">{{ pendingCount }}</div>
+                    <div class="kpi-label">待处理告警</div>
+                  </div>
+                </div>
+                <div class="trend-block">
+                  <div class="trend-label">24 小时告警趋势 · 共 {{ alarmStats.last_24h ?? 0 }} 条</div>
+                  <div class="trend-chart">
+                    <div v-for="(v,i) in (alarmStats.trend_24h || [])" :key="i"
+                         class="trend-item" :style="{ height: trendHeight(v) }"
+                         :title="`${23-i}h 前: ${v} 条`"></div>
+                  </div>
+                </div>
+                <div v-if="projectHealth?.systems?.length" class="systems-block">
+                  <div class="trend-label">系统健康度明细</div>
+                  <div class="sys-list">
+                    <div v-for="s in projectHealth.systems" :key="s.system_id" class="sys-row">
+                      <div class="sys-info">
+                        <span class="sys-name">{{ s.system_name || ('系统 #' + s.system_id) }}</span>
+                        <span class="sys-meta">远端 {{ s.system_weight }} · 设备 {{ s.aggregated_count || 0 }} / {{ s.device_count || 0 }}</span>
+                      </div>
+                      <span class="sys-score" :style="{ color: s.grade_color || '#94a3b8' }">{{ s.score ?? '—' }}</span>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </section>
+
+            <!-- 实时遥测 (placeholder) -->
+            <section class="panel-section telemetry">
+              <h3>实时遥测</h3>
+              <p class="section-hint">驻波比 / 温度 / 发射 · 接收功率 实时数字 + 切换时序图<br/>Sprint 7 选定设备后接入</p>
+            </section>
+
+            <!-- 活跃告警列表 (真实) -->
+            <section class="panel-section alarms">
+              <h3>活跃告警</h3>
+              <div v-if="!activeAlarms" class="section-loading">加载中…</div>
+              <div v-else-if="!activeAlarms.length" class="section-empty">当前无活跃告警 ✓</div>
+              <div v-else class="alarm-list">
+                <div v-for="a in activeAlarms" :key="a.id" class="alarm-item">
+                  <div class="alarm-sev" :class="'sev-' + (a.level || 'medium')"></div>
+                  <div class="alarm-info">
+                    <div class="alarm-name">{{ a.alarm_name || a.alarm_type }}</div>
+                    <div class="alarm-meta">{{ a.device_name || ('设备 #' + a.device_id) }} · {{ formatTime(a.created_at) }}</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- 横向比较 (项目级 placeholder) -->
+            <section class="panel-section compare">
+              <h3>区域横向比较</h3>
+              <p class="section-hint">区域间同类指标对比柱图 (Sprint X 接入)</p>
+            </section>
           </div>
-        </transition>
+        </div>
       </div>
       <div v-show="mode === 'topo'" class="mode-placeholder">
         <Network :size="64" class="placeholder-icon" />
@@ -102,10 +187,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
-import { Map, Network, Maximize2, Minimize2, X, Lock } from 'lucide-vue-next'
+import { Map, Network, Maximize2, Minimize2, X, Lock, ChevronLeft, ChevronRight, Building2 } from 'lucide-vue-next'
 
 const route = useRoute()
 const projectId = computed(() => Number(route.query.project_id) || null)
@@ -118,9 +203,31 @@ const markers = []
 const areas = ref([])
 const mapLoading = ref(false)
 
+// T3c: 右侧平铺面板状态 (Dec 25 修正版, Q1B 默认展开可手动收 40px 把手)
+const panelOpen = ref(true)
+const alarmStats = ref(null)
+const activeAlarms = ref(null)
+const pendingCount = computed(() => {
+  const sc = alarmStats.value?.status_counts || {}
+  return (sc.pending || 0) + (sc.processing || 0)
+})
+function trendHeight(v) {
+  const arr = alarmStats.value?.trend_24h || []
+  const max = Math.max(1, ...arr)
+  return `${Math.max(4, Math.round(v / max * 100))}%`
+}
+function formatTime(s) {
+  if (!s) return ''
+  const d = new Date(s)
+  const diff = Math.floor((Date.now() - d.getTime()) / 1000)
+  if (diff < 60) return `${diff}秒前`
+  if (diff < 3600) return `${Math.floor(diff / 60)}分前`
+  if (diff < 86400) return `${Math.floor(diff / 3600)}时前`
+  return d.toLocaleString().slice(5, 16)
+}
+
 // T3a: 健康度圆环状态
 const projectHealth = ref(null)
-const healthOpen = ref(false)
 const ringDash = computed(() => {
   const score = Number(projectHealth.value?.score) || 0
   const R = 50
@@ -187,7 +294,41 @@ async function refreshAll() {
   await Promise.all([
     loadAreas().then(() => drawAreas()),
     loadProjectHealth(),
+    loadAlarmStats(),
+    loadActiveAlarms(),
   ])
+}
+
+// T3c: 健康度圆环点击 → 滚到运维区
+function scrollToOps() {
+  if (!panelOpen.value) panelOpen.value = true
+  nextTick(() => {
+    const el = document.querySelector('.panel-section.ops')
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+
+// T3c: 拉运维数据 (健康/离线/告警 + 24h 趋势)
+async function loadAlarmStats() {
+  if (!projectId.value) return
+  try {
+    alarmStats.value = await api.get(`/api/alarms/stats?project_id=${projectId.value}`)
+  } catch (e) {
+    if (e?.status === 401) locked.value = true
+    else alarmStats.value = { status_counts: {}, trend_24h: [], dev_healthy: 0, dev_offline: 0, dev_alarm: 0 }
+  }
+}
+
+// T3c: 拉活跃告警列表 (pending/processing)
+async function loadActiveAlarms() {
+  if (!projectId.value) return
+  try {
+    const data = await api.get(`/api/alarms?project_id=${projectId.value}&real_time=1&page_size=15`)
+    activeAlarms.value = data.items || []
+  } catch (e) {
+    if (e?.status === 401) locked.value = true
+    else activeAlarms.value = []
+  }
 }
 
 // T3a: 拉项目健康度
@@ -276,10 +417,14 @@ function drawAreas() {
     markers.push(m)
   }
 
-  // setFitView 到全部 polygon
-  if (polygons.length > 0) {
-    map.setFitView(polygons, false, [80, 80, 80, 80])
-  }
+  // setFitView 到全部 polygon (T3c: 右侧面板占住时给地图留左半)
+  fitMapToAreas()
+}
+
+function fitMapToAreas() {
+  if (!map || polygons.length === 0) return
+  const rightPad = panelOpen.value ? Math.round(window.innerWidth * 0.5) + 40 : 60
+  map.setFitView(polygons, false, [80, rightPad, 80, 80])
 }
 
 function toggleFullscreen() {
@@ -306,7 +451,11 @@ onMounted(() => {
   document.title = '项目总览大屏 — NETFLEX'
   loadProject()
   loadProjectHealth()
+  loadAlarmStats()
+  loadActiveAlarms()
   initMapWhenReady()
+  // T3c: 面板开合时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
+  watch(panelOpen, () => fitMapToAreas())
   // T4a: 启动 10s 持续刷新 (首次 fetch 由 onMounted 内各 load 函数处理)
   refreshTimer = setInterval(() => { refreshAll() }, REFRESH_INTERVAL_MS)
   document.addEventListener('fullscreenchange', onFullscreenChange)
@@ -402,67 +551,182 @@ onUnmounted(() => {
 .content { flex: 1; overflow: hidden; position: relative; }
 .map-wrap { position: absolute; inset: 0; }
 .map-canvas { width: 100%; height: 100%; }
-/* T3a: 左上角健康度圆环 */
-.health-ring {
+/* T3c: 左上角健康度卡片 (圆环 + 项目名组合, 按参考图调子) */
+.health-card {
   position: absolute; top: 20px; left: 20px; z-index: 10;
-  width: 120px; height: 120px; cursor: pointer;
-  filter: drop-shadow(0 0 12px rgba(6,182,212,0.3));
+  display: flex; align-items: center; gap: 14px;
+  padding: 10px 18px 10px 10px;
+  background: rgba(15, 20, 36, 0.85); backdrop-filter: blur(12px);
+  border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+}
+.health-ring {
+  position: relative; width: 88px; height: 88px; cursor: pointer;
+  filter: drop-shadow(0 0 10px rgba(6,182,212,0.3));
   transition: transform 0.2s;
 }
 .health-ring:hover { transform: scale(1.05); }
 .health-num {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
-  font-size: 36px; font-weight: 700; line-height: 1;
-  margin-top: -8px; pointer-events: none;
+  font-size: 28px; font-weight: 700; line-height: 1;
+  margin-top: -6px; pointer-events: none;
 }
 .health-grade {
-  position: absolute; bottom: 24px; left: 0; right: 0;
-  text-align: center; font-size: 12px; color: #94a3b8;
+  position: absolute; bottom: 14px; left: 0; right: 0;
+  text-align: center; font-size: 10px; color: #94a3b8;
   pointer-events: none; letter-spacing: 1px;
 }
+.health-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.meta-tag {
+  font-size: 10px; color: #06b6d4; letter-spacing: 2px;
+  padding: 2px 8px; background: rgba(6,182,212,0.1);
+  border-radius: 4px; align-self: flex-start;
+}
+.meta-project-name {
+  font-size: 20px; font-weight: 700; letter-spacing: 1px;
+  background: linear-gradient(90deg, #06b6d4, #8b5cf6);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  background-clip: text;
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
-/* T3a: 健康度下钻 panel */
-.health-panel {
-  position: absolute; top: 20px; right: 20px; z-index: 10;
-  width: 320px; max-height: calc(100% - 40px);
-  background: rgba(15, 20, 36, 0.92); backdrop-filter: blur(12px);
-  border: 1px solid rgba(255,255,255,0.1); border-radius: 12px;
-  display: flex; flex-direction: column; overflow: hidden;
-  box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+/* T3c: 右侧 ~50% 平铺信息面板 (Dec 25 修正版, Q1B 默认展开+把手) */
+.info-panel-v2 {
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 9;
+  width: 50vw; max-width: 960px; min-width: 480px;
+  background: rgba(15, 20, 36, 0.9); backdrop-filter: blur(16px);
+  border-left: 1px solid rgba(255,255,255,0.08);
+  box-shadow: -8px 0 32px rgba(0,0,0,0.4);
+  display: flex; flex-direction: row;
+  transition: transform 0.3s ease;
 }
-.panel-head {
+.info-panel-v2.collapsed {
+  /* 留 40px 把手在屏幕内, 面板主体滑出 */
+  transform: translateX(calc(100% - 40px));
+}
+.panel-handle {
+  width: 40px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255,255,255,0.04);
+  border: none; border-right: 1px solid rgba(255,255,255,0.08);
+  color: #94a3b8; cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+.panel-handle:hover { background: rgba(255,255,255,0.1); color: #06b6d4; }
+.panel-body-v2 {
+  flex: 1; overflow-y: auto; padding: 20px 24px;
+  display: flex; flex-direction: column; gap: 18px;
+}
+.panel-top {
   display: flex; justify-content: space-between; align-items: center;
-  padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,0.08);
+  padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.08);
 }
-.panel-head h3 { margin: 0; font-size: 14px; font-weight: 600; color: #e5e7eb; }
-.panel-body { flex: 1; overflow-y: auto; padding: 8px; }
-.panel-body .empty {
-  padding: 24px; text-align: center; color: #64748b; font-size: 13px;
+.panel-top h2 {
+  margin: 0; font-size: 18px; font-weight: 600; color: #e5e7eb;
+  letter-spacing: 1px;
 }
-.sys-row {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 10px 12px; border-radius: 6px;
+.indoor-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 14px; border-radius: 6px;
+  border: 1px solid rgba(255,255,255,0.1);
+  background: rgba(255,255,255,0.04); color: #64748b;
+  font-size: 12px; cursor: not-allowed;
+}
+
+.panel-section {
+  display: flex; flex-direction: column; gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px dashed rgba(255,255,255,0.06);
+}
+.panel-section:last-child { border-bottom: none; padding-bottom: 0; }
+.panel-section h3 {
+  margin: 0; font-size: 12px; color: #06b6d4; font-weight: 600;
+  letter-spacing: 2px;
+  display: flex; align-items: center; gap: 8px;
+}
+.panel-section h3::before {
+  content: ''; width: 3px; height: 12px; background: #06b6d4;
+  border-radius: 2px;
+}
+.section-loading, .section-empty, .section-hint {
+  font-size: 12px; color: #64748b; padding: 6px 0; line-height: 1.6;
+}
+.section-empty { color: #22c55e; }
+
+/* biz / ops 卡片 (4 列) */
+.grid-4 {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+}
+.kpi-card {
+  padding: 12px 14px; background: rgba(255,255,255,0.03);
+  border: 1px solid rgba(255,255,255,0.05); border-radius: 8px;
+  display: flex; flex-direction: column; gap: 4px;
   transition: background 0.2s;
 }
-.sys-row:hover { background: rgba(255,255,255,0.04); }
+.kpi-card:hover { background: rgba(255,255,255,0.06); }
+.kpi-num {
+  font-size: 26px; font-weight: 700; line-height: 1; color: #e5e7eb;
+}
+.kpi-num.healthy { color: #22c55e; }
+.kpi-num.offline { color: #94a3b8; }
+.kpi-num.alarm { color: #ef4444; }
+.kpi-num.pending { color: #f59e0b; }
+.kpi-label { font-size: 11px; color: #94a3b8; }
+
+/* 24h 趋势 */
+.trend-block { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.trend-label { font-size: 11px; color: #94a3b8; }
+.trend-chart {
+  height: 64px; display: flex; align-items: flex-end; gap: 2px;
+  padding: 4px 0;
+}
+.trend-item {
+  flex: 1; background: linear-gradient(180deg, #06b6d4, rgba(6,182,212,0.2));
+  border-radius: 2px 2px 0 0; min-height: 3px;
+  transition: height 0.4s ease, background 0.2s;
+}
+.trend-item:hover { background: linear-gradient(180deg, #f59e0b, rgba(245,158,11,0.3)); }
+
+/* 系统健康度明细 */
+.systems-block { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.sys-list { display: flex; flex-direction: column; gap: 4px; }
+.sys-row {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 12px; background: rgba(255,255,255,0.02);
+  border-radius: 6px;
+  transition: background 0.2s;
+}
+.sys-row:hover { background: rgba(255,255,255,0.05); }
 .sys-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .sys-name {
-  font-size: 13px; color: #e5e7eb;
+  font-size: 12px; color: #e5e7eb;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.sys-meta { font-size: 11px; color: #64748b; }
+.sys-meta { font-size: 10px; color: #64748b; }
 .sys-score {
-  font-size: 20px; font-weight: 700; min-width: 48px; text-align: right;
+  font-size: 18px; font-weight: 700; min-width: 36px; text-align: right;
 }
 
-/* T3a: panel slide 动画 */
-.slide-right-enter-from, .slide-right-leave-to {
-  opacity: 0; transform: translateX(20px);
+/* 活跃告警列表 */
+.alarm-list { display: flex; flex-direction: column; gap: 6px; }
+.alarm-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; background: rgba(255,255,255,0.02);
+  border-radius: 6px; transition: background 0.2s;
 }
-.slide-right-enter-active, .slide-right-leave-active {
-  transition: opacity 0.25s ease, transform 0.25s ease;
+.alarm-item:hover { background: rgba(255,255,255,0.05); }
+.alarm-sev { width: 3px; height: 26px; border-radius: 2px; flex-shrink: 0; }
+.alarm-sev.sev-critical { background: #ef4444; }
+.alarm-sev.sev-high { background: #f59e0b; }
+.alarm-sev.sev-medium { background: #eab308; }
+.alarm-sev.sev-low { background: #06b6d4; }
+.alarm-info { flex: 1; min-width: 0; }
+.alarm-name {
+  font-size: 12px; color: #e5e7eb;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.alarm-meta { font-size: 10px; color: #64748b; margin-top: 2px; }
 
 .map-state {
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
