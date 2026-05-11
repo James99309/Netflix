@@ -304,6 +304,63 @@ def health_history():
         'items': [r.to_dict() for r in rows],
     })
 
+# Sprint 3 T1 (2026-05-11): 总览大屏 - 项目区域列表
+@bp.route('/api/overview/areas/<int:project_id>', methods=['GET'])
+@login_required
+def overview_areas(project_id):
+    """返回项目下所有区域 + 健康度 + 告警严重度 (大屏地图模式用).
+
+    字段: id, name, center_lng/lat, boundary_polygon, alarm_severity, health_score
+    alarm_severity: 该区域下设备活跃告警的最高严重度 (critical/high/medium/low/normal)
+    health_score: 暂返 null (后续接 area-level 健康度)
+    """
+    from app.models.area import Area
+    from app.models.device import Device
+    from app.models.alarm import Alarm, AlarmCode
+    SEVERITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'low': 1, 'normal': 0}
+    SEVERITY_ALIAS = {'major': 'high', 'minor': 'medium', 'warning': 'low'}
+
+    areas = (Area.query
+             .filter(Area.project_id == project_id, Area.deleted_at.is_(None))
+             .order_by(Area.sort_order, Area.id)
+             .all())
+    if not areas:
+        return jsonify([])
+
+    # 该项目活跃告警 + AlarmCode level 一次性预查
+    code_level = {c.code: (c.level or 'medium').lower() for c in AlarmCode.query.all()}
+    active_alarms = (
+        db.session.query(Alarm, Device.area_id)
+        .join(Device, Device.id == Alarm.device_id)
+        .filter(
+            Device.deleted_at.is_(None),
+            Alarm.status.in_(('pending', 'processing')),
+        ).all()
+    )
+    sev_by_area = {}
+    for alarm, area_id in active_alarms:
+        if area_id is None:
+            continue
+        lvl = code_level.get(alarm.alarm_type, 'medium')
+        lvl = SEVERITY_ALIAS.get(lvl, lvl)
+        cur = sev_by_area.get(area_id, 'normal')
+        if SEVERITY_ORDER.get(lvl, 0) > SEVERITY_ORDER.get(cur, 0):
+            sev_by_area[area_id] = lvl
+
+    result = []
+    for a in areas:
+        result.append({
+            'id': a.id,
+            'name': a.name,
+            'center_lng': a.center_lng,
+            'center_lat': a.center_lat,
+            'boundary_polygon': a.boundary_polygon,
+            'alarm_severity': sev_by_area.get(a.id, 'normal'),
+            'health_score': None,
+        })
+    return jsonify(result)
+
+
 # 2+3 B3 (2026-05-11): 参数告警触发开发端点 (admin, 手动触发用于测试)
 @bp.route('/api/dev/trigger-param-alarms/<int:project_id>', methods=['POST'])
 @role_required('admin')

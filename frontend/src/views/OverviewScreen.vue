@@ -36,12 +36,12 @@
     </header>
 
     <main class="content">
-      <div v-if="mode === 'map'" class="mode-placeholder">
-        <Map :size="64" class="placeholder-icon" />
-        <h2>地图模式</h2>
-        <p>Sprint 3 实现: Loca + 区域光幕 + 信息面板 + 健康度圆环</p>
+      <div v-show="mode === 'map'" class="map-wrap">
+        <div ref="mapEl" class="map-canvas"></div>
+        <div v-if="mapLoading" class="map-state">地图加载中…</div>
+        <div v-else-if="!areas.length" class="map-state">该项目暂无区域</div>
       </div>
-      <div v-else class="mode-placeholder">
+      <div v-show="mode === 'topo'" class="mode-placeholder">
         <Network :size="64" class="placeholder-icon" />
         <h2>拓扑模式</h2>
         <p>Sprint 4 实现: X6 + 一级拓扑 + 自动布局 + 流光线</p>
@@ -67,6 +67,23 @@ import { Map, Network, Maximize2, Minimize2, X, Lock } from 'lucide-vue-next'
 
 const route = useRoute()
 const projectId = computed(() => Number(route.query.project_id) || null)
+
+// Sprint 3 T1: 地图状态
+const mapEl = ref(null)
+let map = null
+const polygons = []
+const markers = []
+const areas = ref([])
+const mapLoading = ref(false)
+
+// 告警严重度 → polygon 配色
+const SEVERITY_STYLE = {
+  critical: { fillColor: '#ef4444', strokeColor: '#dc2626', opacity: 0.45 },
+  high:     { fillColor: '#f59e0b', strokeColor: '#d97706', opacity: 0.4 },
+  medium:   { fillColor: '#eab308', strokeColor: '#ca8a04', opacity: 0.35 },
+  low:      { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.3 },
+  normal:   { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.25 },
+}
 const projectName = ref('')
 const mode = ref('map')
 const isFullscreen = ref(false)
@@ -103,6 +120,88 @@ async function loadProject() {
   }
 }
 
+// Sprint 3 T1: 地图初始化 + 区域渲染
+async function initMapWhenReady() {
+  // AMap script 已在 index.html 加载, 但可能未 ready, polling 检测
+  for (let i = 0; i < 50; i++) {
+    if (window.AMap && window.AMap.Map) break
+    await new Promise(r => setTimeout(r, 100))
+  }
+  if (!window.AMap || !window.AMap.Map) {
+    console.error('AMap SDK 加载失败')
+    return
+  }
+  initMap()
+  await loadAreas()
+  drawAreas()
+}
+
+function initMap() {
+  if (!mapEl.value || map) return
+  map = new window.AMap.Map(mapEl.value, {
+    viewMode: '3D',
+    pitch: 45,
+    pitchEnable: true,
+    rotateEnable: true,
+    zoom: 16,
+    center: [121.473701, 31.230416],
+    mapStyle: 'amap://styles/dark',
+  })
+}
+
+async function loadAreas() {
+  if (!projectId.value) return
+  mapLoading.value = true
+  try {
+    areas.value = await api.get(`/api/overview/areas/${projectId.value}`)
+  } catch (e) {
+    if (e?.status === 401) locked.value = true
+    else areas.value = []
+  } finally {
+    mapLoading.value = false
+    updatedAt.value = Date.now()
+  }
+}
+
+function drawAreas() {
+  if (!map || !window.AMap) return
+  // 清旧
+  for (const p of polygons) map.remove(p)
+  for (const m of markers) map.remove(m)
+  polygons.length = 0; markers.length = 0
+
+  for (const a of areas.value) {
+    if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
+    const style = SEVERITY_STYLE[a.alarm_severity] || SEVERITY_STYLE.normal
+    const poly = new window.AMap.Polygon({
+      path: a.boundary_polygon,
+      strokeColor: style.strokeColor,
+      strokeWeight: 2,
+      strokeOpacity: 0.9,
+      fillColor: style.fillColor,
+      fillOpacity: style.opacity,
+      cursor: 'pointer',
+    })
+    map.add(poly)
+    polygons.push(poly)
+
+    // 区域名 marker (顶部)
+    const sevLabel = a.alarm_severity === 'normal' ? '' : `<span class="sev-dot ${a.alarm_severity}"></span>`
+    const m = new window.AMap.Marker({
+      position: [a.center_lng, a.center_lat],
+      offset: new window.AMap.Pixel(-60, -16),
+      content: `<div class="area-label">${sevLabel}<span class="name">${a.name}</span></div>`,
+    })
+    map.add(m)
+    markers.push(m)
+  }
+
+  // setFitView 到全部 polygon
+  if (polygons.length > 0) {
+    map.setFitView(polygons, false, [80, 80, 80, 80])
+  }
+}
+
 function toggleFullscreen() {
   if (!document.fullscreenElement) {
     document.documentElement.requestFullscreen?.()
@@ -126,6 +225,7 @@ function onKey(e) {
 onMounted(() => {
   document.title = '项目总览大屏 — NETFLEX'
   loadProject()
+  initMapWhenReady()
   document.addEventListener('fullscreenchange', onFullscreenChange)
   window.addEventListener('keydown', onKey)
   nowTimer = setInterval(() => { now.value = Date.now() }, 1000)
@@ -137,6 +237,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   if (nowTimer) clearInterval(nowTimer)
   delete window.__nfBigScreenLock
+  if (map) { map.destroy(); map = null }
 })
 </script>
 
@@ -215,6 +316,14 @@ onUnmounted(() => {
 }
 
 .content { flex: 1; overflow: hidden; position: relative; }
+.map-wrap { position: absolute; inset: 0; }
+.map-canvas { width: 100%; height: 100%; }
+.map-state {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  color: #94a3b8; font-size: 14px;
+  padding: 12px 20px; background: rgba(15,20,36,0.85); border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.1);
+}
 .mode-placeholder {
   position: absolute; inset: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -243,4 +352,26 @@ onUnmounted(() => {
   background: #06b6d4; color: white; font-size: 13px; cursor: pointer;
 }
 .btn-reload:hover { background: #0891b2; }
+</style>
+
+<style>
+/* Sprint 3 T1: 区域 marker 全局样式 (AMap marker content 不受 scoped 限制) */
+.area-label {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; background: rgba(15, 20, 36, 0.9);
+  border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 16px;
+  color: #e5e7eb; font-size: 12px; font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+}
+.area-label .name { color: #e5e7eb; }
+.area-label .sev-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  animation: sev-pulse 1.5s ease-in-out infinite;
+}
+.sev-dot.critical { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+.sev-dot.high { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+.sev-dot.medium { background: #eab308; box-shadow: 0 0 6px #eab308; }
+.sev-dot.low { background: #06b6d4; }
+@keyframes sev-pulse { 50% { opacity: 0.5; } }
 </style>
