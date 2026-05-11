@@ -1205,6 +1205,8 @@ def create_product_type():
         # Sprint 0: combiner sub_type + supported_bands
         sub_type=data.get('sub_type'),
         supported_bands=data.get('supported_bands') or [],
+        # 补差 (2026-05-11): 绑定驱动版本
+        driver_version_id=data.get('driver_version_id'),
     )
     db.session.add(pt)
     db.session.commit()
@@ -1218,7 +1220,7 @@ def update_product_type(pt_id):
         ProductType.deleted_at.is_(None)
     ).first_or_404()
     data = request.get_json()
-    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power', 'positionable', 'device_category', 'icon_asset_id', 'display_color', 'sub_type', 'supported_bands'):  # Sprint 0: sub_type + supported_bands
+    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power', 'positionable', 'device_category', 'icon_asset_id', 'display_color', 'sub_type', 'supported_bands', 'driver_version_id'):  # Sprint 0: sub_type + supported_bands
         if key in data:
             setattr(pt, key, data[key])
     # Q3 hotfix: 改后去重检查 (排除自己)

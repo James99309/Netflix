@@ -93,6 +93,19 @@
             </div>
           </div>
 
+          <!-- 补差: 绑定驱动版本 (启用健康度参数维度真实计算) -->
+          <div class="form-row-2col">
+            <div class="form-row">
+              <label>绑定驱动版本</label>
+              <NfSelect v-model="form.driver_version_id" :options="driverVersionOptions" />
+            </div>
+            <div class="form-row">
+              <label>&nbsp;</label>
+              <div class="hint-bind" v-if="form.driver_version_id">已绑定 — 设备健康度的参数维度启用真实计算</div>
+              <div class="hint-bind hint-bind-dim" v-else>未绑定 — 参数维度按 100% 满分降级</div>
+            </div>
+          </div>
+
           <!-- 能力 multi-select chips -->
           <div class="form-row" v-if="capDict && capDict.length">
             <label>能力 (capabilities)</label>
@@ -143,7 +156,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { X } from 'lucide-vue-next'
 import { api } from '../api'
 import NfSelect from './NfSelect.vue'
@@ -190,11 +203,30 @@ function emptyForm() {
     // Sprint 0: combiner sub_type + supported_bands
     sub_type:        '',
     supported_bands_str: '',
+    // 补差: 绑定驱动版本
+    driver_version_id: null,
   }
 }
 
 // Sprint 0 (v2): only 合路器 needs sub_type, only cross_band needs supported_bands
 const isCombiner = computed(() => form.value.product_type === '合路器')
+
+// 补差: 驱动版本列表 (用于绑定下拉)
+const driverVersions = ref([])
+const driverVersionOptions = computed(() => [
+  { value: null, label: '— 不绑定 —' },
+  ...driverVersions.value.map(v => ({
+    value: v.id,
+    label: `${v.type_name || v.driver_name || '驱动'} · v${v.version}`,
+  })),
+])
+async function loadDriverVersions() {
+  try {
+    const data = await api.get('/api/drivers?flat=1')
+    driverVersions.value = Array.isArray(data) ? data : []
+  } catch (e) { console.warn('loadDriverVersions', e) }
+}
+onMounted(() => loadDriverVersions())
 
 
 // sync form when drawer opens
@@ -221,6 +253,8 @@ watch(() => props.visible, (v) => {
         // Sprint 0
         sub_type:        p.sub_type || '',
         supported_bands_str: Array.isArray(p.supported_bands) ? p.supported_bands.join(', ') : '',
+        // 补差
+        driver_version_id: p.driver_version_id || null,
       }
     } else {
       form.value = emptyForm()
@@ -303,6 +337,8 @@ async function handleSave() {
       supported_bands: ((form.value.product_type === '合路器' && form.value.sub_type === 'cross_band')
                           ? (form.value.supported_bands_str || '').split(',').map(s => s.trim()).filter(Boolean)
                           : []),
+      // 补差: 绑定驱动版本 (启用健康度参数维度真实计算)
+      driver_version_id: form.value.driver_version_id || null,
     }
 
     if (props.editing) {
@@ -461,4 +497,8 @@ async function handleSave() {
 .icon-readonly-hint {
   margin-left: auto; font-size: 11px; color: var(--text-3, #999);
 }
+.hint-bind {
+  font-size: 12px; color: var(--accent, #6366f1); padding: 8px 0 0; line-height: 1.5;
+}
+.hint-bind-dim { color: var(--text-3, #9ca3af); }
 </style>
