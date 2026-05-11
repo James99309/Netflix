@@ -46,7 +46,6 @@
 <script setup>
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { Graph } from '@antv/x6'
-import { Snapline } from '@antv/x6-plugin-snapline'
 import { Network, Wand2, Plus, Maximize2 } from 'lucide-vue-next'
 import { api } from '../api'
 
@@ -103,18 +102,30 @@ function initGraph() {
       maxScale: 3,
     },
     connecting: { allowBlank: false, allowLoop: false, allowMulti: false },
-    // T2.1: 拖动过程平滑(不 snap), 松手时再吸附 grid
     translating: { restrict: false },
+    // T2.2: 不要 Snapline plugin (它会吸附到其他节点边缘造成"跳")
   })
-  graph.use(new Snapline({ sharp: true }))
 
-  // T2.1: 节点拖动结束 → snap 到最近 grid 点
-  graph.on('node:moved', ({ node }) => {
+  // T2.2: 拖动开始 → 节点浮起 (置顶 + 投影 + 亮边)
+  graph.on('node:mousedown', ({ node }) => {
+    node.toFront()
+    node.attr('body/filter', 'drop-shadow(0 8px 20px rgba(6,182,212,0.55))')
+    node.attr('body/strokeWidth', 2.5)
+    node.attr('body/opacity', 1)
+    // 记录原 strokeWidth 留给 mouseup 还原
+    node.prop('_dragOrigStroke', 1.5)
+  })
+
+  // T2.2: 拖动结束 → 落到最近 grid + 恢复样式
+  graph.on('node:mouseup', ({ node }) => {
+    node.attr('body/filter', 'none')
+    node.attr('body/strokeWidth', node.prop('_dragOrigStroke') ?? 1.5)
+    // snap to grid
     const pos = node.position()
     const sx = Math.round(pos.x / GRID_SIZE) * GRID_SIZE
     const sy = Math.round(pos.y / GRID_SIZE) * GRID_SIZE
     if (sx !== pos.x || sy !== pos.y) {
-      node.position(sx, sy, { silent: false })
+      node.position(sx, sy)
     }
   })
 }
