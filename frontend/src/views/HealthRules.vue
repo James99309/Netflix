@@ -158,10 +158,7 @@
           参与算分的参量与阈值
           <span class="sec-hint">勾选哪些参量参与"参数"维度评分, 同时配阈值</span>
         </h3>
-        <div v-if="!editing.id" class="hint hint-info">
-          请先点击下方"创建规则"保存基本信息, 再回来配置参量列表.
-        </div>
-        <div v-else-if="applicableParams.length === 0" class="hint">
+        <div v-if="applicableParams.length === 0" class="hint">
           当前规则适用范围内, 没有"已绑定驱动版本"的产品型号.<br>
           请先到"系统管理 → 产品类型库"编辑产品并绑定驱动版本.
         </div>
@@ -458,6 +455,9 @@ const saving = ref(false)
 const saveMsg = ref('')
 const saveErr = ref(false)
 
+// 问题 4: 标记本次会话内"新建"的规则, 取消时自动删除
+const isNewRule = ref(false)
+
 // ── computed ──
 const systemOptions = computed(() =>
   systems.value.map(s => ({ value: s.id, label: s.name })),
@@ -502,11 +502,8 @@ async function loadApplicableParams(rid) {
   try {
     const data = await api.get(`/api/health-rules/${rid}/applicable-params`)
     applicableParams.value = data.product_types || []
-    // 默认展开第一个 type
+    // 默认全部折叠, 用户主动展开 (头部已含计数, 一目了然)
     expandedTypes.value = {}
-    if (applicableParams.value.length > 0) {
-      expandedTypes.value[applicableParams.value[0].product_type_id] = true
-    }
   } catch (e) {
     console.warn('loadApplicableParams', e)
     applicableParams.value = []
@@ -600,6 +597,7 @@ async function loadSystems() {
 
 // ── 选规则 ──
 function selectRule(r) {
+  isNewRule.value = false  // 切换到现有规则: 取消草稿标记 (除非紧接 createDraft 显式 set)
   editing.value = {
     id: r.id,
     name: r.name,
@@ -621,23 +619,44 @@ function selectRule(r) {
   if (previewDeviceId.value) runPreviewDevice()
 }
 
-function createDraft() {
-  editing.value = {
-    id: null,
-    name: '',
-    scope_type: 'global',
-    scope_id: null,
-    weights: { online: 0.4, alarm: 0.3, param: 0.2, link: 0.1 },
-    alarm_severity_weights: { critical: 1.0, major: 0.6, minor: 0.3, warning: 0.1 },
-    param_thresholds: {},
-    included_device_ids: [],
-    version: 0,
-  }
-  scopeMode.value = 'all'
+// 问题 4: eager create — 立即 POST 创建草稿, 用户改完点保存确认 / 点取消则删除
+async function createDraft() {
   saveMsg.value = ''
   saveErr.value = false
+  const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  try {
+    const r = await api.post('/api/health-rules', {
+      name: `新规则 ${ts}`,
+      scope_type: 'global',
+      scope_id: null,
+      weights: { online: 0.4, alarm: 0.3, param: 0.2, link: 0.1 },
+      alarm_severity_weights: { critical: 1.0, major: 0.6, minor: 0.3, warning: 0.1 },
+      param_thresholds: {},
+      included_device_ids: [],
+    })
+    await loadRules()
+    selectRule(r)
+    isNewRule.value = true  // 标记本次新建, 取消时自动 DELETE
+  } catch (e) {
+    saveMsg.value = e?.message || '创建失败'
+    saveErr.value = true
+  }
 }
-function cancelEdit() { editing.value = null }
+
+async function cancelEdit() {
+  if (isNewRule.value && editing.value?.id) {
+    if (!confirm(`本次新建的规则 "${editing.value.name}" 将被删除, 是否继续?`)) return
+    try {
+      await api.delete(`/api/health-rules/${editing.value.id}`)
+      await loadRules()
+    } catch (e) {
+      alert(e?.message || '删除失败')
+      return
+    }
+  }
+  isNewRule.value = false
+  editing.value = null
+}
 
 function onScopeChange(newScope) {
   if (newScope === 'global') editing.value.scope_id = null
@@ -769,6 +788,7 @@ async function saveRule() {
       ? await api.put(`/api/health-rules/${editing.value.id}`, payload)
       : await api.post('/api/health-rules', payload)
     saveMsg.value = `已保存 (v${r.version})`
+    isNewRule.value = false  // 草稿转正
     await loadRules()
     selectRule(r)
   } catch (e) {
