@@ -841,6 +841,91 @@ def _auto_migrate():
         ))
         db.session.commit()
 
+
+    # ============================================================
+    # Sprint 0 (overview module data-model retrofit, 2026-05-11):
+    #   - devices.is_cross_system + cross_system_ids (cross-band combiner)
+    #   - product_types.sub_type + supported_bands (combiner same/cross-band)
+    #   - data backfill: single-gateway project -> devices.gateway_id
+    #   - data backfill: combiner sub_type auto-tag by name pattern
+    # NOTE: devices.gateway_id (no FK, added in earlier sprint) is reused as
+    # the service_account_id reference per plan v1.0 sec.18 naming note.
+    # ============================================================
+    dev_cols_s0 = [c["name"] for c in inspect(db.engine).get_columns("devices")]
+    if "is_cross_system" not in dev_cols_s0:
+        db.session.execute(text(
+            "ALTER TABLE devices ADD COLUMN is_cross_system BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
+        db.session.commit()
+    if "cross_system_ids" not in dev_cols_s0:
+        db.session.execute(text(
+            "ALTER TABLE devices ADD COLUMN cross_system_ids JSONB DEFAULT '[]'::jsonb"
+        ))
+        db.session.commit()
+
+    pt_cols_s0 = [c["name"] for c in inspect(db.engine).get_columns("product_types")]
+    if "sub_type" not in pt_cols_s0:
+        db.session.execute(text(
+            "ALTER TABLE product_types ADD COLUMN sub_type VARCHAR(32)"
+        ))
+        db.session.commit()
+    if "supported_bands" not in pt_cols_s0:
+        db.session.execute(text(
+            "ALTER TABLE product_types ADD COLUMN supported_bands JSONB DEFAULT '[]'::jsonb"
+        ))
+        db.session.commit()
+
+    # Backfill 1: combiner sub_type auto-tag
+    # - "定向耦合合路器" -> same_band (single freq band per model)
+    # - "系统合路器"     -> cross_band (multi-band terminal merge)
+    # - 双工器           -> duplexer (kept distinct from combiner)
+    _r1 = db.session.execute(text(
+        "UPDATE product_types SET sub_type='same_band' "
+        "WHERE product_type='合路器' AND name LIKE '定向耦合%' "
+        "AND sub_type IS NULL AND deleted_at IS NULL"
+    )).rowcount
+    _r2 = db.session.execute(text(
+        "UPDATE product_types SET sub_type='cross_band' "
+        "WHERE product_type='合路器' AND name LIKE '系统合路器%' "
+        "AND sub_type IS NULL AND deleted_at IS NULL"
+    )).rowcount
+    _r3 = db.session.execute(text(
+        "UPDATE product_types SET sub_type='duplexer' "
+        "WHERE product_type='双工器' AND sub_type IS NULL AND deleted_at IS NULL"
+    )).rowcount
+    if _r1 or _r2 or _r3:
+        db.session.commit()
+        print(f"[migrate] Sprint 0: combiner sub_type tagged: "
+              f"same_band={_r1}, cross_band={_r2}, duplexer={_r3}")
+
+    # Backfill 2: single-gateway project -> devices.gateway_id = that gateway id
+    # Multi-gateway projects keep gateway_id NULL; ops must assign manually.
+    try:
+        from app.models.service_account import ServiceAccount as _SA
+        gw_by_proj = {}
+        for sa in db.session.query(_SA).filter(
+            _SA.role == "edge_gateway",
+            _SA.deleted_at.is_(None),
+        ).all():
+            gw_by_proj.setdefault(sa.project_id, []).append(sa.id)
+
+        filled_total = 0
+        for pid, gw_ids in gw_by_proj.items():
+            if len(gw_ids) == 1 and pid is not None:
+                r = db.session.execute(text(
+                    "UPDATE devices SET gateway_id = :gid "
+                    "WHERE project_id = :pid AND gateway_id IS NULL "
+                    "AND deleted_at IS NULL"
+                ), {"gid": gw_ids[0], "pid": pid})
+                filled_total += r.rowcount
+        if filled_total:
+            db.session.commit()
+            print(f"[migrate] Sprint 0: devices.gateway_id backfilled "
+                  f"(single-gateway projects): {filled_total} rows")
+    except Exception as _e:
+        db.session.rollback()
+        print(f"[migrate] Sprint 0: gateway_id backfill skipped: {_e}")
+
     if 'description' not in proj_cols:
         db.session.execute(text('ALTER TABLE projects ADD COLUMN description TEXT DEFAULT \'\''))
         db.session.commit()

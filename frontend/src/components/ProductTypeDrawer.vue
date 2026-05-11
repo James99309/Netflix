@@ -64,6 +64,23 @@
             </div>
           </div>
 
+          <!-- Sprint 0: sub_type + supported_bands (合路器/双工器 子分类) -->
+          <div class="ctrl-row">
+            <div>
+              <label>子类型 (仅合路器/双工器用)</label>
+              <select v-model="form.sub_type" class="ctrl-input">
+                <option value="">— 无 —</option>
+                <option value="same_band">同频合路器 (same_band)</option>
+                <option value="cross_band">跨频合路器 (cross_band)</option>
+                <option value="duplexer">双工器 (duplexer)</option>
+              </select>
+            </div>
+            <div>
+              <label>支持频段 (逗号分隔, 跨频合路器用)</label>
+              <input v-model="form.supported_bands_str" class="ctrl-input" placeholder="如 350M, 400M, 800M" />
+            </div>
+          </div>
+
           <!-- 落图能力 + 图标 (自动识别, 无需用户操作) -->
           <div class="form-row" v-if="hasFixedPositionCap">
             <label>关联图标</label>
@@ -171,6 +188,9 @@ function emptyForm() {
     device_category: '',
     icon_asset_id:   null,
     display_color:   '',
+    // Sprint 0: combiner sub_type + supported_bands
+    sub_type:        '',
+    supported_bands_str: '',
   }
 }
 
@@ -195,6 +215,9 @@ watch(() => props.visible, (v) => {
         device_category: p.device_category || '',
         icon_asset_id:   p.icon_asset_id || null,
         display_color:   p.display_color || '',
+        // Sprint 0
+        sub_type:        p.sub_type || '',
+        supported_bands_str: Array.isArray(p.supported_bands) ? p.supported_bands.join(', ') : '',
       }
     } else {
       form.value = emptyForm()
@@ -272,6 +295,9 @@ async function handleSave() {
       device_category: form.value.device_category || null,
       icon_asset_id:   form.value.icon_asset_id || null,
       display_color:   form.value.display_color || null,
+      // Sprint 0: combiner sub_type + supported_bands
+      sub_type:        form.value.sub_type || null,
+      supported_bands: (form.value.supported_bands_str || '').split(',').map(s => s.trim()).filter(Boolean),
     }
 
     if (props.editing) {

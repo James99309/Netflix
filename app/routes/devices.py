@@ -131,6 +131,8 @@ def list_devices():
 
     if request.args.get('system_id'):
         q = q.filter_by(system_id=int(request.args['system_id']))
+    if request.args.get('gateway_id'):  # Sprint 0: filter by gateway
+        q = q.filter_by(gateway_id=int(request.args['gateway_id']))
     if request.args.get('area_id'):
         q = q.filter_by(area_id=int(request.args['area_id']))
     if request.args.get('type'):
@@ -419,6 +421,8 @@ LEGACY_DEVICE_FIELDS = (
     'major', 'minor', 'tx_power', 'mac_address', 'ble_uuid',
     # 对讲机 Radio ID + 信道机 Repeater ID
     'talkie_id', 'repeater_id',
+    # Sprint 0: gateway_id + cross-system fields (overview module)
+    'gateway_id', 'is_cross_system', 'cross_system_ids',
 )
 
 
@@ -1198,6 +1202,9 @@ def create_product_type():
         device_category=data.get('device_category'),
         icon_asset_id=data.get('icon_asset_id'),
         display_color=data.get('display_color'),
+        # Sprint 0: combiner sub_type + supported_bands
+        sub_type=data.get('sub_type'),
+        supported_bands=data.get('supported_bands') or [],
     )
     db.session.add(pt)
     db.session.commit()
@@ -1211,7 +1218,7 @@ def update_product_type(pt_id):
         ProductType.deleted_at.is_(None)
     ).first_or_404()
     data = request.get_json()
-    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power', 'positionable', 'device_category', 'icon_asset_id', 'display_color'):
+    for key in ('product_type', 'name', 'model', 'brand', 'mn', 'spec', 'description', 'capabilities', 'frequency_range', 'transmit_power', 'positionable', 'device_category', 'icon_asset_id', 'display_color', 'sub_type', 'supported_bands'):  # Sprint 0: sub_type + supported_bands
         if key in data:
             setattr(pt, key, data[key])
     # Q3 hotfix: 改后去重检查 (排除自己)

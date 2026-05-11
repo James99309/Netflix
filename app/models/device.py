@@ -22,6 +22,9 @@ class ProductType(db.Model):
     device_category = db.Column(db.String(32))                   # bluetooth_node/rf_communication/...
     icon_asset_id = db.Column(db.Integer, db.ForeignKey('icon_assets.id', ondelete='SET NULL'))
     display_color = db.Column(db.String(7))                      # marker 主色 #RRGGBB, null=用 IconCategory 默认
+    # Sprint 0: combiner sub-classification for topology rendering
+    sub_type = db.Column(db.String(32))                          # 'same_band'|'cross_band'|'duplexer'|None
+    supported_bands = db.Column(db.JSON, default=list)           # ['350M','400M'] for cross-band combiner / single for same-band
     icon_asset = db.relationship('IconAsset', foreign_keys=[icon_asset_id], lazy='joined')
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
@@ -38,6 +41,8 @@ class ProductType(db.Model):
             'mn': self.mn,
             'spec': self.spec,
             'description': self.description,
+            'sub_type': self.sub_type,
+            'supported_bands': self.supported_bands or [],
             'capabilities': self.capabilities or [],
             'frequency_range': self.frequency_range,
             'transmit_power': self.transmit_power,
@@ -121,6 +126,10 @@ class Device(db.Model):
     cabinet_sub_no = db.Column(db.String(128))             # LEGACY
     cradle_charger_type = db.Column(db.Integer)            # LEGACY
 
+    # Sprint 0: cross-system device flag (cross-band combiner uses these)
+    is_cross_system = db.Column(db.Boolean, default=False, nullable=False)
+    cross_system_ids = db.Column(db.JSON, default=list)         # [systemId, ...] for cross-band combiner
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
@@ -189,6 +198,8 @@ class Device(db.Model):
             'cabinet_no': self.cabinet_no,
             'cabinet_sub_no': self.cabinet_sub_no,
             'cradle_charger_type': self.cradle_charger_type,
+            'is_cross_system': bool(self.is_cross_system),
+            'cross_system_ids': self.cross_system_ids or [],
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
             'deleted_at': self.deleted_at.isoformat() if self.deleted_at else None,
         }
