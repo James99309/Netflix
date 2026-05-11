@@ -988,6 +988,15 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] Sprint 1: default-global health rule inserted')
 
+    # Sprint 1 修正 (2026-05-11): health_rule_sets +included_device_ids (规则级设备白名单)
+    hrs_cols_s1f = [c["name"] for c in inspect(db.engine).get_columns("health_rule_sets")]
+    if "included_device_ids" not in hrs_cols_s1f:
+        db.session.execute(text(
+            "ALTER TABLE health_rule_sets ADD COLUMN included_device_ids JSONB DEFAULT '[]'::jsonb"
+        ))
+        db.session.commit()
+        print('[migrate] Sprint 1 fix: health_rule_sets.included_device_ids added')
+
     if not inspect(db.engine).has_table("health_score_history"):
         db.session.execute(text("""
             CREATE TABLE health_score_history (

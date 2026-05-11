@@ -1,20 +1,28 @@
 """Sprint 1: 健康度算分引擎 — 设备/系统/项目三级.
 
-算法依据 plan section 5.1-5.4:
-- 设备分 = 100 × (在线 0.4 + 告警 0.3 + 参数 0.2 + 链路 0.1)
+算法依据 plan section 5.1-5.4 + 2026-05-11 修正:
+- 设备分 (乘性折扣): 100 × [online×w_online + online × (alarm×w_alarm + param×w_param + link×w_link)]
+  · offline 时其他维度归零 (用户反馈 6: 维度优先级)
+  · 设计目标: offline → total=0; online=1.0 → 正常加权
 - 系统分 = (Σ远端机×0.5 + Σ近端机×0.3 + Σ信道机×0.2) / 加权设备数
-- 项目分 = Σ(系统分 × 系统权重) / Σ系统权重, 权重 = 远端机数
+  · 受 included_device_ids 规则级白名单过滤 (用户反馈 4)
+- 项目分 = Σ(系统分 × 系统权重) / Σ系统权重, 权重 = 该系统下挂的远端机数
 - 跨频合路器 (is_cross_system=True) 不参与任何级别聚合 (决策 13)
 
+规则集分层覆盖 (用户反馈 1):
+- 优先级: scope_type='system'(scope_id=system_id) > 'product_type'(scope_id=product_type_id) > 'global'
+- compute_device_score(rule_set=None) → 自动 _resolve_rule_for_device
+
 接口:
-- compute_device_score(device, rule_set) → {score, breakdown, top_issues}
-- compute_system_score(system_id, rule_set) → {score, devices, ...}
-- compute_project_score(project_id, rule_set) → {score, systems, ...}
+- compute_device_score(device, rule_set=None) → {score, breakdown, top_issues}
+- compute_system_score(system_id, rule_set=None) → {score, devices, ...}
+- compute_project_score(project_id, rule_set=None) → {score, systems, ...}
+- _resolve_rule_for_device(device) → HealthRuleSet | None
 - grade(score) → ('优秀'|'良好'|'关注'|'异常', color)
 
 Known gap (sprint 1 内不接):
-- ProductType 表当前无 driver_version_id, 无法从设备反查 DriverParam 表 → _param_score 暂返 1.0
-- 等产品库改造 (建立 ProductType↔DriverVersion 绑定) 后, _param_score 启用真实算法
+- ProductType 表当前无 driver_version_id, 无法从设备反查 DriverParam → _param_score 暂返 1.0
+- 等产品库改造 (建立 ProductType↔DriverVersion 绑定) 后启用真实算法
 """
 from __future__ import annotations
 
@@ -59,30 +67,89 @@ def grade(score: float) -> Tuple[str, str]:
     return ('异常', '#EF4444')
 
 
-def _get_rule_set(rule_set: Optional[HealthRuleSet]) -> Tuple[dict, dict, dict]:
-    """从 rule_set 解出 weights / param_thresholds / severity_weights, 缺则用 default."""
+def _get_rule_set(rule_set: Optional[HealthRuleSet]) -> Tuple[dict, dict, dict, list]:
+    """从 rule_set 解出 weights / param_thresholds / severity_weights / included_device_ids."""
     if rule_set is None:
-        return (_DEFAULT_WEIGHTS, {}, _DEFAULT_SEVERITY)
+        return (_DEFAULT_WEIGHTS, {}, _DEFAULT_SEVERITY, [])
     return (
         rule_set.weights or _DEFAULT_WEIGHTS,
         rule_set.param_thresholds or {},
         rule_set.alarm_severity_weights or _DEFAULT_SEVERITY,
+        rule_set.included_device_ids or [],
+    )
+
+
+def _resolve_rule_for_device(device: Device) -> Optional[HealthRuleSet]:
+    """规则分层覆盖 (用户反馈 1): system > product_type > global.
+
+    返回第一个匹配的活跃规则; 全无 → None (调用方用默认值).
+    """
+    # 1. system 规则
+    if device.system_id:
+        r = (
+            db.session.query(HealthRuleSet)
+            .filter(
+                HealthRuleSet.scope_type == 'system',
+                HealthRuleSet.scope_id == device.system_id,
+                HealthRuleSet.is_active.is_(True),
+            )
+            .order_by(HealthRuleSet.id.desc())
+            .first()
+        )
+        if r is not None:
+            return r
+
+    # 2. product_type 规则
+    if device.device_type_id:
+        r = (
+            db.session.query(HealthRuleSet)
+            .filter(
+                HealthRuleSet.scope_type == 'product_type',
+                HealthRuleSet.scope_id == device.device_type_id,
+                HealthRuleSet.is_active.is_(True),
+            )
+            .order_by(HealthRuleSet.id.desc())
+            .first()
+        )
+        if r is not None:
+            return r
+
+    # 3. global 规则 (default-global 必在)
+    return (
+        db.session.query(HealthRuleSet)
+        .filter(HealthRuleSet.scope_type == 'global', HealthRuleSet.is_active.is_(True))
+        .order_by(HealthRuleSet.id.asc())
+        .first()
+    )
+
+
+def _resolve_rule_for_system(system_id: int) -> Optional[HealthRuleSet]:
+    """系统级规则查找: system > global."""
+    r = (
+        db.session.query(HealthRuleSet)
+        .filter(
+            HealthRuleSet.scope_type == 'system',
+            HealthRuleSet.scope_id == system_id,
+            HealthRuleSet.is_active.is_(True),
+        )
+        .order_by(HealthRuleSet.id.desc())
+        .first()
+    )
+    if r is not None:
+        return r
+    return (
+        db.session.query(HealthRuleSet)
+        .filter(HealthRuleSet.scope_type == 'global', HealthRuleSet.is_active.is_(True))
+        .order_by(HealthRuleSet.id.asc())
+        .first()
     )
 
 
 def _online_score(device: Device) -> float:
-    """plan 5.1 在线分: effective_status === 'online' ? 1.0 : 0.0.
-
-    一期 effective_status = device.is_online (后期叠加 gateway.is_alive).
-    """
     return 1.0 if device.is_online else 0.0
 
 
 def _alarm_score(device_id: int, severity_weights: dict) -> Tuple[float, List[dict]]:
-    """plan 5.1 告警分: 1 - min(1, Σ severity_weight / N_max).
-
-    Returns (score, open_alarms_brief_list).
-    """
     open_alarms = (
         db.session.query(Alarm, AlarmCode)
         .outerjoin(AlarmCode, Alarm.alarm_type == AlarmCode.code)
@@ -94,8 +161,6 @@ def _alarm_score(device_id: int, severity_weights: dict) -> Tuple[float, List[di
     total_weight = 0.0
     briefs: List[dict] = []
     for a, code in open_alarms:
-        # AlarmCode.level 可能为 critical/high/medium/low (DB seed) — 用户配规则时用 plan 默认 critical/major/minor/warning
-        # weights.get(level, 0) 不在字典则不扣分, 兼容降级
         level = (code.level if code is not None else None) or 'warning'
         w = severity_weights.get(level, 0.0)
         total_weight += w
@@ -106,24 +171,15 @@ def _alarm_score(device_id: int, severity_weights: dict) -> Tuple[float, List[di
 
 
 def _param_score(device: Device, rule_param_thresholds: dict) -> Tuple[float, List[dict]]:
-    """plan 5.1 参数分: 通用参量 (is_common_metric=true) 中阈值内的比例.
-
-    Sprint 1 限制: ProductType 表无 driver_version_id, 无法从设备反查 DriverParam.
-    一期返 1.0 (不扣分), 等产品库改造建立 ProductType↔DriverVersion 绑定后启用.
-    """
+    """Sprint 1 限制: 暂返 1.0 (产品库未对接驱动)."""
     return (1.0, [])
 
 
 def _link_score(device: Device) -> float:
-    """plan 5.1 链路分: 远端机看上游近端机, 其他 1.0 自洽.
-
-    一期简化: 全 1.0 (后期补远端 → 近端 fanout 反查).
-    """
     return 1.0
 
 
 def _product_weight(pt: Optional[ProductType]) -> float:
-    """产品类型加权 (plan 5.2). 跨频合路器 / 其他类型返 0 (跳过)."""
     if pt is None:
         return 0.0
     name = (pt.product_type or '').strip()
@@ -137,11 +193,15 @@ def compute_device_score(
     device: Device,
     rule_set: Optional[HealthRuleSet] = None,
 ) -> Dict:
-    """plan 5.1 设备分.
+    """plan 5.1 设备分 + 用户反馈 6 乘性折扣.
 
-    跨频合路器返特殊 marker (caller 决定 UI 处理, 不入聚合).
+    公式: total = 100 × (online×w_online + online × (alarm×w_alarm + param×w_param + link×w_link))
+    → online=0 (offline) 时 total=0
+    → online=1 时退化为正常加权 (4 维和正常加)
+
+    rule_set=None → 自动按 device 分层查找规则.
+    跨频合路器 (is_cross_system=True) 返特殊 marker.
     """
-    weights, param_thresholds, severity = _get_rule_set(rule_set)
     if device.is_cross_system:
         return {
             'device_id': device.id,
@@ -152,24 +212,30 @@ def compute_device_score(
             'note': '跨频合路器不参与健康度评分 (决策 13)',
         }
 
+    if rule_set is None:
+        rule_set = _resolve_rule_for_device(device)
+    weights, param_thresholds, severity, _ = _get_rule_set(rule_set)
+
     online = _online_score(device)
     alarm, alarm_issues = _alarm_score(device.id, severity)
     param, param_issues = _param_score(device, param_thresholds)
     link = _link_score(device)
 
-    total = 100 * (
-        online * weights.get('online', 0.4)
-        + alarm * weights.get('alarm', 0.3)
-        + param * weights.get('param', 0.2)
-        + link * weights.get('link', 0.1)
-    )
+    w_on = weights.get('online', 0.4)
+    w_al = weights.get('alarm', 0.3)
+    w_pa = weights.get('param', 0.2)
+    w_li = weights.get('link', 0.1)
 
-    # top issues — 按贡献扣分排序
+    # 乘性折扣 — 用户反馈 6
+    others_sum = alarm * w_al + param * w_pa + link * w_li
+    total = 100 * (online * w_on + online * others_sum)
+
     contribs = [
-        ('online', (1 - online) * weights.get('online', 0.4) * 100, None),
-        ('alarm', (1 - alarm) * weights.get('alarm', 0.3) * 100, alarm_issues),
-        ('param', (1 - param) * weights.get('param', 0.2) * 100, param_issues),
-        ('link', (1 - link) * weights.get('link', 0.1) * 100, None),
+        ('online', (1 - online) * w_on * 100, None),
+        # 其他维度的扣分要受 online 折扣影响 — 若 online=0, 其他维度"无意义"不扣分
+        ('alarm', (1 - alarm) * w_al * 100 * online if online else 0, alarm_issues),
+        ('param', (1 - param) * w_pa * 100 * online if online else 0, param_issues),
+        ('link', (1 - link) * w_li * 100 * online if online else 0, None),
     ]
     contribs.sort(key=lambda x: -x[1])
     top = [{'dim': d, 'lost_points': round(c, 2), 'detail': det} for d, c, det in contribs if c > 0][:3]
@@ -181,6 +247,8 @@ def compute_device_score(
         'grade': g_name,
         'grade_color': g_color,
         'is_cross_band_combiner': False,
+        'rule_set_id': rule_set.id if rule_set else None,
+        'rule_set_scope': rule_set.scope_type if rule_set else None,
         'breakdown': {
             'online': round(online * 100, 1),
             'alarm': round(alarm * 100, 1),
@@ -195,20 +263,30 @@ def compute_system_score(
     system_id: int,
     rule_set: Optional[HealthRuleSet] = None,
 ) -> Dict:
-    """plan 5.2 系统分聚合."""
-    devices: List[Device] = (
+    """plan 5.2 系统分聚合 + 用户反馈 4 included_device_ids 过滤."""
+    if rule_set is None:
+        rule_set = _resolve_rule_for_system(system_id)
+    _, _, _, included_ids = _get_rule_set(rule_set)
+    included_set = set(included_ids) if included_ids else None  # None 表示不过滤
+
+    q = (
         db.session.query(Device)
         .filter(Device.system_id == system_id, Device.deleted_at.is_(None))
-        .all()
     )
+    devices: List[Device] = q.all()
 
     weighted_sum = 0.0
     weight_total = 0.0
     skipped_cross_band = 0
     skipped_other = 0
+    skipped_excluded = 0
     device_scores: List[dict] = []
 
     for d in devices:
+        # 设备白名单过滤 (用户反馈 4): 规则定义了 included_device_ids 非空时, 仅算列表内
+        if included_set is not None and d.id not in included_set:
+            skipped_excluded += 1
+            continue
         if d.is_cross_system:
             skipped_cross_band += 1
             continue
@@ -235,6 +313,9 @@ def compute_system_score(
         'aggregated_count': len(device_scores),
         'skipped_cross_band_combiner': skipped_cross_band,
         'skipped_non_weighted': skipped_other,
+        'skipped_excluded_by_rule': skipped_excluded,
+        'rule_set_id': rule_set.id if rule_set else None,
+        'rule_set_scope': rule_set.scope_type if rule_set else None,
         'devices': device_scores,
     }
 
@@ -243,7 +324,7 @@ def compute_project_score(
     project_id: int,
     rule_set: Optional[HealthRuleSet] = None,
 ) -> Dict:
-    """plan 5.3 项目分聚合. 系统权重 = 该系统下挂的远端机数."""
+    """plan 5.3 项目分聚合. 每个系统用各自分层规则 (rule_set 参数被忽略, 内部自动查)."""
     from app.models.org import System
     systems: List[System] = (
         db.session.query(System)
@@ -262,7 +343,8 @@ def compute_project_score(
     w_total = 0.0
     system_briefs: List[dict] = []
     for s in systems:
-        sys_score = compute_system_score(s.id, rule_set)
+        # 用户反馈 1: 每个系统按 system > global 分层查规则, 不强制传 rule_set
+        sys_score = compute_system_score(s.id, rule_set=None)
         remote_count = (
             db.session.query(Device)
             .join(ProductType, ProductType.id == Device.device_type_id, isouter=True)
@@ -275,14 +357,14 @@ def compute_project_score(
             .count()
         )
         if sys_score.get('score') is None:
-            system_briefs.append({**sys_score, 'system_weight': remote_count})
+            system_briefs.append({**sys_score, 'system_weight': remote_count, 'system_name': s.name})
             continue
         if remote_count == 0:
-            system_briefs.append({**sys_score, 'system_weight': 0})
+            system_briefs.append({**sys_score, 'system_weight': 0, 'system_name': s.name})
             continue
         weighted += sys_score['score'] * remote_count
         w_total += remote_count
-        system_briefs.append({**sys_score, 'system_weight': remote_count})
+        system_briefs.append({**sys_score, 'system_weight': remote_count, 'system_name': s.name})
 
     project_score = round(weighted / w_total, 2) if w_total > 0 else None
     g = grade(project_score) if project_score is not None else ('—', '#9CA3AF')
