@@ -997,6 +997,27 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] Sprint 1 fix: health_rule_sets.included_device_ids added')
 
+    # 2+3 重构 A (2026-05-11): alarm_rule_template_items 加 trigger_type 支持参数告警
+    ari_cols = [c["name"] for c in inspect(db.engine).get_columns("alarm_rule_template_items")]
+    if "trigger_type" not in ari_cols:
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items ADD COLUMN trigger_type VARCHAR(16) NOT NULL DEFAULT 'event'"
+        ))
+        db.session.commit()
+        try:
+            db.session.execute(text(
+                "ALTER TABLE alarm_rule_template_items DROP CONSTRAINT IF EXISTS uq_arti_tpl_pt_ac"
+            ))
+            db.session.execute(text(
+                "ALTER TABLE alarm_rule_template_items ADD CONSTRAINT uq_arti_tpl_pt_tt_ac "
+                "UNIQUE (template_id, product_type_id, trigger_type, alarm_code)"
+            ))
+            db.session.commit()
+        except Exception as _e:
+            db.session.rollback()
+            print(f'[migrate] 2+3 A: constraint swap skipped: {_e}')
+        print('[migrate] 2+3 A: alarm_rule_template_items.trigger_type added (+constraint swap)')
+
     # 补差 (2026-05-11): product_types.driver_version_id → 启用健康度参数维度算法
     pt_cols_for_drv = [c["name"] for c in inspect(db.engine).get_columns("product_types")]
     if "driver_version_id" not in pt_cols_for_drv:

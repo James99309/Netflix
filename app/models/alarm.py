@@ -197,7 +197,10 @@ class AlarmRuleTemplateItem(db.Model):
     product_type_id = db.Column(db.Integer,
                                 db.ForeignKey('product_types.id', ondelete='CASCADE'),
                                 nullable=False)
-    alarm_code = db.Column(db.String(20), nullable=False)    # 对齐 alarm_codes.code
+    alarm_code = db.Column(db.String(20), nullable=False)    # 对齐 alarm_codes.code (event)
+                                                              # 或 driver_params.param_code (parameter)
+    # 2+3 重构 A (2026-05-11): event=设备主动上报 (现有), parameter=参数实时值超阈值触发 (新)
+    trigger_type = db.Column(db.String(16), nullable=False, default='event')
     level = db.Column(db.String(10), nullable=False, default='medium')  # critical/high/medium/low
     threshold = db.Column(db.JSON, nullable=True)
     notify_roles = db.Column(db.JSON, nullable=True)
@@ -208,8 +211,8 @@ class AlarmRuleTemplateItem(db.Model):
                            onupdate=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
-        db.UniqueConstraint('template_id', 'product_type_id', 'alarm_code',
-                            name='uq_arti_tpl_pt_ac'),
+        db.UniqueConstraint('template_id', 'product_type_id', 'trigger_type', 'alarm_code',
+                            name='uq_arti_tpl_pt_tt_ac'),
     )
 
     def to_dict(self):
@@ -219,6 +222,7 @@ class AlarmRuleTemplateItem(db.Model):
             'device_type': self.device_type,
             'product_type_id': self.product_type_id,
             'alarm_code': self.alarm_code,
+            'trigger_type': self.trigger_type or 'event',
             'level': self.level,
             'threshold': self.threshold,
             'notify_roles': self.notify_roles,
