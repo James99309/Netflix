@@ -648,11 +648,14 @@ async function cancelEdit() {
     if (!confirm(`本次新建的规则 "${editing.value.name}" 将被删除, 是否继续?`)) return
     try {
       await api.delete(`/api/health-rules/${editing.value.id}`)
-      await loadRules()
     } catch (e) {
-      alert(e?.message || '删除失败')
-      return
+      // 404 (已删) 视为成功, 其他错才报
+      if (e?.status !== 404) {
+        alert(e?.message || '删除失败')
+        return
+      }
     }
+    await loadRules()
   }
   isNewRule.value = false
   editing.value = null
@@ -798,12 +801,22 @@ async function saveRule() {
 
 async function confirmDelete(rule) {
   if (rule.name === 'default-global') { alert('default-global 是内置规则, 不允许删除'); return }
-  if (!confirm(`确定删除规则 "${rule.name}"? (软删, 可后期恢复)`)) return
+  if (!confirm(`确定删除规则 "${rule.name}"?`)) return
   try {
     await api.delete(`/api/health-rules/${rule.id}`)
-    if (editing.value?.id === rule.id) cancelEdit()
-    await loadRules()
-  } catch (e) { alert(e?.message || '删除失败') }
+  } catch (e) {
+    // 404 (已删) 视为成功, 其他错才报
+    if (e?.status !== 404) {
+      alert(e?.message || '删除失败')
+      return
+    }
+  }
+  // 直接清空当前编辑状态 (不再调 cancelEdit, 避免 isNewRule 触发二次 DELETE → 404)
+  if (editing.value?.id === rule.id) {
+    editing.value = null
+    isNewRule.value = false
+  }
+  await loadRules()
 }
 
 onMounted(() => {
