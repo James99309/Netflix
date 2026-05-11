@@ -979,8 +979,14 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.alarm-rule-templates { padding: 0; }
-.page-header { margin-bottom: 20px; }
+/* B2 layout fix: 根容器 + .layout 撑满到底部 */
+.alarm-rule-templates {
+  padding: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.page-header { margin-bottom: 20px; flex-shrink: 0; }
 .page-title { font-size: 28px; font-weight: 700; margin-bottom: 4px; }
 .page-desc { font-size: 14px; color: var(--text-3); max-width: 60em; }
 
@@ -988,7 +994,8 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: 320px 1fr;
   gap: 16px;
-  min-height: 680px;
+  flex: 1;
+  min-height: 0;
 }
 @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
 
