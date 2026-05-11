@@ -14,6 +14,137 @@
 
 ---
 
+## 2026-05-11 项目总览模块 Sprint -1/0/1 + 2+3 架构重构 — 31 commits 一锅 (a82cb6d → 29d8fd1)
+
+**抓手**: 用户 5/10 晚一锅 Survey 签字的 32 条产品决策 (plan `~/.claude/plans/2026-05-10-overview-module-design.md`), 5/11 一日完成数据底盘 + 三级算分引擎 + 健康度规则 UI + 告警规则模板架构重构. 单 repo (Netflex), `feature/overview-module` 分支.
+
+**前置**: Sprint 0/1 起手前用户用 AskUserQuestion Survey 一锅签 32 个决策.
+
+### 顶层抓手 (按主题归类)
+
+#### 主题 1: Sprint -1 — 时区改造 + TimescaleDB 接入 (1 commit a82cb6d)
+- DB 切 `Asia/Shanghai` 时区
+- 启用 TimescaleDB 2.26.4 扩展, 为 Sprint 1 hypertable 做准备
+
+#### 主题 2: Sprint 0 — 数据模型整改 + 子类型 UX (3 commits 6490e2e/0583e28/ffcefec)
+- ProductType 字段整改 (`sub_type` 子类型 + 双工器 `sub_type=null` 清理)
+- DeviceDrawer 加系统/网关下拉
+- 图标资源搬迁
+
+#### 主题 3: Sprint 1 — 健康度评分体系 5 刀 (5 commits 7dc2bac → d116039)
+- **第一刀** 数据底盘: `driver_params` +3 列 (`is_health_metric` / `is_common_metric` / `health_default_thresholds`) + 3 张表 (`health_rule_sets` / `health_score_history` hypertable / `device_telemetry_ts` hypertable) + `default-global` 规则
+- **第二刀** 驱动 XML 解析扩展: `<healthMetric>` / `<isCommonMetric>` / `<healthDefaultThresholds>` 三标签读取
+- **第三刀** 算分引擎: 设备/系统/项目 三级聚合 + `MockTelemetryStore` (确定性 hash) + 跨频合路器跳过
+- **第四刀** API: `/health-rules` CRUD + `/preview` + `/overview/health/:pid` + `/health/history`
+- **第五刀** UI: `HealthRules.vue` 权重滑块 + 严重度 + 评估范围 + 双段预览
+
+#### 主题 4: Sprint 1 修正 (2 commits c52b658/9fa7c16) — 用户反馈 6 项
+- **α 后端**: `scope=system` + 分层覆盖 + 乘性折扣 + `included_device_ids` 白名单 + DELETE 端点
+- **β 前端**: 样式标准化 + 权重联动 100% + 设备白名单 + 系统/设备双段预览
+
+#### 主题 5: 截图驱动 UI 收口 (3 commits b630aea/3245a04/3e59cef)
+- 6 项布局/toolbar/类别简化/严重度中文/抽屉文案 修正
+- 健康度说明文案改交付语言 (去开发术语)
+- 设备贡献显示名称 + 预览二级筛选
+
+#### 主题 6: 补差 — `ProductType↔DriverVersion` (2 commits 4ca757a/a1c27a2)
+- **α 后端**: `ProductType` 加 `driver_version_id` 字段 + `_param_score` 启用真实算法
+- **β 前端**: `ProductTypeDrawer` 加驱动版本绑定下拉
+
+#### 主题 7: 问题 1+2+3+4 修正 (3 commits ee9e6a8/a2a702e/b1b1a3c)
+- **γ 后端**: `applicable-params` 端点 (规则级选参量参与算分)
+- **δ 前端**: 参与算分的参量与阈值 UI (按 ProductType 嵌套, 4 列阈值 input)
+- 问题 1+4: 默认全部折叠 + 新建规则 eager create (POST 立即创建草稿, 取消即删)
+
+#### 主题 8: 删除流程修正 + 2+3 A 切片 (2 commits bd5c4fd/acbb5ba)
+- 删除 confirm 文案去 `(软删, 可后期恢复)` + 容忍 404 (防止 cancelEdit 二次 DELETE 报错)
+- 2+3 A: `alarm_rule_template_items` 加 `trigger_type VARCHAR(16) DEFAULT 'event'` + 唯一约束改名 `uq_arti_tpl_pt_tt_ac`
+
+#### 主题 9: 2+3 架构重构 — 10 切片 (B0/B1/B1.5/B2/B2-fix/B3/C/E/D/文档) ⭐ 当日核心
+**对齐**: 阈值 single source of truth = 告警规则模板; 健康度规则只管"选哪些告警计入算分 + 权重".
+
+| 切片 | commit | 内容 |
+|---|---|---|
+| B0 | `33dc357` | 业务类别字段地基 (3 张表加 `category VARCHAR(16) DEFAULT 'fault'`) |
+| B1 | `a374907` | 告警规则模板 UI/API 加业务类别 + 30 条全局字典按 4 类一次性归类 |
+| B1.5 | `18f4e0e` | 弹窗选告警码自动联动类别 (`onAlarmCodeChange` 查字典同步) |
+| B2 | `0d45a59` | 告警规则模板 UI 加参数告警段 (`trigger_type=parameter` + 阈值 + 绑定事件) |
+| B2-fix | `f28870a` | 布局延伸到底部 (`.layout` `min-height: 680px` → `flex:1 + min-height:0`) |
+| B3 | `5767092` | 参数告警触发服务 + 2 层去重 (L1 自身 / L2 绑定事件), 不挂 scheduler |
+| C | `ad3ea81` | 算法按 4 类业务桶 + 删 `_param_score`/`_link_score` + 闭环 B3 |
+| E | `6e0d35a` | HealthRules.vue 权重 UI 4 维 → 在线+4 类 + 严重度键改 critical/high/medium/low |
+| D | `2a3a46c` | HealthRules.vue 删参量阈值段 + 加按 4 类勾告警代码段 + 后端 `included_alarm_codes` |
+| 文档 | `29d8fd1` | 健康度说明抽屉补 八、参与算分的告警类型 + 修七章阈值残留文案 |
+
+**新算法 (C 切片)**:
+```
+total = 100 × online × Σ(cat_score × cat_weight / Σ cat_weight)
+cat_score = max(0, 1 - 0.15 × Σ severity_weights[level])  // 桶内告警按严重度累加扣分
+```
+默认权重: `fault: 0.40 / performance: 0.25 / connectivity: 0.20 / environment: 0.15` (和=1)
+
+### 关键架构决策
+
+1. **健康度新维度**: 在线 (乘性门槛, 离线直接 0) + 4 类业务桶 (故障/性能/连通/环境)
+2. **业务类别 4 类固化** — fault/performance/connectivity/environment, 暂不做字典维护
+3. **告警去重 2 层** — L1 同 device+code 活跃跳; L2 `bound_event_code` 不空且事件活跃跳 (avoid 双扣)
+4. **B3 不挂 scheduler** — mock 阶段无意义, 在 `compute_project_score` 头部调用即闭环
+5. **`compute_device_score` 5 维 breakdown** — `online + fault/performance/connectivity/environment`
+6. **`_alarm_score` / `_param_score` / `_link_score` 全删**, 合并到按类别桶算分
+
+### 待解决 (memory 已记账)
+
+1. **告警码字典翻译**: 平台 `alarm_codes` vs 驱动专属 (`V_GJZT_*`) 不对应, 缺翻译/维护入口
+   → `memory/project_alarm_code_dict_translation_todo.md`
+2. **真采集 worker**: 当前 mock TelemetryStore, Sprint 2+ 实时采集接入后挂定时器
+3. **健康度异常通知**: 用户决定后续统一做"通知模块"时一并接入
+
+### 验证方式
+
+- migration 日志 (`docker logs netflex-app | grep migrate`):
+  - `[migrate] 2+3 A: trigger_type added`
+  - `[migrate] 2+3 B0: 3 张表 category added (default fault)`
+  - `[migrate] 2+3 B1: alarm_codes 30 conds classified (fault=4 perf=8 conn=10 env=8)`
+  - `[migrate] 2+3 B2: alarm_rule_template_items.bound_event_code added`
+  - `[migrate] 2+3 D: health_rule_sets.included_alarm_codes added`
+- DB 直查: `information_schema.columns` + `SELECT category, COUNT(*) FROM alarm_codes GROUP BY category;`
+- Python 烟测: `docker exec netflex-app python3 -c '...'` 直调 `compute_device_score` / `trigger_parameter_alarms_for_project`
+- 前端三方 md5: `host == container == curl(:5003)` (真实入口 :5003 不是 :80, memory 已记)
+- UI 截图驱动: 用户每轮反馈 → 修
+
+### 部署方式
+
+```bash
+# Backend (Python)
+docker cp app/{__init__,models,routes,services}/*.py netflex-app:/app/...
+docker restart netflex-app
+
+# Frontend (Vite build + dist cp)
+cd frontend && docker run --rm -v $(pwd):/work -w /work node:20-slim sh -c 'npm run build'
+docker cp frontend/dist/. netflex-app:/app/frontend/dist/
+
+# Verify
+docker logs netflex-app | grep migrate
+curl -s http://localhost:5003/assets/<file>.js | md5sum
+```
+
+### 文件清单
+
+**后端 (新增 3 / 改 9)**:
+- 新增: `app/models/health.py` / `app/services/health_calculator.py` / `app/services/telemetry_store.py` / `app/services/parameter_alarm_service.py`
+- 改: `app/__init__.py` (多块 migration 累积) / `app/models/{alarm,device,driver}.py` / `app/routes/{alarm_rule_templates,devices,drivers,health}.py` / `app/utils/driver_xml.py`
+
+**前端 (新增 1 / 改 4)**:
+- 新增: `frontend/src/views/HealthRules.vue` (~1070 行, 多轮大改)
+- 改: `frontend/src/views/AlarmRuleTemplates.vue` (B1/B1.5/B2/B2-fix 累计 +~300 行)
+- 改: `frontend/src/components/ProductTypeDrawer.vue` (加驱动版本绑定)
+- 改: `frontend/src/router/index.js` (+`/health-rules` 路由)
+- 改: `frontend/src/layouts/MainLayout.vue` (+菜单 健康度规则)
+
+总计 31 commits, 约 3000 行代码改动.
+
+---
+
 ## 2026-05-07 楼层渲染策略 (B+A+A+C) + 标定页一锅 (1 commit 506c8f0, 截图驱动 ~25 轮迭代)
 
 **抓手**: 用户截图驱动. 一天内完成 楼层图纸 PDF→SVG/PNG 双输出 + 智能阈值切换 + 标定页 marker 视觉/交互 + 数据持久化 + IconResource 联动 等多模块修复. 单 repo (Netflex), 1 个大 commit + 1 个 changelog commit.
