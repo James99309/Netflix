@@ -144,6 +144,7 @@
                   <tr>
                     <th>告警码</th>
                     <th>名称</th>
+                    <th>类别</th>
                     <th>等级</th>
                     <th>阈值</th>
                     <th>通知角色</th>
@@ -155,6 +156,11 @@
                   <tr v-for="it in group.items" :key="it.id">
                     <td class="num">{{ it.alarm_code }}</td>
                     <td>{{ alarmCodeName(it.alarm_code) }}</td>
+                    <td>
+                      <span :class="['cat-chip', categoryClass(it.category)]">
+                        {{ categoryLabel(it.category) }}
+                      </span>
+                    </td>
                     <td>
                       <select :value="it.level" :disabled="!auth.isAdmin"
                               @change="patchItem(it, { level: $event.target.value })"
@@ -189,7 +195,7 @@
                     </td>
                   </tr>
                   <tr v-if="!group.items.length">
-                    <td :colspan="auth.isAdmin ? 7 : 6" class="empty-row">
+                    <td :colspan="auth.isAdmin ? 8 : 7" class="empty-row">
                       此型号还未配置任何告警码
                     </td>
                   </tr>
@@ -309,12 +315,18 @@
               </select>
             </div>
             <div class="form-row">
-              <label>启用</label>
-              <label class="switch">
-                <input type="checkbox" v-model="itemDialog.enabled" />
-                <span class="switch-slider"></span>
-              </label>
+              <label>业务类别</label>
+              <select v-model="itemDialog.category" class="form-input">
+                <option v-for="c in CATEGORIES" :key="c" :value="c">{{ categoryLabel(c) }}</option>
+              </select>
             </div>
+          </div>
+          <div class="form-row">
+            <label>启用</label>
+            <label class="switch">
+              <input type="checkbox" v-model="itemDialog.enabled" />
+              <span class="switch-slider"></span>
+            </label>
           </div>
           <div class="form-row">
             <label>阈值 (JSON)</label>
@@ -360,6 +372,14 @@ const auth = useAuthStore()
 const LEVELS = ['critical', 'high', 'medium', 'low']
 function levelLabel(lv) {
   return { critical: '严重', high: '高', medium: '中', low: '低' }[lv] || lv
+}
+// 2+3 B1: 业务类别 4 选 1
+const CATEGORIES = ['fault', 'performance', 'connectivity', 'environment']
+function categoryLabel(c) {
+  return { fault: '故障', performance: '性能', connectivity: '连通', environment: '环境' }[c] || c || '故障'
+}
+function categoryClass(c) {
+  return 'cat-' + (c || 'fault')
 }
 
 const toast = reactive({ visible: false, msg: '', type: 'success' })
@@ -662,7 +682,8 @@ async function doRemoveModel() {
 // ── 告警码 CRUD (弹窗) ──
 const itemDialog = reactive({
   visible: false, editing: null, product: null, product_type_id: null, device_type: '',
-  alarm_code: '', level: 'medium', enabled: true, thresholdText: '', rolesText: '',
+  alarm_code: '', level: 'medium', category: 'fault', enabled: true,
+  thresholdText: '', rolesText: '',
   error: '', saving: false,
 })
 function openAddItemDialog(group) {
@@ -673,6 +694,7 @@ function openAddItemDialog(group) {
   itemDialog.device_type = currentDeviceType.value
   itemDialog.alarm_code = ''
   itemDialog.level = 'medium'
+  itemDialog.category = 'fault'
   itemDialog.enabled = true
   itemDialog.thresholdText = ''
   itemDialog.rolesText = ''
@@ -687,6 +709,7 @@ function openEditItem(it) {
   itemDialog.device_type = it.device_type
   itemDialog.alarm_code = it.alarm_code
   itemDialog.level = it.level
+  itemDialog.category = it.category || 'fault'
   itemDialog.enabled = it.enabled
   itemDialog.thresholdText = it.threshold ? JSON.stringify(it.threshold, null, 2) : ''
   itemDialog.rolesText = it.notify_roles ? JSON.stringify(it.notify_roles) : ''
@@ -703,6 +726,7 @@ async function saveItem() {
   try {
     const body = {
       level: itemDialog.level,
+      category: itemDialog.category,
       enabled: itemDialog.enabled,
       threshold: _parseJSON(itemDialog.thresholdText, '阈值'),
       notify_roles: _parseJSON(itemDialog.rolesText, '通知角色'),
@@ -856,6 +880,12 @@ onMounted(async () => {
 .inline-select:focus:not(:disabled) { border-color: var(--accent); }
 .inline-select:disabled { background: var(--surface); color: var(--text-3); }
 .json-inline { font-family: var(--font-num); font-size: 11px; padding: 2px 6px; background: var(--surface); border-radius: 3px; }
+/* 2+3 B1: 业务类别 chip 4 类配色 */
+.cat-chip { display: inline-block; padding: 2px 8px; font-size: 11px; border-radius: 9px; font-weight: 500; white-space: nowrap; }
+.cat-chip.cat-fault { background: #fef2f2; color: #dc2626; }
+.cat-chip.cat-performance { background: #faf5ff; color: #9333ea; }
+.cat-chip.cat-connectivity { background: #eff6ff; color: #2563eb; }
+.cat-chip.cat-environment { background: #f0fdf4; color: #16a34a; }
 .actions-cell { text-align: right; white-space: nowrap; }
 .empty-row { text-align: center; color: var(--text-3); padding: 20px !important; }
 

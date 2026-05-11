@@ -31,6 +31,9 @@ from app.utils.auth import login_required, role_required
 bp = Blueprint('alarm_rule_templates', __name__)
 
 _ALLOWED_LEVELS = ('critical', 'high', 'medium', 'low')
+# 2+3 B1 (2026-05-11): 业务类别 4 选 1
+# fault=故障, performance=性能, connectivity=连通, environment=环境
+_ALLOWED_CATEGORIES = ('fault', 'performance', 'connectivity', 'environment')
 
 
 def _current_uid():
@@ -324,6 +327,14 @@ def add_item(tid):
     if level not in _ALLOWED_LEVELS:
         return jsonify({'error': f'level 必须是 {_ALLOWED_LEVELS} 之一'}), 400
 
+    # 2+3 B1: 业务类别 (可选, 未填查 AlarmCode 全局字典, fallback fault)
+    category = (data.get('category') or '').lower()
+    if not category:
+        _ac = AlarmCode.query.filter_by(code=alarm_code).first()
+        category = (_ac.category if _ac and _ac.category else 'fault')
+    if category not in _ALLOWED_CATEGORIES:
+        return jsonify({'error': f'category 必须是 {_ALLOWED_CATEGORIES} 之一'}), 400
+
     # 唯一性
     dup = AlarmRuleTemplateItem.query.filter_by(
         template_id=t.id, product_type_id=int(product_type_id), alarm_code=alarm_code,
@@ -337,6 +348,7 @@ def add_item(tid):
         product_type_id=int(product_type_id),
         alarm_code=alarm_code,
         level=level,
+        category=category,
         threshold=data.get('threshold'),
         notify_roles=data.get('notify_roles'),
         enabled=bool(data.get('enabled', True)),
@@ -356,6 +368,11 @@ def update_item(iid):
         if lv not in _ALLOWED_LEVELS:
             return jsonify({'error': f'level 必须是 {_ALLOWED_LEVELS} 之一'}), 400
         it.level = lv
+    if 'category' in data:
+        cg = (data.get('category') or '').lower()
+        if cg not in _ALLOWED_CATEGORIES:
+            return jsonify({'error': f'category 必须是 {_ALLOWED_CATEGORIES} 之一'}), 400
+        it.category = cg
     if 'threshold' in data: it.threshold = data['threshold']
     if 'notify_roles' in data: it.notify_roles = data['notify_roles']
     if 'enabled' in data: it.enabled = bool(data['enabled'])
@@ -416,6 +433,11 @@ def bulk_items_from_driver(tid):
             template_id=t.id, product_type_id=int(product_type_id),
         ).all()
     }
+    # 2+3 B1: 一次性预查全局字典 category 避免 N+1
+    _ac_cat = {ac.code: (ac.category or 'fault')
+               for ac in AlarmCode.query.filter(
+                   AlarmCode.code.in_([c.code for c in codes])
+               ).all()}
     added, skipped = 0, 0
     for c in codes:
         if c.code in existing:
@@ -427,6 +449,7 @@ def bulk_items_from_driver(tid):
             product_type_id=int(product_type_id),
             alarm_code=c.code,
             level=(c.level or 'medium').lower() if (c.level or '').lower() in _ALLOWED_LEVELS else 'medium',
+            category=_ac_cat.get(c.code, 'fault'),
             enabled=True,
         ))
         added += 1

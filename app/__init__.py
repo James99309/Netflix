@@ -1030,6 +1030,31 @@ def _auto_migrate():
             db.session.commit()
             print(f'[migrate] 2+3 B0: {_tbl}.category added (default fault)')
 
+    # 2+3 重构 B1 (2026-05-11): 30 条全局 alarm_codes 按业务类别一次性归类
+    # idempotent: connectivity 类还没记录 = 还没分类过
+    _conn_cnt = db.session.execute(text(
+        "SELECT COUNT(*) FROM alarm_codes WHERE category='connectivity'"
+    )).scalar()
+    if not _conn_cnt:
+        db.session.execute(text(
+            "UPDATE alarm_codes SET category='fault' "
+            "WHERE code IN ('2','3','4','20')"
+        ))
+        db.session.execute(text(
+            "UPDATE alarm_codes SET category='performance' "
+            "WHERE code IN ('5','7','10','11','29','31','32','35')"
+        ))
+        db.session.execute(text(
+            "UPDATE alarm_codes SET category='connectivity' "
+            "WHERE code IN ('8','12','14','16','18','21','22','23','24','25')"
+        ))
+        db.session.execute(text(
+            "UPDATE alarm_codes SET category='environment' "
+            "WHERE code IN ('1','6','36','37','38','39','40','41')"
+        ))
+        db.session.commit()
+        print('[migrate] 2+3 B1: alarm_codes 30 conds classified (fault=4 perf=8 conn=10 env=8)')
+
     # 补差 (2026-05-11): product_types.driver_version_id → 启用健康度参数维度算法
     pt_cols_for_drv = [c["name"] for c in inspect(db.engine).get_columns("product_types")]
     if "driver_version_id" not in pt_cols_for_drv:
