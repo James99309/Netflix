@@ -1065,6 +1065,16 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] 2+3 B2: alarm_rule_template_items.bound_event_code added')
 
+    # 2+3 重构 D (2026-05-11): health_rule_sets 加 included_alarm_codes
+    # 规则级告警代码白名单 (空数组 = 全部告警都算)
+    hrs_cols = [c["name"] for c in inspect(db.engine).get_columns("health_rule_sets")]
+    if "included_alarm_codes" not in hrs_cols:
+        db.session.execute(text(
+            "ALTER TABLE health_rule_sets ADD COLUMN included_alarm_codes JSONB DEFAULT '[]'::jsonb"
+        ))
+        db.session.commit()
+        print('[migrate] 2+3 D: health_rule_sets.included_alarm_codes added')
+
     # 补差 (2026-05-11): product_types.driver_version_id → 启用健康度参数维度算法
     pt_cols_for_drv = [c["name"] for c in inspect(db.engine).get_columns("product_types")]
     if "driver_version_id" not in pt_cols_for_drv:

@@ -67,6 +67,10 @@ def create_rule():
     included = body.get('included_device_ids') or []
     if not isinstance(included, list):
         return jsonify({'error': 'included_device_ids must be list'}), 400
+    # 2+3 D: 告警代码白名单
+    included_codes = body.get('included_alarm_codes') or []
+    if not isinstance(included_codes, list):
+        return jsonify({'error': 'included_alarm_codes must be list'}), 400
 
     rule = HealthRuleSet(
         name=name,
@@ -76,6 +80,7 @@ def create_rule():
         param_thresholds=body.get('param_thresholds') or {},
         alarm_severity_weights=body.get('alarm_severity_weights') or {},
         included_device_ids=included,
+        included_alarm_codes=included_codes,
         is_active=True,
         version=1,
     )
@@ -109,6 +114,10 @@ def update_rule(rid: int):
         if not isinstance(body['included_device_ids'], list):
             return jsonify({'error': 'included_device_ids must be list'}), 400
         rule.included_device_ids = body['included_device_ids']
+    if 'included_alarm_codes' in body:
+        if not isinstance(body['included_alarm_codes'], list):
+            return jsonify({'error': 'included_alarm_codes must be list'}), 400
+        rule.included_alarm_codes = body['included_alarm_codes']
     if 'scope_id' in body:
         rule.scope_id = body['scope_id']
     if 'scope_type' in body:

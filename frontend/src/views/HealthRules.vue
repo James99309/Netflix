@@ -155,66 +155,41 @@
         </div>
 
         <h3 class="sec-title">
-          参与算分的参量与阈值
-          <span class="sec-hint">勾选哪些参量参与"参数"维度评分, 同时配阈值</span>
+          参与算分的告警类型
+          <span class="sec-hint">勾选哪些告警代码计入算分; 全不勾 = 全部告警都算 (默认)</span>
         </h3>
-        <div v-if="applicableParams.length === 0" class="hint">
-          当前规则适用范围内, 没有"已绑定驱动版本"的产品型号.<br>
-          请先到"系统管理 → 产品类型库"编辑产品并绑定驱动版本.
-        </div>
+        <div v-if="!allAlarmCodes.length" class="hint">加载告警字典中...</div>
         <div v-else class="param-types">
-          <div v-for="t in applicableParams" :key="t.product_type_id" class="param-type">
-            <div class="param-type-head" @click="toggleType(t.product_type_id)">
-              <span class="param-type-toggle">{{ expandedTypes[t.product_type_id] ? '▼' : '▶' }}</span>
-              <span class="param-type-name">{{ t.product_type }} · {{ t.name }}</span>
-              <span class="param-type-stat">{{ paramSelectedCount(t.product_type_id) }} / {{ t.params.length }} 已选</span>
+          <div v-for="cat in CATEGORIES" :key="cat" class="param-type">
+            <div class="param-type-head" @click="toggleCategory(cat)">
+              <span class="param-type-toggle">{{ expandedCategories[cat] ? '▼' : '▶' }}</span>
+              <span class="param-type-name">
+                <span :class="['cat-chip', 'cat-' + cat]">{{ CATEGORY_LABEL[cat] }}</span>
+              </span>
+              <span class="param-type-stat">
+                {{ categorySelectedCount(cat) }} / {{ (alarmCodesByCategory[cat] || []).length }} 已选
+              </span>
             </div>
-            <div v-if="expandedTypes[t.product_type_id]" class="param-rows">
-              <div class="param-row param-row-head">
-                <span></span>
-                <span>参量</span>
-                <span>下限合格</span>
-                <span>上限合格</span>
-                <span>下限警告</span>
-                <span>上限警告</span>
-              </div>
-              <div v-for="p in t.params" :key="p.code" class="param-row">
+            <div v-if="expandedCategories[cat]" class="param-rows">
+              <div v-for="c in (alarmCodesByCategory[cat] || [])" :key="c.code" class="param-row alarm-code-row">
                 <input
                   type="checkbox"
-                  :checked="isParamChecked(t.product_type_id, p.code)"
-                  @change="toggleParam(t.product_type_id, p.code, p.default_thresholds)"
+                  :checked="isAlarmCodeIncluded(c.code)"
+                  @change="toggleAlarmCode(c.code)"
                 />
-                <span class="param-name" :title="p.code">
-                  {{ p.name || p.code }}
-                  <span class="param-unit" v-if="p.unit">{{ p.unit }}</span>
+                <span class="param-name">
+                  <code class="alarm-code-id">{{ c.code }}</code>
+                  <span class="alarm-code-name">{{ c.name }}</span>
                 </span>
-                <input
-                  type="number" step="any" class="ctrl-input ctrl-input-sm"
-                  :disabled="!isParamChecked(t.product_type_id, p.code)"
-                  :value="getThreshold(t.product_type_id, p.code, 'greenMin')"
-                  @input="setThreshold(t.product_type_id, p.code, 'greenMin', $event)"
-                />
-                <input
-                  type="number" step="any" class="ctrl-input ctrl-input-sm"
-                  :disabled="!isParamChecked(t.product_type_id, p.code)"
-                  :value="getThreshold(t.product_type_id, p.code, 'greenMax')"
-                  @input="setThreshold(t.product_type_id, p.code, 'greenMax', $event)"
-                />
-                <input
-                  type="number" step="any" class="ctrl-input ctrl-input-sm"
-                  :disabled="!isParamChecked(t.product_type_id, p.code)"
-                  :value="getThreshold(t.product_type_id, p.code, 'yellowMin')"
-                  @input="setThreshold(t.product_type_id, p.code, 'yellowMin', $event)"
-                />
-                <input
-                  type="number" step="any" class="ctrl-input ctrl-input-sm"
-                  :disabled="!isParamChecked(t.product_type_id, p.code)"
-                  :value="getThreshold(t.product_type_id, p.code, 'yellowMax')"
-                  @input="setThreshold(t.product_type_id, p.code, 'yellowMax', $event)"
-                />
+              </div>
+              <div v-if="!(alarmCodesByCategory[cat] || []).length" class="hint" style="padding: 8px 16px">
+                该类别下暂无告警代码
               </div>
             </div>
           </div>
+          <p class="hint" style="margin-top: 8px">
+            告警代码与业务类别在<a href="/alarm-rule-templates" target="_blank">告警规则模板</a>页面维护.
+          </p>
         </div>
 
         <h3 class="sec-title">实时预览 — 系统级</h3>
@@ -448,9 +423,11 @@ const scopeMode = ref('all')
 const deviceTypeFilter = ref('')
 const docDrawerOpen = ref(false)
 
-// 问题 3: 参与算分的参量列表 (按 ProductType 分组, 后端 applicable-params 返)
-const applicableParams = ref([])              // [{product_type_id, product_type, name, driver_version_id, params:[{code,name,unit,is_common_metric_default,default_thresholds}]}]
-const expandedTypes = ref({})                  // {[type_id]: true} 折叠状态
+// 2+3 D (2026-05-11): 参与算分的告警类型 (按 4 类业务类别分组, 拉全局 alarm_codes)
+const CATEGORIES = ['fault', 'performance', 'connectivity', 'environment']
+const CATEGORY_LABEL = { fault: '故障', performance: '性能', connectivity: '连通', environment: '环境' }
+const allAlarmCodes = ref([])                  // 全局告警字典 [{code, name, category, level, ...}]
+const expandedCategories = ref({})              // {[cat]: true} 折叠状态
 
 const previewSystemId = ref('')
 const previewSystemResult = ref(null)
@@ -506,68 +483,52 @@ function getDeviceName(id) {
   return d ? d.name : `#${id}`
 }
 
-// ── 问题 3: 参量勾选 + 阈值编辑 helpers ──
-async function loadApplicableParams(rid) {
-  if (!rid) { applicableParams.value = []; return }
+// 2+3 D (2026-05-11): 告警类型勾选 helpers (按 4 类业务类别)
+const alarmCodesByCategory = computed(() => {
+  const result = { fault: [], performance: [], connectivity: [], environment: [] }
+  for (const c of allAlarmCodes.value) {
+    const cat = c.category || 'fault'
+    if (result[cat]) result[cat].push(c)
+  }
+  return result
+})
+
+async function loadAllAlarmCodes() {
   try {
-    const data = await api.get(`/api/health-rules/${rid}/applicable-params`)
-    applicableParams.value = data.product_types || []
-    // 默认全部折叠, 用户主动展开 (头部已含计数, 一目了然)
-    expandedTypes.value = {}
+    allAlarmCodes.value = await api.get('/api/alarm-rule-templates/meta/alarm-codes')
   } catch (e) {
-    console.warn('loadApplicableParams', e)
-    applicableParams.value = []
+    console.warn('loadAllAlarmCodes', e)
+    allAlarmCodes.value = []
   }
 }
 
-function toggleType(typeId) {
-  expandedTypes.value[typeId] = !expandedTypes.value[typeId]
+function toggleCategory(cat) {
+  expandedCategories.value[cat] = !expandedCategories.value[cat]
 }
 
-function isParamChecked(typeId, code) {
-  const t = editing.value?.param_thresholds?.[String(typeId)]
-  return !!(t && t[code])
+function isAlarmCodeIncluded(code) {
+  if (!editing.value) return false
+  const arr = editing.value.included_alarm_codes
+  return Array.isArray(arr) && arr.includes(code)
 }
 
-function toggleParam(typeId, code, defaultThresholds) {
+function toggleAlarmCode(code) {
   if (!editing.value) return
-  const pt = editing.value.param_thresholds = editing.value.param_thresholds || {}
-  const typeKey = String(typeId)
-  const typeEntry = pt[typeKey] = pt[typeKey] || {}
-  if (typeEntry[code]) {
-    delete typeEntry[code]
-    if (Object.keys(typeEntry).length === 0) delete pt[typeKey]
-  } else {
-    // 从默认阈值初始化, 没默认则空 dict (用户后续输入)
-    typeEntry[code] = { ...(defaultThresholds || {}) }
+  if (!Array.isArray(editing.value.included_alarm_codes)) {
+    editing.value.included_alarm_codes = []
   }
+  const arr = editing.value.included_alarm_codes
+  const idx = arr.indexOf(code)
+  if (idx >= 0) arr.splice(idx, 1)
+  else arr.push(code)
   schedulePreview()
 }
 
-function getThreshold(typeId, code, key) {
-  const t = editing.value?.param_thresholds?.[String(typeId)]?.[code]
-  return t && t[key] !== undefined && t[key] !== null ? t[key] : ''
-}
-
-function setThreshold(typeId, code, key, e) {
-  if (!editing.value) return
-  const pt = editing.value.param_thresholds = editing.value.param_thresholds || {}
-  const typeKey = String(typeId)
-  const typeEntry = pt[typeKey] = pt[typeKey] || {}
-  const entry = typeEntry[code] = typeEntry[code] || {}
-  const v = e.target.value
-  if (v === '' || v === null) {
-    delete entry[key]
-  } else {
-    const num = Number(v)
-    if (!isNaN(num)) entry[key] = num
-  }
-  schedulePreview()
-}
-
-function paramSelectedCount(typeId) {
-  const t = editing.value?.param_thresholds?.[String(typeId)]
-  return t ? Object.keys(t).length : 0
+function categorySelectedCount(cat) {
+  if (!editing.value || !Array.isArray(editing.value.included_alarm_codes)) return 0
+  const codes = (alarmCodesByCategory.value[cat] || []).map(c => c.code)
+  const set = new Set(editing.value.included_alarm_codes)
+  return codes.filter(c => set.has(c)).length
 }
 const weightsSumPct = computed(() =>
   WEIGHT_KEYS.reduce((s, k) => s + weightPct(k), 0),
@@ -590,6 +551,7 @@ function scopeBadgeLabel(r) {
 async function loadRules() {
   const data = await api.get('/api/health-rules')
   rules.value = data.items || []
+  loadAllAlarmCodes()  // 2+3 D: 拉全局告警字典 (一次)
   if (!editing.value && rules.value.length > 0) selectRule(rules.value[0])
 }
 async function loadDevices() {
@@ -615,7 +577,8 @@ function selectRule(r) {
     scope_id: r.scope_id,
     weights: { ...(r.weights || {}) },
     alarm_severity_weights: { ...(r.alarm_severity_weights || {}) },
-    param_thresholds: { ...(r.param_thresholds || {}) },
+    // 2+3 D: included_alarm_codes 取代旧 param_thresholds
+    included_alarm_codes: [...(r.included_alarm_codes || [])],
     included_device_ids: [...(r.included_device_ids || [])],
     version: r.version,
   }
@@ -624,7 +587,7 @@ function selectRule(r) {
   saveErr.value = false
   previewSystemResult.value = null
   previewDeviceResult.value = null
-  loadApplicableParams(r.id)
+  // 2+3 D: 告警字典全局拉, 切规则不重拉 (mounted 时已 loadAllAlarmCodes)
   if (previewSystemId.value) runPreviewSystem()
   if (previewDeviceId.value) runPreviewDevice()
 }
@@ -642,7 +605,7 @@ async function createDraft() {
       // 2+3 E: 4 类业务类别权重 (和 = 1.0); 严重度 4 级
       weights: { fault: 0.40, performance: 0.25, connectivity: 0.20, environment: 0.15 },
       alarm_severity_weights: { critical: 1.0, high: 0.7, medium: 0.4, low: 0.2 },
-      param_thresholds: {},
+      included_alarm_codes: [],
       included_device_ids: [],
     })
     await loadRules()
@@ -794,8 +757,8 @@ async function saveRule() {
       scope_type: editing.value.scope_type,
       scope_id: editing.value.scope_id,
       weights: editing.value.weights,
-      param_thresholds: editing.value.param_thresholds,
       alarm_severity_weights: editing.value.alarm_severity_weights,
+      included_alarm_codes: editing.value.included_alarm_codes || [],
       included_device_ids: scopeMode.value === 'custom' ? editing.value.included_device_ids : [],
     }
     const r = editing.value.id
@@ -1059,4 +1022,21 @@ onMounted(() => {
 .doc-table th, .doc-table td { border: 1px solid #e5e7eb; padding: 6px 10px; text-align: left; }
 .doc-table th { background: #f9fafb; font-weight: 600; }
 .grade-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+
+/* 2+3 D (2026-05-11): 告警类型勾选段 - 复用 .param-type / .param-row, 加 alarm chip */
+.cat-chip {
+  display: inline-block; padding: 2px 10px; font-size: 12px; font-weight: 500;
+  border-radius: 9px; white-space: nowrap; vertical-align: middle;
+}
+.cat-chip.cat-fault { background: #fef2f2; color: #dc2626; }
+.cat-chip.cat-performance { background: #faf5ff; color: #9333ea; }
+.cat-chip.cat-connectivity { background: #eff6ff; color: #2563eb; }
+.cat-chip.cat-environment { background: #f0fdf4; color: #16a34a; }
+.alarm-code-row { grid-template-columns: 28px 1fr !important; padding: 6px 10px; }
+.alarm-code-row code.alarm-code-id {
+  display: inline-block; min-width: 50px; padding: 1px 8px; margin-right: 8px;
+  background: var(--surface); border-radius: 3px; font-size: 11px; color: var(--text-2);
+  font-family: var(--font-num);
+}
+.alarm-code-row .alarm-code-name { font-size: 13px; color: var(--text); }
 </style>

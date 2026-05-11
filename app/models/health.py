@@ -21,6 +21,8 @@ class HealthRuleSet(db.Model):
     alarm_severity_weights = db.Column(db.JSON, nullable=True)
     # Sprint 1 修正: 规则级设备白名单 (空数组 = 不过滤 = 所有设备参与)
     included_device_ids = db.Column(db.JSON, nullable=True, default=list)
+    # 2+3 D (2026-05-11): 规则级告警代码白名单 (空数组 = 全部告警都算)
+    included_alarm_codes = db.Column(db.JSON, nullable=True, default=list)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     version = db.Column(db.Integer, nullable=False, default=1)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -36,6 +38,7 @@ class HealthRuleSet(db.Model):
             'param_thresholds': self.param_thresholds or {},
             'alarm_severity_weights': self.alarm_severity_weights or {},
             'included_device_ids': self.included_device_ids or [],
+            'included_alarm_codes': self.included_alarm_codes or [],
             'is_active': bool(self.is_active),
             'version': self.version,
             'created_at': self.created_at.isoformat() if self.created_at else None,
