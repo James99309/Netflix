@@ -59,91 +59,6 @@
           <div class="health-grade">{{ projectHealth.grade || '—' }}</div>
         </div>
 
-        <!-- T3b: 底部信息面板 (5 tab) -->
-        <div class="info-panel" :class="{ collapsed: !infoPanelOpen }">
-          <div class="info-tabs">
-            <button v-for="t in INFO_TABS" :key="t.key"
-                    :class="['info-tab', { active: infoTab === t.key }]"
-                    @click="switchTab(t.key)">
-              {{ t.label }}
-              <span v-if="t.badge" class="tab-badge">{{ t.badge }}</span>
-            </button>
-            <button class="info-toggle" @click="infoPanelOpen = !infoPanelOpen"
-                    :title="infoPanelOpen ? '收起' : '展开'">
-              <ChevronDown v-if="infoPanelOpen" :size="16" />
-              <ChevronUp v-else :size="16" />
-            </button>
-          </div>
-          <div class="info-content" v-show="infoPanelOpen">
-            <!-- 业务 (占位) -->
-            <div v-if="infoTab === 'business'" class="tab-placeholder">
-              <p>业务数据 — 人员 / 巡更 / 工单 统计</p>
-              <p class="hint">Sprint 后续接 patrol / workorder 聚合 API</p>
-            </div>
-            <!-- 运维 (真实) -->
-            <div v-else-if="infoTab === 'maintenance'" class="tab-maintenance">
-              <div v-if="!alarmStats" class="tab-loading">加载中…</div>
-              <template v-else>
-                <div class="stat-row">
-                  <div class="stat-card">
-                    <div class="stat-num healthy">{{ alarmStats.dev_healthy }}</div>
-                    <div class="stat-label">健康设备</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-num offline">{{ alarmStats.dev_offline }}</div>
-                    <div class="stat-label">离线设备</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-num alarm">{{ alarmStats.dev_alarm }}</div>
-                    <div class="stat-label">告警设备</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-num">{{ alarmStats.last_24h ?? 0 }}</div>
-                    <div class="stat-label">24h 新告警</div>
-                  </div>
-                  <div class="stat-card">
-                    <div class="stat-num pending">{{ pendingCount }}</div>
-                    <div class="stat-label">待处理</div>
-                  </div>
-                </div>
-                <div class="trend-bar">
-                  <div class="trend-label">24 小时告警趋势</div>
-                  <div class="trend-chart">
-                    <div v-for="(v, i) in (alarmStats.trend_24h || [])" :key="i"
-                         class="trend-bar-item"
-                         :style="{ height: trendHeight(v) }"
-                         :title="`${23-i}h 前: ${v} 条`"></div>
-                  </div>
-                </div>
-              </template>
-            </div>
-            <!-- 遥测 (占位) -->
-            <div v-else-if="infoTab === 'telemetry'" class="tab-placeholder">
-              <p>实时遥测 — 设备参数实时数字 + 时序图</p>
-              <p class="hint">Sprint 7 真做, 需先选设备</p>
-            </div>
-            <!-- 告警 (真实) -->
-            <div v-else-if="infoTab === 'alarms'" class="tab-alarms">
-              <div v-if="!activeAlarms" class="tab-loading">加载中…</div>
-              <div v-else-if="!activeAlarms.length" class="tab-empty">当前无活跃告警 ✓</div>
-              <div v-else class="alarm-list">
-                <div v-for="a in activeAlarms" :key="a.id" class="alarm-item">
-                  <div class="alarm-sev" :class="'sev-' + (a.level || 'medium')"></div>
-                  <div class="alarm-info">
-                    <div class="alarm-name">{{ a.alarm_name || a.alarm_type }}</div>
-                    <div class="alarm-meta">{{ a.device_name || ('设备 #' + a.device_id) }} · {{ formatTime(a.created_at) }}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <!-- 横比 (占位) -->
-            <div v-else-if="infoTab === 'compare'" class="tab-placeholder">
-              <p>横向比较 — 区域间同类指标对比</p>
-              <p class="hint">Sprint X 真做</p>
-            </div>
-          </div>
-        </div>
-
         <!-- T3a: 健康度下钻 panel -->
         <transition name="slide-right">
           <div v-if="healthOpen && projectHealth" class="health-panel">
@@ -190,7 +105,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
-import { Map, Network, Maximize2, Minimize2, X, Lock, ChevronDown, ChevronUp } from 'lucide-vue-next'
+import { Map, Network, Maximize2, Minimize2, X, Lock } from 'lucide-vue-next'
 
 const route = useRoute()
 const projectId = computed(() => Number(route.query.project_id) || null)
@@ -202,41 +117,6 @@ const polygons = []
 const markers = []
 const areas = ref([])
 const mapLoading = ref(false)
-
-// T3b: 信息面板状态
-const INFO_TABS = [
-  { key: 'business',    label: '业务' },
-  { key: 'maintenance', label: '运维' },
-  { key: 'telemetry',   label: '遥测' },
-  { key: 'alarms',      label: '告警' },
-  { key: 'compare',     label: '横比' },
-]
-const infoPanelOpen = ref(true)
-const infoTab = ref('maintenance')
-const alarmStats = ref(null)
-const activeAlarms = ref(null)
-
-const pendingCount = computed(() => {
-  const sc = alarmStats.value?.status_counts || {}
-  return (sc.pending || 0) + (sc.processing || 0)
-})
-
-function trendHeight(v) {
-  const arr = alarmStats.value?.trend_24h || []
-  const max = Math.max(1, ...arr)
-  return `${Math.max(4, Math.round(v / max * 100))}%`
-}
-
-function formatTime(s) {
-  if (!s) return ''
-  const d = new Date(s)
-  const now = new Date()
-  const diff = Math.floor((now - d) / 1000)
-  if (diff < 60) return `${diff}秒前`
-  if (diff < 3600) return `${Math.floor(diff / 60)}分前`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}时前`
-  return d.toLocaleString().slice(5, 16)
-}
 
 // T3a: 健康度圆环状态
 const projectHealth = ref(null)
@@ -307,45 +187,7 @@ async function refreshAll() {
   await Promise.all([
     loadAreas().then(() => drawAreas()),
     loadProjectHealth(),
-    // 当前活跃 tab 的数据也刷一下 (其他 tab 切到时再 lazy load)
-    infoTab.value === 'maintenance' ? loadAlarmStats() : Promise.resolve(),
-    infoTab.value === 'alarms' ? loadActiveAlarms() : Promise.resolve(),
   ])
-}
-
-// T3b: tab 切换 + lazy fetch
-async function switchTab(key) {
-  infoTab.value = key
-  if (!infoPanelOpen.value) infoPanelOpen.value = true
-  if (key === 'maintenance' && !alarmStats.value) {
-    await loadAlarmStats()
-    updatedAt.value = Date.now()
-  }
-  if (key === 'alarms' && !activeAlarms.value) {
-    await loadActiveAlarms()
-    updatedAt.value = Date.now()
-  }
-}
-
-async function loadAlarmStats() {
-  if (!projectId.value) return
-  try {
-    alarmStats.value = await api.get(`/api/alarms/stats?project_id=${projectId.value}`)
-  } catch (e) {
-    if (e?.status === 401) locked.value = true
-    else alarmStats.value = { status_counts: {}, trend_24h: [], dev_healthy: 0, dev_offline: 0, dev_alarm: 0 }
-  }
-}
-
-async function loadActiveAlarms() {
-  if (!projectId.value) return
-  try {
-    const data = await api.get(`/api/alarms?project_id=${projectId.value}&real_time=1&page_size=15`)
-    activeAlarms.value = data.items || []
-  } catch (e) {
-    if (e?.status === 401) locked.value = true
-    else activeAlarms.value = []
-  }
 }
 
 // T3a: 拉项目健康度
@@ -464,7 +306,6 @@ onMounted(() => {
   document.title = '项目总览大屏 — NETFLEX'
   loadProject()
   loadProjectHealth()
-  loadAlarmStats()  // T3b: 默认 tab=maintenance 预加载
   initMapWhenReady()
   // T4a: 启动 10s 持续刷新 (首次 fetch 由 onMounted 内各 load 函数处理)
   refreshTimer = setInterval(() => { refreshAll() }, REFRESH_INTERVAL_MS)
@@ -561,101 +402,6 @@ onUnmounted(() => {
 .content { flex: 1; overflow: hidden; position: relative; }
 .map-wrap { position: absolute; inset: 0; }
 .map-canvas { width: 100%; height: 100%; }
-/* T3b: 底部信息面板 */
-.info-panel {
-  position: absolute; left: 20px; right: 20px; bottom: 20px; z-index: 10;
-  background: rgba(15, 20, 36, 0.92); backdrop-filter: blur(12px);
-  border: 1px solid rgba(255,255,255,0.1); border-radius: 12px;
-  display: flex; flex-direction: column;
-  box-shadow: 0 -4px 24px rgba(0,0,0,0.3);
-  transition: all 0.3s ease;
-}
-.info-panel.collapsed { /* 折叠仅显示 tabs 栏 */ }
-.info-tabs {
-  display: flex; align-items: center; gap: 4px;
-  padding: 8px 12px;
-  border-bottom: 1px solid rgba(255,255,255,0.08);
-}
-.info-panel.collapsed .info-tabs { border-bottom: none; }
-.info-tab {
-  padding: 6px 14px; border-radius: 6px; border: none;
-  background: transparent; color: #94a3b8; font-size: 13px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 6px;
-  transition: all 0.2s;
-}
-.info-tab:hover { background: rgba(255,255,255,0.05); color: #e5e7eb; }
-.info-tab.active {
-  background: rgba(6,182,212,0.15); color: #06b6d4;
-  box-shadow: 0 0 0 1px rgba(6,182,212,0.3);
-}
-.tab-badge {
-  padding: 1px 6px; font-size: 10px; border-radius: 8px;
-  background: rgba(239,68,68,0.2); color: #ef4444; font-weight: 600;
-}
-.info-toggle {
-  margin-left: auto; width: 28px; height: 28px;
-  border-radius: 6px; border: none; background: rgba(255,255,255,0.05);
-  color: #94a3b8; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-.info-toggle:hover { background: rgba(255,255,255,0.1); color: #e5e7eb; }
-.info-content {
-  flex: 1; padding: 16px 20px; overflow-y: auto;
-  height: 220px;
-}
-.tab-placeholder, .tab-loading, .tab-empty {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  height: 100%; color: #64748b; font-size: 13px; gap: 6px;
-}
-.tab-placeholder p { margin: 0; }
-.tab-placeholder p:first-child { color: #e5e7eb; font-size: 15px; }
-.tab-placeholder .hint { font-size: 12px; }
-
-/* 运维 tab */
-.stat-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 16px; }
-.stat-card {
-  padding: 12px 14px; background: rgba(255,255,255,0.04);
-  border: 1px solid rgba(255,255,255,0.06); border-radius: 8px;
-  display: flex; flex-direction: column; gap: 4px;
-}
-.stat-num { font-size: 26px; font-weight: 700; line-height: 1; color: #e5e7eb; }
-.stat-num.healthy { color: #22c55e; }
-.stat-num.offline { color: #94a3b8; }
-.stat-num.alarm { color: #ef4444; }
-.stat-num.pending { color: #f59e0b; }
-.stat-label { font-size: 12px; color: #94a3b8; }
-.trend-bar { display: flex; flex-direction: column; gap: 6px; }
-.trend-label { font-size: 12px; color: #94a3b8; }
-.trend-chart {
-  height: 80px; display: flex; align-items: flex-end; gap: 2px;
-}
-.trend-bar-item {
-  flex: 1; background: linear-gradient(180deg, #06b6d4, rgba(6,182,212,0.3));
-  border-radius: 2px 2px 0 0; min-height: 4px;
-  transition: height 0.4s ease;
-}
-.trend-bar-item:hover { background: linear-gradient(180deg, #f59e0b, rgba(245,158,11,0.3)); }
-
-/* 告警 tab */
-.alarm-list { display: flex; flex-direction: column; gap: 8px; }
-.alarm-item {
-  display: flex; align-items: center; gap: 12px;
-  padding: 10px 12px; background: rgba(255,255,255,0.03);
-  border-radius: 6px; transition: background 0.2s;
-}
-.alarm-item:hover { background: rgba(255,255,255,0.06); }
-.alarm-sev { width: 4px; height: 28px; border-radius: 2px; flex-shrink: 0; }
-.alarm-sev.sev-critical { background: #ef4444; }
-.alarm-sev.sev-high { background: #f59e0b; }
-.alarm-sev.sev-medium { background: #eab308; }
-.alarm-sev.sev-low { background: #06b6d4; }
-.alarm-info { flex: 1; min-width: 0; }
-.alarm-name {
-  font-size: 13px; color: #e5e7eb;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.alarm-meta { font-size: 11px; color: #64748b; margin-top: 2px; }
-
 /* T3a: 左上角健康度圆环 */
 .health-ring {
   position: absolute; top: 20px; left: 20px; z-index: 10;
