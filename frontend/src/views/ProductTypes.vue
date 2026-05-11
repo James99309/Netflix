@@ -69,6 +69,9 @@
           </button>
         </div>
 
+        <button class="ctrl" @click="iconDrawerOpen = true" style="margin-right:8px">
+          🎨 图标资源管理
+        </button>
         <button class="ctrl ctrl-primary" @click="openCreate">
           <Plus :size="14" />
           新增产品
@@ -203,6 +206,7 @@
     </div>
 
     <!-- edit / create drawer -->
+    <IconManagerDrawer v-model:visible="iconDrawerOpen" @changed="onIconResourceChanged" />
     <ProductTypeDrawer
       v-model:visible="drawerVisible"
       :editing="editingProduct"
@@ -234,6 +238,7 @@ import NfBreadcrumb from '../components/NfBreadcrumb.vue'
 import NfPagination from '../components/NfPagination.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import ProductTypeDrawer from '../components/ProductTypeDrawer.vue'
+import IconManagerDrawer from '../components/IconManagerDrawer.vue'  // Sprint 0 R2: relocated from DeviceMapView
 
 // state
 const allItems = ref([])
@@ -249,6 +254,13 @@ const typeOptions = computed(() =>
 const brandOptions = computed(() =>
   [...new Set(allItems.value.map(p => p.brand).filter(Boolean))].sort()
 )
+
+// Sprint 0 R2: icon resource manager moved here from DeviceMapView
+const iconDrawerOpen = ref(false)
+async function onIconResourceChanged() {
+  // reload product list so icon thumbnails refresh
+  await reload()
+}
 
 const filters = reactive({
   product_type: '',

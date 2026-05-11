@@ -2,9 +2,7 @@
   <div class="device-map-view">
     <div class="header">
       <h2>设备地图</h2>
-      <button class="icon-mgr-btn" @click="iconDrawerOpen = true">
-        <span>🎨</span> 图标资源管理
-      </button>
+      <!-- Sprint 0 R2: icon drawer moved to ProductTypes; entry removed -->
     </div>
 
     <!-- 顶部统计卡 (T15) -->
@@ -224,7 +222,7 @@
         <template v-else>
           <div v-if="outdoorBmTemplateGroups.length === 0" class="outdoor-empty">
             暂无标识物模板
-            <p class="outdoor-hint">请到 [图标资源管理] 添加 building_marker 类图标</p>
+            <p class="outdoor-hint">请到 [产品库 → 图标资源管理] 添加 building_marker 类图标</p>
           </div>
           <ul v-else class="outdoor-list-items">
             <template v-for="g in outdoorBmTemplateGroups" :key="g.id">

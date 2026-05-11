@@ -42,6 +42,18 @@
               <NfSelect v-model="form.product_type_id" :options="productModelOptions" placeholder="— 请选择 —" :disabled="!!editing" />
             </div>
 
+            <!-- Sprint 0 R2: 系统 + 网关 联动下拉 -->
+            <div class="form-row">
+              <label>所属系统</label>
+              <NfSelect v-model="form.system_id" :options="systemOptions" placeholder="— 请选择系统 —" clearable />
+            </div>
+            <div class="form-row">
+              <label>所属网关</label>
+              <NfSelect v-model="form.gateway_id" :options="gatewayOptions" placeholder="— 请选择网关 —" :disabled="!form.system_id" clearable />
+              <div v-if="!form.system_id" class="hint">请先选择系统</div>
+              <div v-else-if="gatewayOptions.length === 0" class="hint">该系统下暂无网关</div>
+            </div>
+
             <div class="form-row">
               <label>设备别名 <span class="required">*</span> <span class="hint">（项目内唯一, 区分同型号多台设备）</span></label>
               <input v-model="form.name" class="ctrl-input" placeholder="如：1层入口信道机A" :disabled="!!editing" />
@@ -241,6 +253,8 @@ const props = defineProps({
   areas:        { type: Array,   default: () => [] },
   typeOptions:  { type: Array,   default: () => [] },  // H.7+: 已废弃, 改用 productTypes 派生
   projectId:    { type: [Number, String], default: null },
+  systems:      { type: Array,   default: () => [] },  // Sprint 0 R2
+  gateways:     { type: Array,   default: () => [] },  // Sprint 0 R2
   // Sprint H.5: 从陌生访问转正预填 (device_ip + type)
   prefill:      { type: Object,  default: null },
 })
@@ -284,6 +298,9 @@ function emptyForm() {
     location_mode:   'indoor',  // Sprint 2.4: 默认 indoor
     position_lng:    null,
     position_lat:    null,
+    // Sprint 0 R2
+    system_id:       null,
+    gateway_id:      null,
   }
 }
 
@@ -321,6 +338,9 @@ watch(() => props.visible, (v) => {
         location_mode:   d.location_mode || 'indoor',  // Sprint 2.4: 默认 indoor
         position_lng:    (d.pos && d.pos[0]) || null,
         position_lat:    (d.pos && d.pos[1]) || null,
+        // Sprint 0 R2
+        system_id:       d.system_id || null,
+        gateway_id:      d.gateway_id || null,
       }
     } else {
       form.value = emptyForm()
@@ -335,6 +355,26 @@ watch(() => props.visible, (v) => {
 })
 
 // T5: area + floor 联动选项
+// Sprint 0 R2: 系统 / 网关 下拉 + 联动
+const systemOptions = computed(() =>
+  (props.systems || []).map(s => ({ value: s.id, label: s.name + (s.spectrum ? ' (' + s.spectrum + ')' : '') }))
+)
+const gatewayOptions = computed(() => {
+  if (!form.value.system_id) return []
+  return (props.gateways || [])
+    .filter(g => g.system_id === form.value.system_id)
+    .map(g => ({ value: g.id, label: g.name }))
+})
+// 切换系统时清空网关选择 (避免脏数据)
+watch(() => form.value.system_id, (newSys, oldSys) => {
+  if (newSys !== oldSys) {
+    // only clear when not loading initial state
+    if (oldSys !== null && oldSys !== undefined) {
+      form.value.gateway_id = null
+    }
+  }
+})
+
 const areaOptions = computed(() =>
   (props.areas || []).map(a => ({ value: a.id, label: a.name }))
 )
@@ -537,6 +577,9 @@ async function handleSave() {
     if (props.projectId) {
       payload.project_id = parseInt(props.projectId)
     }
+    // Sprint 0 R2: 系统 + 网关
+    payload.system_id = form.value.system_id || null
+    payload.gateway_id = form.value.gateway_id || null
     // Sprint H.7: source 字段 (区分手动新增 / 陌生访问转正)
     if (form.value.source) {
       payload.source = form.value.source

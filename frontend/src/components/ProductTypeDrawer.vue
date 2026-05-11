@@ -89,7 +89,7 @@
               <span class="icon-readonly-name">
                 {{ editing && editing.icon_asset ? editing.icon_asset.name : '未关联' }}
               </span>
-              <span class="icon-readonly-hint">→ 自动识别能力含"固定位置(落地图)" → 进入设备地图模块。图标在"设备地图 → 图标资源管理"中配置</span>
+              <span class="icon-readonly-hint">→ 自动识别能力含"固定位置(落地图)" → 进入设备地图模块。图标在本页右上角 "图标资源管理" 中配置</span>
             </div>
           </div>
 

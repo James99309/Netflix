@@ -386,6 +386,8 @@
     :all-devices="allDevices"
     :project-id="projectStore.currentProjectId"
     :prefill="dialogPrefill"
+    :systems="projectStore.systems"
+    :gateways="projectStore.gateways"
     @saved="onDeviceSaved" />
 
   <DeviceDetailDrawer
@@ -393,6 +395,7 @@
     :device="detailDevice"
     :areas="cachedAreas"
     :systems="projectStore.systems"
+    :gateways="projectStore.gateways"
     :product-types="cachedProductTypes"
     @edit="openDeviceDialog" />
 

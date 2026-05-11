@@ -195,6 +195,10 @@
                       <dt>所属系统</dt>
                       <dd>{{ systemName }}</dd>
                     </div>
+                    <div class="detail-item" v-if="gatewayName">
+                      <dt>所属网关</dt>
+                      <dd>{{ gatewayName }}</dd>
+                    </div>
                     <div class="detail-item" v-if="device.active_time">
                       <dt>激活时间</dt>
                       <dd>{{ formatTimestamp(device.active_time) }}</dd>
@@ -380,6 +384,7 @@ const props = defineProps({
   device: { type: Object, default: null },
   areas: { type: Array, default: () => [] },
   systems: { type: Array, default: () => [] },
+  gateways: { type: Array, default: () => [] },  // Sprint 0 R2
   productTypes: { type: Array, default: () => [] },
 })
 
@@ -455,6 +460,10 @@ const floorName = computed(() => {
 const systemName = computed(() => {
   if (!props.device?.system_id) return ''
   return props.systems.find(s => s.id === props.device.system_id)?.name || ''
+})
+const gatewayName = computed(() => {  // Sprint 0 R2
+  if (!props.device?.gateway_id) return ''
+  return props.gateways.find(g => g.id === props.device.gateway_id)?.name || ''
 })
 const hasNetworkInfo = computed(() => {
   const d = props.device
