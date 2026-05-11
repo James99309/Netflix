@@ -269,6 +269,8 @@ const updatedAt = ref(Date.now())
 const locked = ref(false)
 const now = ref(Date.now())
 let nowTimer = null
+let refreshTimer = null  // T4a: 10s 持续刷新
+const REFRESH_INTERVAL_MS = 10000
 
 const secAgo = computed(() => Math.floor((now.value - updatedAt.value) / 1000))
 const updatedHint = computed(() => {
@@ -299,12 +301,30 @@ async function loadProject() {
 }
 
 // Sprint 3 T1: 地图初始化 + 区域渲染
+// T4a: 持续刷新 (10s 一次, 视觉无感)
+async function refreshAll() {
+  if (locked.value) return  // 401 锁屏后不刷新
+  await Promise.all([
+    loadAreas().then(() => drawAreas()),
+    loadProjectHealth(),
+    // 当前活跃 tab 的数据也刷一下 (其他 tab 切到时再 lazy load)
+    infoTab.value === 'maintenance' ? loadAlarmStats() : Promise.resolve(),
+    infoTab.value === 'alarms' ? loadActiveAlarms() : Promise.resolve(),
+  ])
+}
+
 // T3b: tab 切换 + lazy fetch
 async function switchTab(key) {
   infoTab.value = key
   if (!infoPanelOpen.value) infoPanelOpen.value = true
-  if (key === 'maintenance' && !alarmStats.value) await loadAlarmStats()
-  if (key === 'alarms' && !activeAlarms.value) await loadActiveAlarms()
+  if (key === 'maintenance' && !alarmStats.value) {
+    await loadAlarmStats()
+    updatedAt.value = Date.now()
+  }
+  if (key === 'alarms' && !activeAlarms.value) {
+    await loadActiveAlarms()
+    updatedAt.value = Date.now()
+  }
 }
 
 async function loadAlarmStats() {
@@ -333,6 +353,7 @@ async function loadProjectHealth() {
   if (!projectId.value) return
   try {
     projectHealth.value = await api.get(`/api/overview/health/${projectId.value}`)
+    updatedAt.value = Date.now()  // T4a
   } catch (e) {
     if (e?.status === 401) locked.value = true
   }
@@ -445,6 +466,8 @@ onMounted(() => {
   loadProjectHealth()
   loadAlarmStats()  // T3b: 默认 tab=maintenance 预加载
   initMapWhenReady()
+  // T4a: 启动 10s 持续刷新 (首次 fetch 由 onMounted 内各 load 函数处理)
+  refreshTimer = setInterval(() => { refreshAll() }, REFRESH_INTERVAL_MS)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   window.addEventListener('keydown', onKey)
   nowTimer = setInterval(() => { now.value = Date.now() }, 1000)
@@ -455,6 +478,7 @@ onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('keydown', onKey)
   if (nowTimer) clearInterval(nowTimer)
+  if (refreshTimer) clearInterval(refreshTimer)  // T4a
   delete window.__nfBigScreenLock
   if (map) { map.destroy(); map = null }
 })
