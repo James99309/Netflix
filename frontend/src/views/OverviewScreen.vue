@@ -81,9 +81,9 @@
 
             <!-- 业务数据 (5 卡, T3d 设计: 主数字 + 完成率小环 + 7d sparkline + DEMO 角标) -->
             <section class="panel-section biz">
-              <h3>业务数据 <span class="section-tag">DEMO 数据</span></h3>
+              <h3>业务数据 <span v-if="!bizCardsLoaded" class="section-tag">加载中…</span></h3>
               <div class="biz-grid">
-                <div v-for="(b, i) in bizMock" :key="i" class="biz-card-v2">
+                <div v-for="(b, i) in bizCards" :key="b.key || i" class="biz-card-v2">
                   <div class="biz-card-head">
                     <span class="biz-card-label">{{ b.label }}</span>
                   </div>
@@ -117,7 +117,6 @@
                   </div>
                 </div>
               </div>
-              <p class="section-hint">Sprint 后续接 patrol / workorder / 通话录音 聚合 API</p>
             </section>
 
             <!-- 运维数据 (4 KPI + 状态甜甜圈 + TOP10 + 24h 趋势 + 系统列表) -->
@@ -300,15 +299,11 @@ function stopPageRotation() {
   if (pageTimer) { clearInterval(pageTimer); pageTimer = null }
 }
 
-// T3d: 业务 5 卡 mock 数据 (一期 DEMO, 等 patrol/workorder/通话录音 API)
-// 每卡: label / num 主数字 / plan 计划基数 / ratio 完成率% / trend 7d 数组 / unit
-const bizMock = ref([
-  { label: '在岗人员', num: 668, plan: 980, ratio: 68, trend: [620, 640, 658, 642, 660, 672, 668] },
-  { label: '今日巡更', num: 24,  plan: 32,  ratio: 75, trend: [18, 22, 26, 20, 28, 25, 24] },
-  { label: '今日工单', num: 36,  plan: 45,  ratio: 80, trend: [28, 34, 30, 38, 40, 35, 36] },
-  { label: '设备利用', num: 89,  plan: 100, ratio: 89, trend: [76, 80, 82, 85, 88, 91, 89], unit: '%' },
-  { label: '通话统计', num: 152, plan: null, ratio: null, trend: [120, 135, 148, 130, 158, 162, 152] },
-])
+// Sprint 3 B (2026-05-12): 业务 5 卡真实数据 (替换 T3d mock)
+// 接口: GET /api/overview/kpi-cards/<project_id>
+// 字段: key / label / num / plan / ratio / trend(7d) / unit
+const bizCards = ref([])
+const bizCardsLoaded = ref(false)
 
 // Sprint 3 A: TOP10 告警设备真实数据 (24h 窗口)
 const topAlarmsList = ref([])
@@ -518,6 +513,7 @@ async function refreshAll() {
     loadAlarmStats(),
     loadActiveAlarms(),
     loadTopAlarms(),
+    loadKpiCards(),
   ])
 }
 
@@ -538,6 +534,18 @@ async function loadAlarmStats() {
   } catch (e) {
     if (e?.status === 401) locked.value = true
     else alarmStats.value = { status_counts: {}, trend_24h: [], dev_healthy: 0, dev_offline: 0, dev_alarm: 0 }
+  }
+}
+
+// Sprint 3 B (2026-05-12): 拉业务 5 卡聚合数据
+async function loadKpiCards() {
+  if (!projectId.value) return
+  try {
+    bizCards.value = await api.get(`/api/overview/kpi-cards/${projectId.value}`)
+    bizCardsLoaded.value = true
+  } catch (e) {
+    if (e?.status === 401) locked.value = true
+    else if (!bizCardsLoaded.value) bizCards.value = []
   }
 }
 
@@ -739,6 +747,7 @@ onMounted(() => {
   loadAlarmStats()
   loadActiveAlarms()
   loadTopAlarms()
+  loadKpiCards()
   initMapWhenReady()
   // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())

@@ -431,3 +431,183 @@ def dev_trigger_param_alarms(project_id):
     )
     result = trigger_parameter_alarms_for_project(project_id)
     return jsonify(result)
+
+
+# Sprint 3 B (2026-05-12): 总览大屏 - 业务 5 卡聚合
+@bp.route('/api/overview/kpi-cards/<int:project_id>', methods=['GET'])
+@login_required
+def overview_kpi_cards(project_id):
+    """5 张业务 KPI 卡聚合数据 (一次拉完, 替代前端 mock).
+
+    返回数组顺序固定: 在岗人员 / 今日巡更 / 今日工单 / 设备利用 / 通话统计
+
+    每卡字段:
+      key: 标识 (前端 v-for key)
+      label: 显示名
+      num: 主数字 (当前/已完成)
+      plan: 基数 (计划/总量), null 表示无基数
+      ratio: 百分比 (0-100), null 表示无意义
+      trend: 7d 数组, oldest first, 用于 sparkline
+      unit: 单位后缀, 如 '%' 或 null
+    """
+    from datetime import datetime, timedelta
+    from sqlalchemy import func, cast, Date
+    from app.models.personnel import Personnel
+    from app.models.patrol import PatrolTask
+    from app.models.workorder import WorkOrder
+    from app.models.recording import Recording
+    from app.models.alarm import Alarm
+    from app.models.device import Device
+
+    today = datetime.utcnow().date()
+    seven_start = today - timedelta(days=6)
+
+    def _trend(rows_by_date):
+        out = []
+        for i in range(6, -1, -1):
+            d = today - timedelta(days=i)
+            out.append(int(rows_by_date.get(d, 0)))
+        return out
+
+    # ─── 1. 在岗人员 ───
+    p_total = (Personnel.query
+        .filter(Personnel.project_id == project_id,
+                Personnel.deleted_at.is_(None),
+                Personnel.status == 'active')
+        .count())
+    p_online = (Personnel.query
+        .filter(Personnel.project_id == project_id,
+                Personnel.deleted_at.is_(None),
+                Personnel.status == 'active',
+                Personnel.is_online.is_(True))
+        .count())
+    p_trend_rows = (db.session.query(
+            cast(Personnel.last_active_at, Date).label('d'),
+            func.count(Personnel.id).label('c'))
+        .filter(Personnel.project_id == project_id,
+                Personnel.deleted_at.is_(None),
+                Personnel.last_active_at >= seven_start)
+        .group_by('d').all())
+    p_trend_map = {r.d: r.c for r in p_trend_rows}
+
+    # ─── 2. 今日巡更 ───
+    pt_total_today = (PatrolTask.query
+        .filter(PatrolTask.project_id == project_id,
+                PatrolTask.task_date == today)
+        .count())
+    pt_done_today = (PatrolTask.query
+        .filter(PatrolTask.project_id == project_id,
+                PatrolTask.task_date == today,
+                PatrolTask.status == 'completed')
+        .count())
+    pt_trend_rows = (db.session.query(
+            PatrolTask.task_date.label('d'),
+            func.count(PatrolTask.id).label('c'))
+        .filter(PatrolTask.project_id == project_id,
+                PatrolTask.status == 'completed',
+                PatrolTask.task_date >= seven_start,
+                PatrolTask.task_date <= today)
+        .group_by(PatrolTask.task_date).all())
+    pt_trend_map = {r.d: r.c for r in pt_trend_rows}
+
+    # ─── 3. 今日工单 ───
+    wo_today_q = (WorkOrder.query
+        .filter(WorkOrder.project_id == project_id,
+                WorkOrder.deleted_at.is_(None),
+                cast(WorkOrder.created_at, Date) == today))
+    wo_total_today = wo_today_q.count()
+    wo_done_today = wo_today_q.filter(WorkOrder.status == 4).count()
+    wo_trend_rows = (db.session.query(
+            cast(WorkOrder.created_at, Date).label('d'),
+            func.count(WorkOrder.id).label('c'))
+        .filter(WorkOrder.project_id == project_id,
+                WorkOrder.deleted_at.is_(None),
+                cast(WorkOrder.created_at, Date) >= seven_start)
+        .group_by('d').all())
+    wo_trend_map = {r.d: r.c for r in wo_trend_rows}
+
+    # ─── 4. 设备利用 (健康度 % = 健康设备 / 总设备 × 100) ───
+    dev_total = (Device.query
+        .filter(Device.project_id == project_id,
+                Device.deleted_at.is_(None))
+        .count())
+    dev_with_alarm_ids = set(
+        r[0] for r in db.session.query(Alarm.device_id)
+        .join(Device, Device.id == Alarm.device_id)
+        .filter(Device.project_id == project_id,
+                Device.deleted_at.is_(None),
+                Alarm.status.in_(('pending', 'processing')))
+        .distinct().all()
+    )
+    dev_healthy_q = (Device.query
+        .filter(Device.project_id == project_id,
+                Device.deleted_at.is_(None),
+                Device.status == 'online'))
+    if dev_with_alarm_ids:
+        dev_healthy_q = dev_healthy_q.filter(~Device.id.in_(dev_with_alarm_ids))
+    dev_healthy = dev_healthy_q.count()
+    util_ratio = round(dev_healthy / dev_total * 100) if dev_total > 0 else 0
+
+    # ─── 5. 通话统计 (今日录音条数) ───
+    rec_today = (Recording.query
+        .filter(Recording.project_id == project_id,
+                cast(Recording.start_time, Date) == today)
+        .count())
+    rec_trend_rows = (db.session.query(
+            cast(Recording.start_time, Date).label('d'),
+            func.count(Recording.id).label('c'))
+        .filter(Recording.project_id == project_id,
+                Recording.start_time >= seven_start)
+        .group_by('d').all())
+    rec_trend_map = {r.d: r.c for r in rec_trend_rows}
+
+    def _ratio(a, b):
+        return round(a / b * 100) if b and b > 0 else 0
+
+    return jsonify([
+        {
+            'key': 'personnel',
+            'label': '在岗人员',
+            'num': p_online,
+            'plan': p_total,
+            'ratio': _ratio(p_online, p_total),
+            'trend': _trend(p_trend_map),
+            'unit': None,
+        },
+        {
+            'key': 'patrol',
+            'label': '今日巡更',
+            'num': pt_done_today,
+            'plan': pt_total_today,
+            'ratio': _ratio(pt_done_today, pt_total_today),
+            'trend': _trend(pt_trend_map),
+            'unit': None,
+        },
+        {
+            'key': 'workorder',
+            'label': '今日工单',
+            'num': wo_done_today,
+            'plan': wo_total_today,
+            'ratio': _ratio(wo_done_today, wo_total_today),
+            'trend': _trend(wo_trend_map),
+            'unit': None,
+        },
+        {
+            'key': 'device_util',
+            'label': '设备利用',
+            'num': util_ratio,
+            'plan': 100,
+            'ratio': util_ratio,
+            'trend': [util_ratio] * 7,
+            'unit': '%',
+        },
+        {
+            'key': 'call',
+            'label': '通话统计',
+            'num': rec_today,
+            'plan': None,
+            'ratio': None,
+            'trend': _trend(rec_trend_map),
+            'unit': None,
+        },
+    ])

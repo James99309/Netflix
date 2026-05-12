@@ -189,3 +189,24 @@
 - 端点功能验证: pending list 1 条 / match-suggestions 推 1 个对讲机型号 / trajectory 60 点
 
 ---
+
+## 2026-05-12 11:55 — Sprint 3 B: 业务 5 卡接入真实 API
+
+**改动**:
+- 新增 `GET /api/overview/kpi-cards/<project_id>` 聚合接口 (app/routes/health.py 末尾)
+  - 返回 5 卡数组: 在岗人员 / 今日巡更 / 今日工单 / 设备利用 / 通话统计
+  - 每卡含 num/plan/ratio/trend(7d)/unit 字段, key 固定 (personnel/patrol/workorder/device_util/call)
+  - 数据源: Personnel/PatrolTask/WorkOrder/Device+Alarm/Recording 表, 单次调用 5+5 个 group-by query
+- 前端 OverviewScreen.vue:
+  - 删除 `bizMock` 硬编码 5 卡数据
+  - 新增 `bizCards` ref + `loadKpiCards()` + onMounted/refreshAll 注入
+  - DEMO 角标改 '加载中…' (仅初始未加载时显示)
+  - 删除 Sprint 后续接 patrol / workorder / 通话录音 聚合 API hint
+
+**部署**: docker cp health.py → netflex-app + docker restart netflex-app + 前端 build dist → docker cp 全 dist + md5 三方验 9feab72…
+
+**验证**:
+- curl + JWT 调 /api/overview/kpi-cards/1 → 5 卡 JSON OK
+- Playwright 大屏 → 5 卡渲染 (当前数据多为 0, DB 现状符合)
+
+**回退**: cp /tmp/health.py.bak → app/routes/health.py 重启即可
