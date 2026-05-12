@@ -12,7 +12,12 @@
     <!-- 顶部工具栏 -->
     <div class="topo-toolbar">
       <div class="topo-info">
-        <span class="topo-level">一级拓扑 · 系统总览</span>
+        <button v-if="level === 2" class="topo-back" @click="backToLevel1" title="返回一级">
+          <ChevronLeft :size="16" /> 返回一级
+        </button>
+        <span class="topo-level">
+          {{ level === 1 ? '一级拓扑 · 系统总览' : `二级拓扑 · ${parentDeviceName || '近端机'} 下挂` }}
+        </span>
         <span v-if="canvas" class="topo-meta">v{{ canvas.version }} · {{ nodes.length }} 节点 · {{ links.length }} 连线</span>
       </div>
       <div class="topo-actions">
@@ -46,7 +51,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { Graph } from '@antv/x6'
-import { Network, Wand2, Plus, Maximize2 } from 'lucide-vue-next'
+import { Network, Wand2, Plus, Maximize2, ChevronLeft } from 'lucide-vue-next'
 import { api } from '../api'
 
 const props = defineProps({
@@ -61,6 +66,11 @@ const links = ref([])
 const loaded = ref(false)
 const layouting = ref(false)
 const deviceMap = ref({})  // device_id → device info (拉一次 /api/devices 缓存)
+
+// T3 二级拓扑
+const level = ref(1)
+const parentNodeId = ref(null)
+const parentDeviceName = ref('')  // 二级页面顶部显示来源近端机名
 
 // 设备类型 → 节点配色 / 简称
 const TYPE_STYLE = {
@@ -127,6 +137,13 @@ function initGraph() {
     if (sx !== pos.x || sy !== pos.y) {
       node.position(sx, sy)
     }
+  })
+
+  // T3: 双击近端机节点 → 进入二级拓扑
+  graph.on('node:dblclick', ({ node }) => {
+    if (level.value !== 1) return  // 二级不支持继续下钻
+    const data = node.getData() || {}
+    drillDown(data)
   })
 }
 
@@ -227,7 +244,11 @@ function renderToGraph() {
 async function loadCanvas() {
   if (!props.projectId) return
   try {
-    const data = await api.get(`/api/topology/canvas/${props.projectId}?level=1`)
+    let url = `/api/topology/canvas/${props.projectId}?level=${level.value}`
+    if (level.value === 2 && parentNodeId.value) {
+      url += `&parent_node_id=${parentNodeId.value}`
+    }
+    const data = await api.get(url)
     canvas.value = data.canvas
     nodes.value = data.nodes || []
     links.value = data.links || []
@@ -245,7 +266,9 @@ async function autoLayout() {
   if (!props.projectId || layouting.value) return
   layouting.value = true
   try {
-    const data = await api.post(`/api/topology/canvas/${props.projectId}/auto-layout`, {})
+    const body = { level: level.value }
+    if (level.value === 2 && parentNodeId.value) body.parent_node_id = parentNodeId.value
+    const data = await api.post(`/api/topology/canvas/${props.projectId}/auto-layout`, body)
     canvas.value = data.canvas
     nodes.value = data.nodes || []
     links.value = data.links || []
@@ -255,6 +278,32 @@ async function autoLayout() {
   } finally {
     layouting.value = false
   }
+}
+
+// T3: 双击近端机 → 进入二级拓扑
+async function drillDown(nodeData) {
+  const dev = deviceMap.value[nodeData.deviceId]
+  if (!dev) return
+  const typeName = deviceTypeName(dev)
+  if (typeName !== '近端机') return
+  parentNodeId.value = nodeData.dbId
+  parentDeviceName.value = dev.name || `近端机 #${dev.id}`
+  level.value = 2
+  loaded.value = false
+  await loadCanvas()
+  // 如果二级画布是空 (首次进入), 自动跑一次 auto-layout 生成远端机
+  if (nodes.value.length === 0) {
+    await autoLayout()
+  }
+}
+
+// T3: 返回一级
+async function backToLevel1() {
+  level.value = 1
+  parentNodeId.value = null
+  parentDeviceName.value = ''
+  loaded.value = false
+  await loadCanvas()
 }
 
 onMounted(async () => {
@@ -289,7 +338,16 @@ onUnmounted(() => {
   border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;
   box-shadow: 0 8px 32px rgba(0,0,0,0.4);
 }
-.topo-info { display: flex; align-items: baseline; gap: 12px; }
+.topo-info { display: flex; align-items: center; gap: 12px; }
+.topo-back {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px; border-radius: 6px;
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.08);
+  color: #94a3b8; font-size: 12px; cursor: pointer;
+  transition: all 0.2s;
+}
+.topo-back:hover { background: rgba(6,182,212,0.12); color: #06b6d4; border-color: rgba(6,182,212,0.3); }
 .topo-level {
   font-size: 15px; color: #e5e7eb; font-weight: 600; letter-spacing: 1px;
 }

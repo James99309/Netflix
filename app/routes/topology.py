@@ -77,18 +77,26 @@ def get_canvas(project_id):
 @bp.route('/api/topology/canvas/<int:project_id>/auto-layout', methods=['POST'])
 @login_required
 def auto_layout(project_id):
-    """自动布局向导: 按 系统/产品类型 生成一级拓扑.
+    """自动布局向导.
 
-    算法 (T2 简化版):
-      - 每个 system 一个水平泳道
-      - 5 列: 信道机 → 同频合路器 → 分路器 → 双工器 → 近端机
-      - 同系统内同列设备纵向并排
-      - 连线: 同系统相邻列的代表节点 (第一个设备) 之间各连一根 (避免 N×M 视觉混乱)
-      - 跨频合路器 (sub_type='cross_band'): 项目级单独放右下角
+    body: { level: 1|2, parent_node_id: int (level=2 必填) }
+      - level=1: 一级拓扑 (5 列泳道 + 跨频合路器右下角)
+      - level=2: 二级拓扑 (单近端机下挂远端机)
 
-    先清空当前一级画布的 nodes + links 再重建.
-    返: { canvas, nodes, links }
+    先清空对应画布的 nodes + links 再重建.
+    返: { canvas, nodes, links, summary }
     """
+    body = request.get_json(silent=True) or {}
+    try:
+        level = int(body.get('level', 1))
+    except (TypeError, ValueError):
+        level = 1
+    parent_node_id = body.get('parent_node_id')
+
+    if level == 2:
+        return _auto_layout_level2(project_id, parent_node_id)
+
+    # === level=1 ===
     canvas = (TopologyCanvas.query
               .filter_by(project_id=project_id, level=1)
               .first())
@@ -198,6 +206,117 @@ def auto_layout(project_id):
             db.session.add(node)
             summary['nodes'] += 1
             summary['cross_band'] += 1
+
+    db.session.commit()
+
+    nodes = canvas.nodes.all()
+    links = canvas.links.all()
+    return jsonify({
+        'canvas': canvas.to_dict(),
+        'nodes': [n.to_dict() for n in nodes],
+        'links': [l.to_dict() for l in links],
+        'summary': summary,
+    })
+
+
+# T3 二级拓扑: 中央近端机 + 下方远端机网格
+NEAR_NODE_X = 480     # 中央近端机 x
+NEAR_NODE_Y = 80      # 中央近端机 y
+REMOTE_COLS_PER_ROW = 6
+REMOTE_X_START = 80
+REMOTE_X_STEP = 144   # 节点宽 96 + 间距 48
+REMOTE_Y_START = 280
+REMOTE_Y_STEP = 128
+
+
+def _auto_layout_level2(project_id, parent_node_id):
+    """二级拓扑 (近端机 → 下挂远端机).
+
+    parent_node_id: 一级画布上的近端机节点 id
+    远端机筛选: 同 system_id + product_type='远端机'
+    """
+    if not parent_node_id:
+        return jsonify({'error': 'parent_node_id required for level=2'}), 400
+    try:
+        parent_node_id = int(parent_node_id)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'parent_node_id must be int'}), 400
+
+    parent_node = TopologyNode.query.get(parent_node_id)
+    if not parent_node:
+        return jsonify({'error': 'parent_node not found'}), 404
+
+    parent_device = Device.query.get(parent_node.device_id) if parent_node.device_id else None
+    if not parent_device:
+        return jsonify({'error': 'parent device removed'}), 400
+
+    # 二级 canvas: 找 or 建
+    canvas = (TopologyCanvas.query
+              .filter_by(project_id=project_id, level=2, parent_node_id=parent_node_id)
+              .first())
+    if not canvas:
+        canvas = TopologyCanvas(
+            project_id=project_id, level=2,
+            parent_node_id=parent_node_id, version=1,
+        )
+        db.session.add(canvas)
+        db.session.flush()
+    else:
+        for old_node in canvas.nodes.all():
+            db.session.delete(old_node)
+        db.session.flush()
+        canvas.version = (canvas.version or 1) + 1
+
+    summary = {'level': 2, 'parent_device_id': parent_device.id, 'nodes': 0, 'links': 0}
+
+    # 1) 中央近端机节点 (镜像)
+    near_node = TopologyNode(
+        canvas_id=canvas.id,
+        device_id=parent_device.id,
+        grid_x=NEAR_NODE_X,
+        grid_y=NEAR_NODE_Y,
+        is_aggregate=False,
+        collapsed=False,
+    )
+    db.session.add(near_node)
+    db.session.flush()
+    summary['nodes'] += 1
+
+    # 2) 同 system 远端机
+    far_ends = (db.session.query(Device)
+                .join(ProductType, ProductType.id == Device.device_type_id)
+                .filter(
+                    Device.project_id == project_id,
+                    Device.system_id == parent_device.system_id,
+                    Device.deleted_at.is_(None),
+                    ProductType.product_type == '远端机',
+                )
+                .order_by(Device.sort_order, Device.id)
+                .all())
+
+    for i, dev in enumerate(far_ends):
+        row = i // REMOTE_COLS_PER_ROW
+        col = i % REMOTE_COLS_PER_ROW
+        x = REMOTE_X_START + col * REMOTE_X_STEP
+        y = REMOTE_Y_START + row * REMOTE_Y_STEP
+        rnode = TopologyNode(
+            canvas_id=canvas.id,
+            device_id=dev.id,
+            grid_x=x, grid_y=y,
+            is_aggregate=False, collapsed=False,
+        )
+        db.session.add(rnode)
+        db.session.flush()
+        link = TopologyLink(
+            canvas_id=canvas.id,
+            from_node_id=near_node.id,
+            to_node_id=rnode.id,
+            link_kind='fiber',
+            bidirectional=True,
+        )
+        db.session.add(link)
+        summary['nodes'] += 1
+        summary['links'] += 1
 
     db.session.commit()
 
