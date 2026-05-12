@@ -84,6 +84,9 @@ const LEVEL_RANK = { critical: 4, high: 3, major: 3, medium: 2, minor: 2, low: 1
 const demoMode = ref(false)
 const DEMO_STATUSES = ['normal', 'link_alarm', 'critical', 'offline']
 
+// T5 聚合节点展开 view state (前端临时, 不持久化)
+const expandedAggregates = ref(new Set())  // aggregate node id 集
+
 // 设备类型 → 节点配色 / 简称
 const TYPE_STYLE = {
   '信道机':   { color: '#06b6d4', label: '信道' },
@@ -152,10 +155,26 @@ function initGraph() {
     }
   })
 
-  // T3: 双击近端机节点 → 进入二级拓扑
+  // 双击事件: T5 聚合节点 toggle 展开/折叠; T3 近端机进二级
   graph.on('node:dblclick', ({ node }) => {
-    if (level.value !== 1) return  // 二级不支持继续下钻
     const data = node.getData() || {}
+    if (data.isAggregate) {
+      // T5: 折叠聚合 → 展开
+      expandedAggregates.value.add(data.dbId)
+      renderToGraph()
+      return
+    }
+    if (data.isAggregateMember) {
+      // T5: 展开成员 → 折叠回聚合 (找父聚合 id)
+      // 节点 id 形如 node-{aggId}-m{i}, 解析
+      const m = String(node.id).match(/^node-(\d+)-m\d+$/)
+      if (m) {
+        expandedAggregates.value.delete(Number(m[1]))
+        renderToGraph()
+      }
+      return
+    }
+    if (level.value !== 1) return  // 二级不支持继续下钻
     drillDown(data)
   })
 }
@@ -244,32 +263,30 @@ function linkStatusKey(fromDev, toDev) {
 function renderToGraph() {
   if (!graph) return
   graph.clearCells()
-  // 节点 (T4.2: demo 模式按 idx 轮转 4 状态)
+  // 节点 (T4.2: demo 模式按 idx 轮转 4 状态; T5: 聚合节点 ×N 角标 + 双击展开)
   const NODE_DEMO = ['online', 'alarm', 'critical', 'offline']
   let nIdx = 0
-  for (const n of nodes.value) {
-    const dev = deviceMap.value[n.device_id]
+  // 渲染单个 device 节点的辅助函数 (聚合展开时复用)
+  function addDeviceNode(nodeKey, dev, x, y, statusOverride) {
     const typeName = deviceTypeName(dev) || ''
     const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
-    const statusKey = demoMode.value ? NODE_DEMO[nIdx % NODE_DEMO.length] : nodeStatusKey(dev)
+    const statusKey = statusOverride
+      ? statusOverride
+      : (demoMode.value ? NODE_DEMO[nIdx % NODE_DEMO.length] : nodeStatusKey(dev))
     nIdx++
     const ringColor = STATUS_RING[statusKey] || '#94a3b8'
-    const labelName = dev?.name || `#${n.id}`
+    const labelName = dev?.name || ''
     graph.addNode({
-      id: `node-${n.id}`,
+      id: nodeKey,
       shape: 'rect',
-      x: n.grid_x,
-      y: n.grid_y,
-      width: 96,
-      height: 48,
+      x, y, width: 96, height: 48,
       attrs: {
         body: {
           fill: 'rgba(15, 20, 36, 0.92)',
           stroke: ringColor,
           strokeWidth: 1.5,
-          rx: 8,
-          ry: 8,
-          class: `topo-node-body topo-status-${statusKey}`,  // T4: 状态环 CSS 类
+          rx: 8, ry: 8,
+          class: `topo-node-body topo-status-${statusKey}`,
         },
         label: {
           text: `${style.label} · ${labelName}`,
@@ -278,16 +295,88 @@ function renderToGraph() {
           textWrap: { width: 84, height: 38, ellipsis: true, breakWord: true },
         },
       },
-      data: { dbId: n.id, deviceId: n.device_id, typeName, statusKey },
+      data: { dbId: null, deviceId: dev?.id, typeName, statusKey, isAggregateMember: true },
     })
   }
+
+  for (const n of nodes.value) {
+    // T5: 聚合节点
+    if (n.is_aggregate) {
+      const memberIds = n.aggregate_device_ids || []
+      const memberDevs = memberIds.map(id => deviceMap.value[id]).filter(Boolean)
+      const firstDev = memberDevs[0]
+      const typeName = deviceTypeName(firstDev) || ''
+      const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
+
+      if (expandedAggregates.value.has(n.id)) {
+        // 展开: N 个 device 节点纵向排
+        memberDevs.forEach((dev, i) => {
+          addDeviceNode(`node-${n.id}-m${i}`, dev, n.grid_x, n.grid_y + i * 64)
+        })
+      } else {
+        // 折叠: 1 个聚合节点 + ×N 角标
+        // 状态: 取成员中最高严重度
+        let aggStatus = 'online'
+        for (const dev of memberDevs) {
+          const sk = demoMode.value ? NODE_DEMO[nIdx % NODE_DEMO.length] : nodeStatusKey(dev)
+          if (sk === 'critical') { aggStatus = 'critical'; break }
+          if (sk === 'alarm' && aggStatus !== 'critical') aggStatus = 'alarm'
+          if (sk === 'offline' && aggStatus === 'online') aggStatus = 'offline'
+        }
+        nIdx++
+        const ringColor = STATUS_RING[aggStatus] || '#94a3b8'
+        graph.addNode({
+          id: `node-${n.id}`,
+          shape: 'rect',
+          x: n.grid_x, y: n.grid_y,
+          width: 96, height: 48,
+          attrs: {
+            body: {
+              fill: 'rgba(15, 20, 36, 0.92)',
+              stroke: ringColor, strokeWidth: 1.5, rx: 8, ry: 8,
+              class: `topo-node-body topo-node-aggregate topo-status-${aggStatus}`,
+            },
+            label: {
+              text: `${style.label} ×${memberIds.length}`,
+              fill: '#e5e7eb', fontSize: 13, fontWeight: 700,
+            },
+          },
+          data: { dbId: n.id, isAggregate: true, members: memberIds, typeName, statusKey: aggStatus },
+        })
+      }
+      continue
+    }
+    // 普通设备节点
+    const dev = deviceMap.value[n.device_id]
+    addDeviceNode(`node-${n.id}`, dev, n.grid_x, n.grid_y)
+    // 修正 data: 普通节点要带 dbId
+    const cell = graph.getCellById(`node-${n.id}`)
+    if (cell) cell.setData({ ...cell.getData(), dbId: n.id, isAggregateMember: false })
+  }
   // 连线 (T4.3: 单根直线 + 双向箭头 + 流光; 节点移动 X6 自动重算路径)
+  // T5: 聚合展开时, link 端点重定向到展开后的第一个 member 节点
   const nodeDevMap = {}
+  function resolveNodeKey(nodeId) {
+    const n = nodes.value.find(x => x.id === nodeId)
+    if (n && n.is_aggregate && expandedAggregates.value.has(n.id)) {
+      return `node-${n.id}-m0`  // 展开时连第一个成员
+    }
+    return `node-${nodeId}`
+  }
+  function resolveDev(nodeId) {
+    const n = nodes.value.find(x => x.id === nodeId)
+    if (!n) return null
+    if (n.is_aggregate) {
+      const firstId = (n.aggregate_device_ids || [])[0]
+      return deviceMap.value[firstId]
+    }
+    return deviceMap.value[n.device_id]
+  }
   for (const n of nodes.value) nodeDevMap[n.id] = deviceMap.value[n.device_id]
   let lkIdx = 0
   for (const lk of links.value) {
-    const fromDev = nodeDevMap[lk.from_node_id]
-    const toDev = nodeDevMap[lk.to_node_id]
+    const fromDev = resolveDev(lk.from_node_id)
+    const toDev = resolveDev(lk.to_node_id)
     let linkStatus
     if (demoMode.value) {
       linkStatus = DEMO_STATUSES[lkIdx % DEMO_STATUSES.length]
@@ -305,8 +394,8 @@ function renderToGraph() {
 
     graph.addEdge({
       id: `edge-${lk.id}`,
-      source: { cell: `node-${lk.from_node_id}` },
-      target: { cell: `node-${lk.to_node_id}` },
+      source: { cell: resolveNodeKey(lk.from_node_id) },
+      target: { cell: resolveNodeKey(lk.to_node_id) },
       // 不指定 router/connector/vertices → X6 默认直线, 节点移动时自动从边缘重算
       attrs: {
         line: {
@@ -503,6 +592,11 @@ onUnmounted(() => {
   50%      { stroke-width: 4;   stroke: #fb7185; stroke-opacity: 0.5; }
 }
 .topo-node-body.topo-status-offline { opacity: 0.6; }
+
+/* T5 聚合节点: stroke 加粗 + 实线 (区别于单设备) */
+.topo-node-body.topo-node-aggregate {
+  stroke-width: 2.5 !important;
+}
 
 /* === 链路流光 (T4.3 单线版) ===
    dashoffset 0 → -20 一个方向, 不区分上下行

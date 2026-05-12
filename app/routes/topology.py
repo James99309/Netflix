@@ -92,6 +92,7 @@ def auto_layout(project_id):
     except (TypeError, ValueError):
         level = 1
     parent_node_id = body.get('parent_node_id')
+    compact = bool(body.get('compact', True))  # T5: 默认紧凑 (同列多设备聚合)
 
     if level == 2:
         return _auto_layout_level2(project_id, parent_node_id)
@@ -153,19 +154,43 @@ def auto_layout(project_id):
 
             col_x = START_X + col_idx * COL_WIDTH
             first_node = None
-            for d_idx, dev in enumerate(devices):
-                node = TopologyNode(
+            if compact and len(devices) > 1:
+                # T5: 多设备聚合成 1 个节点 (device_id=None + aggregate_device_ids 存成员)
+                # 例外: 近端机不聚合 (T3 需要双击进二级)
+                if col_type == '近端机':
+                    do_aggregate = False
+                else:
+                    do_aggregate = True
+            else:
+                do_aggregate = False
+
+            if do_aggregate:
+                agg = TopologyNode(
                     canvas_id=canvas.id,
-                    device_id=dev.id,
+                    device_id=None,
                     grid_x=col_x,
-                    grid_y=lane_y_base + d_idx * ROW_SPACING,
-                    is_aggregate=False,
-                    collapsed=False,
+                    grid_y=lane_y_base,
+                    is_aggregate=True,
+                    aggregate_device_ids=[d.id for d in devices],
+                    collapsed=True,
                 )
-                db.session.add(node)
-                if d_idx == 0:
-                    first_node = node
+                db.session.add(agg)
+                first_node = agg
                 summary['nodes'] += 1
+            else:
+                for d_idx, dev in enumerate(devices):
+                    node = TopologyNode(
+                        canvas_id=canvas.id,
+                        device_id=dev.id,
+                        grid_x=col_x,
+                        grid_y=lane_y_base + d_idx * ROW_SPACING,
+                        is_aggregate=False,
+                        collapsed=False,
+                    )
+                    db.session.add(node)
+                    if d_idx == 0:
+                        first_node = node
+                    summary['nodes'] += 1
 
             db.session.flush()  # 拿 node id
 
