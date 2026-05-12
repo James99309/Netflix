@@ -281,13 +281,9 @@ function renderToGraph() {
       data: { dbId: n.id, deviceId: n.device_id, typeName, statusKey },
     })
   }
-  // 连线 (T4.1: 上下行双向流光 + 4 级状态色; T4.2: 两根边用 vertices 错开)
+  // 连线 (T4.3: 单根直线 + 双向箭头 + 流光; 节点移动 X6 自动重算路径)
   const nodeDevMap = {}
-  const nodePosMap = {}  // node id → 中心点 (用于算 vertices)
-  for (const n of nodes.value) {
-    nodeDevMap[n.id] = deviceMap.value[n.device_id]
-    nodePosMap[n.id] = { cx: n.grid_x + 48, cy: n.grid_y + 24 }  // 节点 96×48 中心
-  }
+  for (const n of nodes.value) nodeDevMap[n.id] = deviceMap.value[n.device_id]
   let lkIdx = 0
   for (const lk of links.value) {
     const fromDev = nodeDevMap[lk.from_node_id]
@@ -299,62 +295,30 @@ function renderToGraph() {
       linkStatus = linkStatusKey(fromDev, toDev)
     }
     lkIdx++
-    // T4.2: 两根边各加一个中点 vertex, 垂直错开 8px 让它们视觉分开
-    const sp = nodePosMap[lk.from_node_id]
-    const tp = nodePosMap[lk.to_node_id]
-    const mx = (sp.cx + tp.cx) / 2
-    const my = (sp.cy + tp.cy) / 2
-    // 法线方向偏移 (避免完全水平时上下叠)
-    const dx = tp.cx - sp.cx, dy = tp.cy - sp.cy
-    const len = Math.max(1, Math.hypot(dx, dy))
-    const nx = -dy / len, ny = dx / len  // 法线
-    const OFFSET = 7
-    const downV = { x: mx + nx * OFFSET, y: my + ny * OFFSET }
-    const upV   = { x: mx - nx * OFFSET, y: my - ny * OFFSET }
-    // 状态 → 配色: 下行 / 上行 (plan §6.5)
-    // normal: 蓝 + 青; link_alarm: 双向黄; critical: 双向红; offline: 双向灰
+    // 状态 → 配色 (plan §6.5 单线版)
     const palette = {
-      normal:     { down: '#3b82f6', up: '#06b6d4', dasharray: '6 4', width: 1.5 },
-      link_alarm: { down: '#fbbf24', up: '#f59e0b', dasharray: '6 4', width: 2 },
-      critical:   { down: '#ef4444', up: '#dc2626', dasharray: '6 4', width: 2.5 },
-      offline:    { down: '#64748b', up: '#64748b', dasharray: '4 4', width: 1.5 },
-    }[linkStatus] || { down: '#06b6d4', up: '#06b6d4', dasharray: '6 4', width: 1.5 }
+      normal:     { color: '#06b6d4', dasharray: '6 4', width: 1.5 },
+      link_alarm: { color: '#f59e0b', dasharray: '6 4', width: 2 },
+      critical:   { color: '#ef4444', dasharray: '6 4', width: 2.5 },
+      offline:    { color: '#64748b', dasharray: '4 4', width: 1.5 },
+    }[linkStatus] || { color: '#06b6d4', dasharray: '6 4', width: 1.5 }
 
-    // 下行: from → to, 中点偏一侧
     graph.addEdge({
-      id: `edge-${lk.id}-down`,
+      id: `edge-${lk.id}`,
       source: { cell: `node-${lk.from_node_id}` },
       target: { cell: `node-${lk.to_node_id}` },
-      vertices: [downV],
-      connector: { name: 'smooth' },
+      // 不指定 router/connector/vertices → X6 默认直线, 节点移动时自动从边缘重算
       attrs: {
         line: {
-          stroke: palette.down,
+          stroke: palette.color,
           strokeWidth: palette.width,
           strokeDasharray: palette.dasharray,
-          targetMarker: { name: 'classic', size: 7 },
-          class: `topo-link topo-link-${linkStatus} topo-link-down`,
+          sourceMarker: { name: 'classic', size: 6 },  // 双端箭头表示双向
+          targetMarker: { name: 'classic', size: 6 },
+          class: `topo-link topo-link-${linkStatus}`,
         },
       },
-      data: { dbId: lk.id, direction: 'down', linkStatus },
-    })
-    // 上行: to → from, 中点偏另一侧
-    graph.addEdge({
-      id: `edge-${lk.id}-up`,
-      source: { cell: `node-${lk.to_node_id}` },
-      target: { cell: `node-${lk.from_node_id}` },
-      vertices: [upV],
-      connector: { name: 'smooth' },
-      attrs: {
-        line: {
-          stroke: palette.up,
-          strokeWidth: palette.width,
-          strokeDasharray: palette.dasharray,
-          targetMarker: { name: 'classic', size: 7 },
-          class: `topo-link topo-link-${linkStatus} topo-link-up`,
-        },
-      },
-      data: { dbId: lk.id, direction: 'up', linkStatus },
+      data: { dbId: lk.id, linkStatus },
     })
   }
   // 适配视野
@@ -540,39 +504,22 @@ onUnmounted(() => {
 }
 .topo-node-body.topo-status-offline { opacity: 0.6; }
 
-/* === 链路流光 ===
-   下行 (down): dashoffset 0 → -20 (正向流动)
-   上行 (up):   dashoffset 0 → +20 (反向流动)
+/* === 链路流光 (T4.3 单线版) ===
+   dashoffset 0 → -20 一个方向, 不区分上下行
 */
-@keyframes topo-flow-down {
+@keyframes topo-flow {
   from { stroke-dashoffset: 0; }
   to   { stroke-dashoffset: -20; }
 }
-@keyframes topo-flow-up {
-  from { stroke-dashoffset: 0; }
-  to   { stroke-dashoffset: 20; }
-}
-
-/* 正常: 1.4s 周期 (plan §6.5 1.0x) */
-.topo-link.topo-link-normal.topo-link-down { animation: topo-flow-down 1.4s linear infinite; }
-.topo-link.topo-link-normal.topo-link-up   { animation: topo-flow-up   1.4s linear infinite; }
-
-/* 链路告警 (驻波比/链路异常): 2.8s 周期 (plan §6.5 0.5x, 慢) */
-.topo-link.topo-link-link_alarm.topo-link-down { animation: topo-flow-down 2.8s linear infinite; }
-.topo-link.topo-link-link_alarm.topo-link-up   { animation: topo-flow-up   2.8s linear infinite; }
-
-/* 严重告警: 0.7s 周期 (plan §6.5 2.0x, 快) + stroke 抖动 */
-.topo-link.topo-link-critical.topo-link-down {
-  animation: topo-flow-down 0.7s linear infinite, topo-shake-stroke 0.4s ease-in-out infinite;
-}
-.topo-link.topo-link-critical.topo-link-up {
-  animation: topo-flow-up   0.7s linear infinite, topo-shake-stroke 0.4s ease-in-out infinite;
+.topo-link.topo-link-normal     { animation: topo-flow 1.4s linear infinite; }
+.topo-link.topo-link-link_alarm { animation: topo-flow 2.8s linear infinite; }
+.topo-link.topo-link-critical {
+  animation: topo-flow 0.7s linear infinite, topo-shake-stroke 0.4s ease-in-out infinite;
 }
 @keyframes topo-shake-stroke {
   0%, 100% { stroke-width: 2.5; }
   50%      { stroke-width: 3.5; }
 }
-
 /* 离线: 虚线静止, 不动画 */
 .topo-link.topo-link-offline {
   stroke-opacity: 0.5;
