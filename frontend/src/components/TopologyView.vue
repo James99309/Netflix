@@ -183,6 +183,15 @@ function nodeStatusKey(device) {
   return 'offline'
 }
 
+// T4: 链路状态推断 — 任一端离线→offline / 任一端告警→alarm / 否则 online
+function linkStatusKey(fromDev, toDev) {
+  const f = nodeStatusKey(fromDev)
+  const t = nodeStatusKey(toDev)
+  if (f === 'alarm' || t === 'alarm') return 'alarm'
+  if (f === 'offline' || t === 'offline') return 'offline'
+  return 'online'
+}
+
 // 把 nodes + links 同步到 X6
 function renderToGraph() {
   if (!graph) return
@@ -209,6 +218,7 @@ function renderToGraph() {
           strokeWidth: 1.5,
           rx: 8,
           ry: 8,
+          class: `topo-node-body topo-status-${statusKey}`,  // T4: 状态环 CSS 类
         },
         label: {
           text: `${style.label} · ${labelName}`,
@@ -220,20 +230,31 @@ function renderToGraph() {
       data: { dbId: n.id, deviceId: n.device_id, typeName, statusKey },
     })
   }
-  // 连线
+  // 连线 (T4: 加流光线 + 状态色)
+  // 先建 node_id → device_id 索引, 用于查端点状态
+  const nodeDevMap = {}
+  for (const n of nodes.value) nodeDevMap[n.id] = deviceMap.value[n.device_id]
   for (const lk of links.value) {
+    const fromDev = nodeDevMap[lk.from_node_id]
+    const toDev = nodeDevMap[lk.to_node_id]
+    const linkStatus = linkStatusKey(fromDev, toDev)
+    const lineColor = linkStatus === 'alarm' ? '#ef4444'
+                    : linkStatus === 'offline' ? '#64748b'
+                    : '#06b6d4'
     graph.addEdge({
       id: `edge-${lk.id}`,
       source: { cell: `node-${lk.from_node_id}` },
       target: { cell: `node-${lk.to_node_id}` },
       attrs: {
         line: {
-          stroke: '#06b6d4',
-          strokeWidth: 1.5,
+          stroke: lineColor,
+          strokeWidth: linkStatus === 'alarm' ? 2 : 1.5,
+          strokeDasharray: linkStatus === 'offline' ? '4 4' : '6 4',
           targetMarker: { name: 'classic', size: 8 },
+          class: `topo-link topo-link-${linkStatus}`,  // T4: 流光 CSS 类
         },
       },
-      data: { dbId: lk.id },
+      data: { dbId: lk.id, linkStatus },
     })
   }
   // 适配视野
@@ -388,4 +409,36 @@ onUnmounted(() => {
 
 .fade-enter-active, .fade-leave-active { transition: opacity 0.3s ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
+</style>
+
+<!-- T4: X6 SVG 元素的全局 class (scoped 选不到 X6 内部 path/rect) -->
+<style>
+/* 节点状态环动画 — 告警时呼吸闪 */
+.topo-node-body.topo-status-alarm {
+  animation: topo-pulse-alarm 1.2s ease-in-out infinite;
+}
+@keyframes topo-pulse-alarm {
+  0%, 100% { stroke-width: 1.5; stroke-opacity: 1; }
+  50%      { stroke-width: 3.5; stroke-opacity: 0.7; }
+}
+.topo-node-body.topo-status-offline { opacity: 0.65; }
+
+/* 连线流光: 用 stroke-dashoffset 动画 */
+.topo-link.topo-link-online {
+  animation: topo-flow-online 1.4s linear infinite;
+}
+.topo-link.topo-link-alarm {
+  animation: topo-flow-alarm 0.6s linear infinite;
+}
+.topo-link.topo-link-offline {
+  /* 离线: 虚线静止, 不动画 */
+}
+@keyframes topo-flow-online {
+  from { stroke-dashoffset: 0; }
+  to   { stroke-dashoffset: -20; }   /* dasharray 6 4 → 周期 10, 移 -20 = 2 周期 */
+}
+@keyframes topo-flow-alarm {
+  from { stroke-dashoffset: 0; }
+  to   { stroke-dashoffset: -20; }
+}
 </style>
