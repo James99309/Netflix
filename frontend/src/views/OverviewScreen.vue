@@ -269,7 +269,9 @@ const projectId = computed(() => Number(route.query.project_id) || null)
 // Sprint 3 T1: 地图状态
 const mapEl = ref(null)
 let map = null
-const polygons = []
+let loca = null               // T4b: Loca.Container
+let polygonLayer = null       // T4b: Loca.PolygonLayer (3D 拔起光幕)
+let geoSource = null          // T4b: Loca.GeoJSONSource
 const markers = []
 const areas = ref([])
 const mapLoading = ref(false)
@@ -458,12 +460,13 @@ const healthScoreDisplay = computed(() => {
 })
 
 // 告警严重度 → polygon 配色
+// T4b: Loca PolygonLayer 颜色 - top(顶面亮) / sideTop(侧顶亮) / sideBottom(侧底暗) 三色渐变出光幕感
 const SEVERITY_STYLE = {
-  critical: { fillColor: '#ef4444', strokeColor: '#dc2626', opacity: 0.45 },
-  high:     { fillColor: '#f59e0b', strokeColor: '#d97706', opacity: 0.4 },
-  medium:   { fillColor: '#eab308', strokeColor: '#ca8a04', opacity: 0.35 },
-  low:      { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.3 },
-  normal:   { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.25 },
+  critical: { top: '#ef4444', sideTop: '#ef4444', sideBottom: '#7f1d1d', alpha: 0.85 },
+  high:     { top: '#f59e0b', sideTop: '#f59e0b', sideBottom: '#7c2d12', alpha: 0.80 },
+  medium:   { top: '#eab308', sideTop: '#eab308', sideBottom: '#713f12', alpha: 0.75 },
+  low:      { top: '#06b6d4', sideTop: '#06b6d4', sideBottom: '#164e63', alpha: 0.70 },
+  normal:   { top: '#06b6d4', sideTop: '#06b6d4', sideBottom: '#0c4a6e', alpha: 0.55 },
 }
 const projectName = ref('')
 const mode = ref('map')
@@ -584,9 +587,9 @@ async function loadProjectHealth() {
 }
 
 async function initMapWhenReady() {
-  // AMap script 已在 index.html 加载, 但可能未 ready, polling 检测
-  for (let i = 0; i < 50; i++) {
-    if (window.AMap && window.AMap.Map) break
+  // AMap + Loca scripts 已在 index.html 加载, polling 等就绪
+  for (let i = 0; i < 80; i++) {
+    if (window.AMap && window.AMap.Map && window.Loca && window.Loca.Container) break
     await new Promise(r => setTimeout(r, 100))
   }
   if (!window.AMap || !window.AMap.Map) {
@@ -594,6 +597,9 @@ async function initMapWhenReady() {
     return
   }
   initMap()
+  if (!window.Loca || !window.Loca.Container) {
+    console.warn('Loca SDK 未就绪, 降级为 AMap.Polygon')
+  }
   await loadAreas()
   drawAreas()
 }
@@ -602,14 +608,18 @@ function initMap() {
   if (!mapEl.value || map) return
   map = new window.AMap.Map(mapEl.value, {
     viewMode: '3D',
-    pitch: 20,           // T3e: 减小到 20 (原 45 导致顶部蓝天明显)
+    pitch: 35,           // T4b: 拉到 35° 让 3D 拔起墙更明显 (原 20°)
     pitchEnable: true,
     rotateEnable: true,
     zoom: 16,
     center: [121.473701, 31.230416],
     mapStyle: 'amap://styles/dark',
-    skyColor: '#0a0e1a', // T3e: 天空背景跟主题对齐 (如不支持则忽略)
+    skyColor: '#0a0e1a',
   })
+  // T4b: 创建 Loca 容器 (在 map 之后)
+  if (window.Loca && window.Loca.Container) {
+    loca = new window.Loca.Container({ map })
+  }
 }
 
 async function loadAreas() {
@@ -628,58 +638,109 @@ async function loadAreas() {
 
 function drawAreas() {
   if (!map || !window.AMap) return
-  // 清旧
-  for (const p of polygons) map.remove(p)
+  // 清旧 markers (label)
   for (const m of markers) map.remove(m)
-  polygons.length = 0; markers.length = 0
+  markers.length = 0
 
+  // T4b: 构建 GeoJSON FeatureCollection (Loca PolygonLayer 数据源)
+  const features = []
   for (const a of areas.value) {
     if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
     const style = SEVERITY_STYLE[a.alarm_severity] || SEVERITY_STYLE.normal
-    const poly = new window.AMap.Polygon({
-      path: a.boundary_polygon,
-      strokeColor: style.strokeColor,
-      strokeWeight: 2,
-      strokeOpacity: 0.9,
-      fillColor: style.fillColor,
-      fillOpacity: style.opacity,
-      cursor: 'pointer',
+    features.push({
+      type: 'Feature',
+      properties: {
+        id: a.id,
+        name: a.name,
+        severity: a.alarm_severity,
+        top: style.top,
+        sideTop: style.sideTop,
+        sideBottom: style.sideBottom,
+        alpha: style.alpha,
+      },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [a.boundary_polygon.map(p => Array.isArray(p) ? p : [p.lng, p.lat])],
+      },
     })
-    map.add(poly)
-    polygons.push(poly)
 
-    // 区域名 marker (顶部)
+    // 区域名 marker (顶部, 不变)
     const sevLabel = a.alarm_severity === 'normal' ? '' : `<span class="sev-dot ${a.alarm_severity}"></span>`
-    const m = new window.AMap.Marker({
+    const mk = new window.AMap.Marker({
       position: [a.center_lng, a.center_lat],
       offset: new window.AMap.Pixel(-60, -16),
       content: `<div class="area-label">${sevLabel}<span class="name">${a.name}</span></div>`,
     })
-    map.add(m)
-    markers.push(m)
+    map.add(mk)
+    markers.push(mk)
   }
 
-  // setFitView 到全部 polygon (T3c: 右侧面板占住时给地图留左半)
+  // T4b: Loca 路径 - GeoJSONSource + PolygonLayer
+  if (loca && window.Loca) {
+    if (polygonLayer) {
+      loca.remove(polygonLayer)
+      try { polygonLayer.destroy() } catch (_) {}
+      polygonLayer = null
+    }
+    geoSource = new window.Loca.GeoJSONSource({
+      data: { type: 'FeatureCollection', features },
+    })
+    polygonLayer = new window.Loca.PolygonLayer({
+      zIndex: 110,
+      shininess: 10,
+      hasSide: true,
+      cullface: 'back',
+      acceptLight: true,
+    })
+    polygonLayer.setSource(geoSource)
+    polygonLayer.setStyle({
+      topColor: (_, f) => f.properties.top,
+      sideTopColor: (_, f) => f.properties.sideTop,
+      sideBottomColor: (_, f) => f.properties.sideBottom,
+      altitude: (_, f) => {
+        const sev = f.properties.severity
+        if (sev === 'critical') return 80
+        if (sev === 'high') return 60
+        if (sev === 'medium') return 45
+        return 30
+      },
+    })
+    loca.add(polygonLayer)
+  } else if (window.AMap) {
+    // 降级: Loca 未就绪用 AMap.Polygon (无 3D 光幕)
+    for (const a of areas.value) {
+      if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
+      const s = SEVERITY_STYLE[a.alarm_severity] || SEVERITY_STYLE.normal
+      const poly = new window.AMap.Polygon({
+        path: a.boundary_polygon,
+        strokeColor: s.top, strokeWeight: 2, strokeOpacity: 0.9,
+        fillColor: s.top, fillOpacity: s.alpha * 0.5,
+      })
+      map.add(poly)
+    }
+  }
+
   fitMapToAreas()
 }
 
 function fitMapToAreas() {
-  if (!map || polygons.length === 0) return
+  if (!map || !areas.value?.length) return
   // T3h: 不再用 setFitView (它会立即改变视角导致"跳一下"), 自己算 zoom + center 一次性 setZoomAndCenter
+  // T4b: bbox 从 areas.value[].boundary_polygon 直接读 (Loca PolygonLayer 没 getPath API)
   const W = window.innerWidth
   const H = window.innerHeight
   const rightCover = panelOpen.value ? Math.round(W * 0.5) : 0
   const leftCover = 72  // 模式切换栏: 56 + 16
   const padding = 60
 
-  // 1. 计算所有 polygon 的 bounding box (经纬度)
+  // 1. 计算所有 area 的 bounding box (经纬度)
   let minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity
-  for (const poly of polygons) {
-    const path = poly.getPath()
-    for (const p of path) {
-      const lng = p?.lng !== undefined ? p.lng : (Array.isArray(p) ? p[0] : null)
-      const lat = p?.lat !== undefined ? p.lat : (Array.isArray(p) ? p[1] : null)
-      if (lng === null || lat === null) continue
+  for (const a of areas.value) {
+    if (!Array.isArray(a.boundary_polygon)) continue
+    for (const p of a.boundary_polygon) {
+      const lng = Array.isArray(p) ? p[0] : p?.lng
+      const lat = Array.isArray(p) ? p[1] : p?.lat
+      if (lng == null || lat == null) continue
       if (lng < minLng) minLng = lng
       if (lng > maxLng) maxLng = lng
       if (lat < minLat) minLat = lat
@@ -770,6 +831,9 @@ onUnmounted(() => {
   if (nowTimer) clearInterval(nowTimer)
   if (refreshTimer) clearInterval(refreshTimer)  // T4a
   delete window.__nfBigScreenLock
+  // T4b: 销毁 Loca 资源
+  if (polygonLayer) { try { polygonLayer.destroy() } catch (_) {}; polygonLayer = null }
+  if (loca) { try { loca.destroy() } catch (_) {}; loca = null }
   if (map) { map.destroy(); map = null }
 })
 </script>

@@ -210,3 +210,26 @@
 - Playwright 大屏 → 5 卡渲染 (当前数据多为 0, DB 现状符合)
 
 **回退**: cp /tmp/health.py.bak → app/routes/health.py 重启即可
+
+## 2026-05-12 12:05 — Sprint 3 C: Loca PolygonLayer 3D 区域光幕
+
+**改动**:
+- frontend/index.html 新增 `<script src='https://webapi.amap.com/loca?v=2.0.0&key=...'>` (同 AMap key)
+- OverviewScreen.vue:
+  - SEVERITY_STYLE 重构: top/sideTop/sideBottom 三色用于 3D 渐变
+  - map pitch 20° → 35° 让 3D 拔起墙更明显
+  - initMap 后创建 `loca = new Loca.Container({ map })`
+  - drawAreas 用 GeoJSONSource + Loca.PolygonLayer 替换 AMap.Polygon
+  - altitude 按 severity 阶梯: critical=80m / high=60 / medium=45 / 其他=30
+  - 降级路径保留: Loca SDK 未就绪自动回到 AMap.Polygon
+  - fitMapToAreas 改从 areas.value[].boundary_polygon 直接读 bbox (Loca 没 getPath API)
+  - polygons 全局数组移除, markers 数组保留 (顶部 label 仍 AMap.Marker)
+  - onUnmounted 销毁 polygonLayer + loca
+
+**部署**: scp + build dist + docker cp + md5 三方一致 12dfd39…
+
+**验证**:
+- window.Loca / Loca.Container / Loca.PolygonLayer 全部就绪
+- Playwright 截图: 3D 拔起墙体明显, 顶亮底暗渐变, normal severity 全 cyan
+
+**回退**: index.html 删 loca script + OverviewScreen.vue git revert
