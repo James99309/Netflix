@@ -132,20 +132,21 @@ function initGraph() {
     // T2.2: 不要 Snapline plugin (它会吸附到其他节点边缘造成"跳")
   })
 
-  // T2.2: 拖动开始 → 节点浮起 (置顶 + 投影 + 亮边)
+  // T2.2: 拖动开始 → 节点浮起 (置顶 + 投影 + 亮边); T5.1: 同时启动长按计时
   graph.on('node:mousedown', ({ node }) => {
     node.toFront()
     node.attr('body/filter', 'drop-shadow(0 8px 20px rgba(6,182,212,0.55))')
     node.attr('body/strokeWidth', 2.5)
     node.attr('body/opacity', 1)
-    // 记录原 strokeWidth 留给 mouseup 还原
     node.prop('_dragOrigStroke', 1.5)
+    startLongPress(node)
   })
 
-  // T2.2: 拖动结束 → 落到最近 grid + 恢复样式
+  // T2.2: 拖动结束 → 落到最近 grid + 恢复样式; T5.1: 取消长按计时
   graph.on('node:mouseup', ({ node }) => {
     node.attr('body/filter', 'none')
     node.attr('body/strokeWidth', node.prop('_dragOrigStroke') ?? 1.5)
+    cancelLongPress()
     // snap to grid
     const pos = node.position()
     const sx = Math.round(pos.x / GRID_SIZE) * GRID_SIZE
@@ -155,28 +156,66 @@ function initGraph() {
     }
   })
 
-  // 双击事件: T5 聚合节点 toggle 展开/折叠; T3 近端机进二级
+  // T5.1: 节点位置变化 (用户在拖动) → 取消长按计时
+  graph.on('node:change:position', ({ node, options }) => {
+    // 仅在用户操作时取消 (排除程序设置 silent)
+    if (options?.ui !== false) cancelLongPress()
+  })
+
+  // 双击只用于近端机进二级 (T5.1: 聚合 toggle 改长按 2s)
   graph.on('node:dblclick', ({ node }) => {
+    if (level.value !== 1) return
     const data = node.getData() || {}
-    if (data.isAggregate) {
-      // T5: 折叠聚合 → 展开
-      expandedAggregates.value.add(data.dbId)
-      renderToGraph()
-      return
-    }
-    if (data.isAggregateMember) {
-      // T5: 展开成员 → 折叠回聚合 (找父聚合 id)
-      // 节点 id 形如 node-{aggId}-m{i}, 解析
-      const m = String(node.id).match(/^node-(\d+)-m\d+$/)
-      if (m) {
-        expandedAggregates.value.delete(Number(m[1]))
-        renderToGraph()
-      }
-      return
-    }
-    if (level.value !== 1) return  // 二级不支持继续下钻
+    if (data.isAggregate || data.isAggregateMember) return  // 聚合相关走长按
     drillDown(data)
   })
+}
+
+// T5.1: 长按 2s 触发聚合 toggle
+const LONG_PRESS_MS = 2000
+let longPressTimer = null
+let longPressNode = null
+function startLongPress(node) {
+  cancelLongPress()
+  longPressNode = node
+  // 加 CSS class 触发"按住中"动画 (2s 进度环)
+  const data = node.getData() || {}
+  if (data.isAggregate || data.isAggregateMember) {
+    node.attr('body/class', `topo-node-body topo-status-${data.statusKey || 'online'} topo-longpress`)
+  }
+  longPressTimer = setTimeout(() => {
+    if (longPressNode === node) handleLongPress(node)
+    longPressTimer = null
+    longPressNode = null
+  }, LONG_PRESS_MS)
+}
+function cancelLongPress() {
+  if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null }
+  if (longPressNode) {
+    // 还原 class (去掉 topo-longpress)
+    const data = longPressNode.getData() || {}
+    const base = data.isAggregate
+      ? `topo-node-body topo-node-aggregate topo-status-${data.statusKey || 'online'}`
+      : `topo-node-body topo-status-${data.statusKey || 'online'}`
+    longPressNode.attr('body/class', base)
+  }
+  longPressNode = null
+}
+function handleLongPress(node) {
+  const data = node.getData() || {}
+  if (data.isAggregate) {
+    // 折叠 → 展开
+    expandedAggregates.value.add(data.dbId)
+    renderToGraph()
+  } else if (data.isAggregateMember) {
+    // 展开成员 → 折叠回 (解析父聚合 id)
+    const m = String(node.id).match(/^node-(\d+)-m\d+$/)
+    if (m) {
+      expandedAggregates.value.delete(Number(m[1]))
+      renderToGraph()
+    }
+  }
+  // 单设备节点长按: 无行为
 }
 
 function zoomToFit() {
@@ -596,6 +635,15 @@ onUnmounted(() => {
 /* T5 聚合节点: stroke 加粗 + 实线 (区别于单设备) */
 .topo-node-body.topo-node-aggregate {
   stroke-width: 2.5 !important;
+}
+
+/* T5.1 长按 2s 视觉反馈: stroke 缓慢变粗 + 亮度脉冲 */
+.topo-node-body.topo-longpress {
+  animation: topo-longpress-progress 2s linear forwards;
+}
+@keyframes topo-longpress-progress {
+  0%   { stroke-width: 1.5; stroke-opacity: 1; }
+  100% { stroke-width: 5;   stroke-opacity: 0.85; }
 }
 
 /* === 链路流光 (T4.3 单线版) ===

@@ -154,15 +154,8 @@ def auto_layout(project_id):
 
             col_x = START_X + col_idx * COL_WIDTH
             first_node = None
-            if compact and len(devices) > 1:
-                # T5: 多设备聚合成 1 个节点 (device_id=None + aggregate_device_ids 存成员)
-                # 例外: 近端机不聚合 (T3 需要双击进二级)
-                if col_type == '近端机':
-                    do_aggregate = False
-                else:
-                    do_aggregate = True
-            else:
-                do_aggregate = False
+            # T5.1: 所有列都参与聚合 (近端机也聚合, 长按 2s 展开后双击单节点进二级)
+            do_aggregate = compact and len(devices) > 1
 
             if do_aggregate:
                 agg = TopologyNode(
