@@ -119,13 +119,13 @@ function initGraph() {
       args: { color: 'rgba(255,255,255,0.06)', thickness: 1 },
     },
     background: { color: '#0a1228' },
-    panning: { enabled: true, modifiers: ['ctrl'] },
+    panning: { enabled: true },  // T5.2: 空白处直接拖动平移 (无需 ctrl)
     mousewheel: {
       enabled: true,
       zoomAtMousePosition: true,
-      modifiers: ['shift'],
       minScale: 0.3,
       maxScale: 3,
+      // T5.2: 直接滚轮缩放 (无需 shift)
     },
     connecting: { allowBlank: false, allowLoop: false, allowMulti: false },
     translating: { restrict: false },
@@ -171,8 +171,8 @@ function initGraph() {
   })
 }
 
-// T5.1: 长按 2s 触发聚合 toggle
-const LONG_PRESS_MS = 2000
+// T5.1: 长按触发聚合 toggle
+const LONG_PRESS_MS = 1000
 let longPressTimer = null
 let longPressNode = null
 function startLongPress(node) {
@@ -348,9 +348,10 @@ function renderToGraph() {
       const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
 
       if (expandedAggregates.value.has(n.id)) {
-        // 展开: N 个 device 节点纵向排
+        // 展开: N 个 device 节点纵向排; m0 占聚合节点原位置, 保证第一行不变
+        // 不同列展开数量可能不同, 但各列互不影响, 永远向下延伸
         memberDevs.forEach((dev, i) => {
-          addDeviceNode(`node-${n.id}-m${i}`, dev, n.grid_x, n.grid_y + i * 64)
+          addDeviceNode(`node-${n.id}-m${i}`, dev, n.grid_x, n.grid_y + i * 56)
         })
       } else {
         // 折叠: 1 个聚合节点 + ×N 角标
@@ -637,13 +638,21 @@ onUnmounted(() => {
   stroke-width: 2.5 !important;
 }
 
-/* T5.1 长按 2s 视觉反馈: stroke 缓慢变粗 + 亮度脉冲 */
+/* T5.2 长按 1s 视觉反馈: 一段亮色沿边框走一圈 (进度条感觉)
+   节点 96×48, 周长 ≈ 288, rx 8 圆角忽略;
+   stroke-dasharray = 一段 48px 亮 + 240px 透明, stroke-dashoffset 288 → 0 走一圈
+*/
 .topo-node-body.topo-longpress {
-  animation: topo-longpress-progress 2s linear forwards;
+  stroke: #06b6d4 !important;
+  stroke-width: 3 !important;
+  stroke-dasharray: 48 240;
+  stroke-dashoffset: 288;
+  animation: topo-longpress-walk 1s linear forwards;
+  filter: drop-shadow(0 0 8px rgba(6,182,212,0.6));
 }
-@keyframes topo-longpress-progress {
-  0%   { stroke-width: 1.5; stroke-opacity: 1; }
-  100% { stroke-width: 5;   stroke-opacity: 0.85; }
+@keyframes topo-longpress-walk {
+  from { stroke-dashoffset: 288; }
+  to   { stroke-dashoffset: 0; }
 }
 
 /* === 链路流光 (T4.3 单线版) ===
