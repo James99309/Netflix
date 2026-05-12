@@ -115,11 +115,14 @@ def auto_layout(project_id):
                .filter(System.project_id == project_id, System.deleted_at.is_(None))
                .order_by(System.sort_order, System.id)
                .all())
+    # T3 修正: 末尾追加 '未分配系统' 虚拟泳道 (system_id IS NULL 的设备走这里)
+    # None 代表无 system 归属, 让历史/测试设备也能上画布
+    system_lanes = list(systems) + [None]
 
     sys_count = 0  # 用于跨频合路器 y 基线
     summary = {'systems': 0, 'nodes': 0, 'links': 0, 'cross_band': 0}
 
-    for sys_idx, system in enumerate(systems):
+    for sys_idx, system in enumerate(system_lanes):
         lane_y_base = START_Y + sys_idx * LANE_HEIGHT
         prev_col_first_node = None
 
@@ -131,10 +134,13 @@ def auto_layout(project_id):
                  .join(ProductType, ProductType.id == Device.device_type_id)
                  .filter(
                      Device.project_id == project_id,
-                     Device.system_id == system.id,
                      Device.deleted_at.is_(None),
                      ProductType.product_type == col_type,
                  ))
+            if system is None:
+                q = q.filter(Device.system_id.is_(None))
+            else:
+                q = q.filter(Device.system_id == system.id)
             if sub_type:
                 q = q.filter(ProductType.sub_type == sub_type)
             elif col_type == '合路器':
@@ -282,17 +288,19 @@ def _auto_layout_level2(project_id, parent_node_id):
     db.session.flush()
     summary['nodes'] += 1
 
-    # 2) 同 system 远端机
-    far_ends = (db.session.query(Device)
-                .join(ProductType, ProductType.id == Device.device_type_id)
-                .filter(
-                    Device.project_id == project_id,
-                    Device.system_id == parent_device.system_id,
-                    Device.deleted_at.is_(None),
-                    ProductType.product_type == '远端机',
-                )
-                .order_by(Device.sort_order, Device.id)
-                .all())
+    # 2) 同 system 远端机 (system_id IS NULL 时也走 NULL 配对)
+    q = (db.session.query(Device)
+         .join(ProductType, ProductType.id == Device.device_type_id)
+         .filter(
+             Device.project_id == project_id,
+             Device.deleted_at.is_(None),
+             ProductType.product_type == '远端机',
+         ))
+    if parent_device.system_id is None:
+        q = q.filter(Device.system_id.is_(None))
+    else:
+        q = q.filter(Device.system_id == parent_device.system_id)
+    far_ends = q.order_by(Device.sort_order, Device.id).all()
 
     for i, dev in enumerate(far_ends):
         row = i // REMOTE_COLS_PER_ROW

@@ -172,7 +172,8 @@ async function loadDevices() {
 }
 
 function deviceTypeName(device) {
-  return device?.product_type_name || device?.device_type || '设备'
+  // /api/devices 返回的字段: product_type (从 ProductType.product_type) + type (legacy)
+  return device?.product_type || device?.type || '设备'
 }
 
 function nodeStatusKey(device) {
