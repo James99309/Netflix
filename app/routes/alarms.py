@@ -9,6 +9,7 @@ from app.utils.auth import login_required, role_required
 from app.utils.comm_log_hook import log_edge_inbound
 from app.utils.data_scope import apply_project_scope
 from app.utils.notification import notify_admins
+from app.services.sse_hub import hub  # Sprint 3 F
 from app.utils.timezone_helper import (project_now, utc_naive_to_local_hour_bucket, utc_naive_to_local_day_bucket)  # Sprint -1
 
 bp = Blueprint('alarms', __name__)
@@ -296,6 +297,19 @@ def batch_report_alarms():
                           f'设备「{dev_name}」触发{code.name}',
                           ref_type='alarm', ref_id=alarm.id)
             result['inserted'] += 1
+            try:
+                pid = (dev.project_id if dev else None)
+                if pid:
+                    hub.publish(pid, 'alarm.new', {
+                        'id': alarm.id,
+                        'device_id': device_id,
+                        'device_name': dev_name,
+                        'alarm_type': alarm_type,
+                        'alarm_name': code.name,
+                        'created_at': alarm.created_at.isoformat() if alarm.created_at else None,
+                    })
+            except Exception:
+                pass
 
         elif alarm_value == 1 and existing is not None:
             existing.alarm_times += 1
@@ -340,6 +354,18 @@ def handle_alarm(aid):
         # claim: mark who is processing, keep handled_at empty until closed
         alarm.handle_note = data.get('note', '') or alarm.handle_note
     db.session.commit()
+    try:
+        from app.models.device import Device as _Dev
+        _dev = _Dev.query.get(alarm.device_id)
+        _pid = _dev.project_id if _dev else None
+        if _pid:
+            hub.publish(_pid, 'alarm.handled', {
+                'id': alarm.id,
+                'device_id': alarm.device_id,
+                'status': alarm.status,
+            })
+    except Exception:
+        pass
     return jsonify(alarm.to_dict())
 
 

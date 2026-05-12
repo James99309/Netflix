@@ -286,3 +286,27 @@
 - 落地光晕 1.8s pulse 动画, 胶囊 cyan 外发光 + 黑投影显悬浮
 
 **部署**: 7+ 轮 scp+build+docker cp 迭代, 最后 md5 5631b59b
+
+## 2026-05-12 14:25 — Sprint 3 F: SSE 实时推送
+
+**新增**:
+- app/services/sse_hub.py: 内存 pub-sub Hub (project_id 分 channel, Queue 模型)
+- app/routes/realtime.py: GET /api/realtime/stream?project_id=X&jwt=<token>
+  - text/event-stream, 15s 心跳 ping
+  - EventSource 不支持自定义 header → token 走 query (flask_jwt_extended locations=['headers','query_string'])
+- app/routes/alarms.py:
+  - batch_report_alarms: 新告警插入时 hub.publish(project_id, 'alarm.new', alarm dict)
+  - handle_alarm: commit 后 publish 'alarm.handled'
+- frontend OverviewScreen.vue:
+  - EventSource 客户端, onMounted connectSSE, onUnmounted disconnectSSE
+  - 5s 断线重连 (locked 时停)
+  - 收到 alarm.* 事件刷 activeAlarms / alarmStats / topAlarms / kpiCards
+
+**架构**: 单进程内存方案. 上多 gunicorn worker 要换 Redis pub-sub.
+
+**部署**: docker cp 4 文件 + restart + curl 验  OK
+前端 md5 9ccb967a, 后端通过 ast.parse 语法校验
+
+**待补**:
+- 设备 alarm_value=0 恢复时 publish 'alarm.cleared' (现仅 inserted 触点)
+- 后续 SSE 也用于人员位置实时推送 (待定位引擎落地)

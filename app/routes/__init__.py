@@ -31,6 +31,7 @@ def register_blueprints(app):
     from app.routes.building_markers import bp as building_markers_bp
     from app.routes.health import bp as health_bp  # Sprint 1
     from app.routes.topology import bp as topology_bp  # Sprint 4
+    from app.routes.realtime import bp as realtime_bp  # Sprint 3 F
 
     app.register_blueprint(areas_bp)
     app.register_blueprint(devices_bp)
@@ -64,3 +65,4 @@ def register_blueprints(app):
     app.register_blueprint(building_markers_bp)
     app.register_blueprint(health_bp)  # Sprint 1
     app.register_blueprint(topology_bp)  # Sprint 4
+    app.register_blueprint(realtime_bp)  # Sprint 3 F

@@ -276,6 +276,45 @@ const markers = []
 // T4c v2: 区域基准层图纸叠加 - 用 AMap.GroundImage 原生图层 (3D 视角下自动透视)
 //   存放: { areaId → { layer: AMap.GroundImage, imgUrl: blob URL } } 用于增量/清理
 const groundImages = new globalThis.Map()
+
+// Sprint 3 F (2026-05-12): SSE 实时推送
+let sse = null
+let sseRetryTimer = null
+const SSE_RETRY_MS = 5000
+
+function connectSSE() {
+  if (!projectId.value || locked.value) return
+  if (sse && sse.readyState !== 2 /* CLOSED */) return
+  const token = localStorage.getItem('netflex_token')
+  if (!token) return
+  const url = `/api/realtime/stream?project_id=${projectId.value}&jwt=${encodeURIComponent(token)}`
+  try { sse = new EventSource(url) } catch (e) { sse = null; return }
+  sse.addEventListener('ready', () => { console.log('[SSE] connected') })
+  sse.addEventListener('message', (e) => {
+    let msg
+    try { msg = JSON.parse(e.data) } catch { return }
+    if (msg.type === 'alarm.new') {
+      console.log('[SSE] alarm.new', msg.data)
+      loadActiveAlarms(); loadAlarmStats(); loadTopAlarms(); loadKpiCards()
+    } else if (msg.type === 'alarm.handled' || msg.type === 'alarm.cleared') {
+      console.log('[SSE]', msg.type, msg.data)
+      loadActiveAlarms(); loadAlarmStats()
+    }
+  })
+  sse.onerror = () => {
+    console.warn('[SSE] error, retry in 5s')
+    try { sse?.close() } catch (_) {}
+    sse = null
+    if (!sseRetryTimer && !locked.value) {
+      sseRetryTimer = setTimeout(() => { sseRetryTimer = null; connectSSE() }, SSE_RETRY_MS)
+    }
+  }
+}
+
+function disconnectSSE() {
+  if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null }
+  if (sse) { try { sse.close() } catch (_) {}; sse = null }
+}
 const areas = ref([])
 const mapLoading = ref(false)
 
@@ -879,6 +918,7 @@ onMounted(() => {
   loadTopAlarms()
   loadKpiCards()
   initMapWhenReady().then(() => loadAreaOverlays())
+  connectSSE()  // Sprint 3 F: 启动 SSE 长连接
   // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())
   window.addEventListener('resize', fitMapToAreas)
@@ -900,6 +940,7 @@ onUnmounted(() => {
   if (nowTimer) clearInterval(nowTimer)
   if (refreshTimer) clearInterval(refreshTimer)  // T4a
   delete window.__nfBigScreenLock
+  disconnectSSE()  // Sprint 3 F: 关闭 SSE
   // T4c v2: 移除 GroundImage 图层 + 释放 blob URLs
   for (const { layer, imgUrl } of groundImages.values()) {
     if (map && layer) { try { map.remove(layer) } catch (_) {} }
