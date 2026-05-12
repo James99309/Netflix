@@ -27,6 +27,13 @@ const routes = [
     meta: { title: '项目总览大屏', bigScreen: true },
   },
   {
+    // Sprint 5: 室内楼层模式 (大屏内独立路由)
+    path: '/indoor-screen',
+    name: 'IndoorView',
+    component: () => import('../views/IndoorView.vue'),
+    meta: { title: '室内楼层模式', bigScreen: true },
+  },
+  {
     path: '/',
     component: () => import('../layouts/MainLayout.vue'),
     children: [

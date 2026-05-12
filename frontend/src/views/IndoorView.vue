@@ -1,0 +1,1493 @@
+<!--
+  Sprint 5 T1 (2026-05-12): 室内楼层模式 - 三栏布局骨架.
+  路径: /indoor-screen?project_id=X[&area_id=Y][&floor_id=Z]
+
+  T1 范围:
+    - 三栏骨架 (顶部 60px + 左 20% / 中 60% / 右 20%)
+    - 1920×1080 设计基准 transform: scale 自适应 (复用 OverviewScreen 同款)
+    - 退出按钮 → 返回 /overview-screen
+    - 默认进入第一个有楼层的区域 + 第一个 is_basis 楼层
+
+  后续 T2-T7: 区域树/楼层选择/平面图/设备点位/搜索/跨层角标/告警脉冲.
+-->
+<template>
+  <!-- P1_LAYOUT_REFLOW: 全屏布局 + 室外地图背景 -->
+  <div class="indoor-screen">
+    <img v-if="bgMapUrl" :src="bgMapUrl" class="bg-map" alt="" />
+    <div class="bg-overlay"></div>
+
+    <div class="indoor-body">
+      <!-- 左栏: 搜索/退出 + 区域树 + 楼层列表 -->
+      <aside class="indoor-left">
+        <!-- P1_FIX_LEFT_HEADER: 搜索 + 退出 (無面包屑) -->
+        <div class="left-header">
+          <!-- P1_SEARCH_REBUILD: 退出在左 -->
+          <button class="lh-exit" @click="exit" title="返回大屏 (ESC)">
+            <LogOut :size="14" />
+          </button>
+          <div class="indoor-search" :class="{ active: searchOpen }">
+            <Search :size="14" class="search-icon" />
+            <input type="text" v-model="searchKw"
+                   @input="onSearchInput"
+                   @focus="searchOpen = true"
+                   @keydown.esc="closeSearchPanel"
+                   placeholder="搜索设备..." />
+            <button v-if="searchKw" class="search-clear" @click="clearSearch" title="清空">
+              <X :size="12" />
+            </button>
+            <div class="search-dropdown" v-if="searchOpen && searchKw">
+              <div v-if="searching" class="search-empty">搜索中…</div>
+              <template v-else-if="searchResults.length">
+                <div v-for="r in searchResults" :key="r.id"
+                     class="search-item"
+                     @mousedown.prevent
+                     @click="jumpToDevice(r)">
+                  <div class="search-item-cap" :style="{ '--mk-color': statusColor(r) }"></div>
+                  <div class="search-item-main">
+                    <div class="search-item-name">{{ r.name || '未命名' }}</div>
+                    <div class="search-item-meta">{{ r.floor_name || '未分楼' }}<span v-if="r.location_desc"> · {{ r.location_desc }}</span></div>
+                  </div>
+                  <div class="search-item-tag">{{ r.device_category || r.device_type || '设备' }}</div>
+                </div>
+              </template>
+              <div v-else class="search-empty">无匹配结果</div>
+            </div>
+          </div>
+        </div>
+        <div class="left-section" :class="{ collapsed: !sectionOpen.areas }">
+          <div class="left-title" @click="toggleSection('areas')">
+            <span>区域</span>
+            <ChevronDown :size="14" class="sec-toggle" :class="{ rotated: !sectionOpen.areas }" />
+          </div>
+          <div class="area-tree placeholder" v-show="sectionOpen.areas">
+            <div v-for="a in areas" :key="a.id"
+                 class="area-item" :class="{ active: currentArea?.id === a.id }"
+                 @click="selectArea(a)">
+              {{ a.name }}
+              <span class="area-meta" v-if="a.floors?.length">{{ a.floors.length }} 层</span>
+            </div>
+            <div v-if="!areas.length" class="placeholder-hint">暂无区域</div>
+          </div>
+        </div>
+        <!-- T3_USETYPE_GRID: 业态缩略图 chip 网格 -->
+        <div class="left-section" :class="{ collapsed: !sectionOpen.useType }" v-if="useTypeChips.length">
+          <div class="left-title" @click="toggleSection('useType')">
+            <span>业态</span>
+            <ChevronDown :size="14" class="sec-toggle" :class="{ rotated: !sectionOpen.useType }" />
+          </div>
+          <div class="use-type-grid" v-show="sectionOpen.useType">
+            <div v-for="ut in useTypeChips" :key="ut.key"
+                 class="use-chip"
+                 :class="{ active: activeUseType === ut.key }"
+                 :style="{ '--ut-color': ut.color }"
+                 @click="toggleUseType(ut.key)"
+                 @mouseenter="hoverUseType = ut.key"
+                 @mouseleave="hoverUseType = null">
+              <div class="use-chip-bar"></div>
+              <div class="use-chip-info">
+                <div class="use-chip-name">{{ ut.name }}</div>
+                <div class="use-chip-num">{{ ut.count }} 层</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="left-section floors-section" :class="{ collapsed: !sectionOpen.floors }">
+          <div class="left-title" @click="toggleSection('floors')">
+            <span>楼层</span>
+            <ChevronDown :size="14" class="sec-toggle" :class="{ rotated: !sectionOpen.floors }" />
+          </div>
+          <div class="floor-list" v-show="sectionOpen.floors">
+            <!-- P2_FLOOR_GRID_ALIGN: 5 列 grid (楼层号/基准/业态/设备/人员) -->
+            <div v-for="f in floors" :key="f.id"
+                 class="floor-item"
+                 :class="{ active: currentFloor?.id === f.id, 'ut-highlight': isFloorHighlighted(f) }"
+                 @click="selectFloor(f)">
+              <span class="fl-num">{{ f.floor_num != null ? f.floor_num + 'F' : f.name }}</span>
+              <span v-if="f.is_basis" class="fl-cell fl-basis" title="基准层">基准</span>
+              <span v-else class="fl-cell fl-ghost"></span>
+              <span v-if="f.use_type" class="fl-cell fl-ut"
+                    :style="{ '--ut-color': useTypeColor(f.use_type) }"
+                    :title="f.use_type">{{ useTypeShort(f.use_type) }}</span>
+              <span v-else class="fl-cell fl-ghost"></span>
+              <span class="fl-cell fl-stat fl-dev"
+                    :title="`${getCount(f, 'device_count')} 台设备`">
+                <Cpu :size="10" /><span>{{ getCount(f, 'device_count') }}</span>
+              </span>
+              <span class="fl-cell fl-stat fl-person"
+                    :title="`${getCount(f, 'person_count')} 人员`">
+                <Users :size="10" /><span>{{ getCount(f, 'person_count') }}</span>
+              </span>
+            </div>
+            <div v-if="!floors.length" class="placeholder-hint">该区域无楼层</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- T4_FLOORPLAN_3D: 楼层平面图 + CSS 3D 透视 -->
+      <!-- P3_WHEEL_AXIS_FIX: 事件挂稳定父 -->
+      <main class="indoor-center" ref="centerEl"
+            @mousedown="onMouseDown"
+            @contextmenu.prevent>
+        <div v-if="loading" class="center-state">加载中…</div>
+        <div v-else-if="!currentFloor" class="center-state">
+          <Building2 :size="64" class="state-icon" />
+          <p>请从左侧选择区域和楼层</p>
+        </div>
+        <div v-else-if="!floorHasImage" class="center-state">
+          <ImageOff :size="56" class="state-icon" />
+          <p>该楼层未上传图纸</p>
+          <p class="state-sub">floor_id: {{ currentFloor.id }} · 去 我的项目 → 楼层配置 上传</p>
+        </div>
+        <div v-else class="center-floor">
+          <div class="floor-stage">
+            <!-- P3D_MARKER_PIN: orbit 绕视口中心旋转, board 平移缩放 -->
+            <div class="floor-orbit"
+                 :class="{ interacting: isInteracting }"
+                 :style="{ transform: orbitTransform }">
+            <div class="floor-board"
+                 :class="{ interacting: isInteracting }"
+                 :style="{ transform: boardTransform }">
+              <!-- P3B_CROP_CLIP_PATH: 图纸裁切 -->
+              <img :src="floorImgUrl" class="floor-img"
+                   :style="cropPath ? { clipPath: cropPath, WebkitClipPath: cropPath } : null"
+                   @load="onFloorImgLoad" @error="onFloorImgError" />
+              <div class="markers-layer" v-if="canRenderMarkers">
+                <div v-for="d in floorDevices" :key="d.id"
+                     class="dev-marker"
+                     :class="[`mk-${devKind(d)}`, { highlighted: d.id === highlightedDeviceId }]"
+                     :style="markerStyle(d)"
+                     :title="`${d.name || d.device_type} (${devKind(d)})`">
+                  <div class="dev-pin-line"></div>
+                  <div class="dev-pin-cap" :style="capBillboard">
+                    <span class="dev-pin-label">{{ devShort(d) }}</span>
+                  </div>
+                  <div class="dev-pin-glow"></div>
+                </div>
+                <!-- P4B_PERSON_MARKER: 人员 marker (amber) -->
+                <div v-for="p in floorPersons" :key="`p${p.id}`"
+                     class="dev-marker mk-person"
+                     :class="{ highlighted: p.id === highlightedPersonnelId }"
+                     :style="personMarkerStyle(p)"
+                     :title="`${p.name || '人员'} (${p.department_name || '未分组'})`">
+                  <div class="dev-pin-line"></div>
+                  <div class="dev-pin-cap" :style="capBillboard">
+                    <span class="dev-pin-label">{{ personShort(p) }}</span>
+                  </div>
+                  <div class="dev-pin-glow"></div>
+                </div>
+              </div>
+            </div>
+            </div>
+          </div>
+          <div class="floor-meta" :class="{ 'meta-faded': searchOpen && searchKw }">
+            <span class="floor-meta-name">{{ currentFloor.name || ('F' + currentFloor.floor_num) }}</span>
+            <span class="floor-meta-sep">·</span>
+            <span class="floor-meta-info">{{ currentFloor.image_width || '?' }} × {{ currentFloor.image_height || '?' }}</span>
+            <span class="floor-meta-sep" v-if="currentFloor.use_type">·</span>
+            <span class="floor-meta-ut" v-if="currentFloor.use_type"
+                  :style="{ '--ut-color': useTypeColor(currentFloor.use_type) }">{{ currentFloor.use_type }}</span>
+          </div>
+          <div class="floor-controls">
+            <button @click="setMode('flat')" :class="{ active: mapMode === 'flat' }" title="平面视角">
+              <Square :size="13" /><span>平面</span>
+            </button>
+            <button @click="setMode('perspective')" :class="{ active: mapMode === 'perspective' }" title="透视 (中键拖动旋转+倾角)">
+              <Box :size="13" /><span>透视</span>
+            </button>
+            <div class="ctrl-divider"></div>
+            <button class="ctrl-icon-btn" @click="resetView" title="复位视图">
+              <RotateCcw :size="13" />
+            </button>
+            <div class="ctrl-zoom">{{ Math.round(zoom * 100) }}%</div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 右栏: 面包屑+退出 + 搜索 + 信息面板 -->
+      <aside class="indoor-right">
+        <!-- P4_RIGHT_TABS: 人员/设备 Tabs -->
+        <div class="right-tabs">
+          <button class="right-tab" :class="{ active: rightTab === 'person' }"
+                  @click="rightTab = 'person'">
+            <Users :size="13" /><span>人员</span>
+            <span class="tab-count">{{ floorPersons.length }}</span>
+          </button>
+          <button class="right-tab" :class="{ active: rightTab === 'device' }"
+                  @click="rightTab = 'device'">
+            <Cpu :size="13" /><span>设备</span>
+            <span class="tab-count">{{ floorDevices.length }}</span>
+          </button>
+        </div>
+        <div class="right-list-wrap">
+          <table class="right-table" v-if="rightTab === 'person'">
+            <thead>
+              <tr><th>#</th><th>名称</th><th>组别</th><th>对讲机</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(p, i) in floorPersons" :key="p.id"
+                  :class="{ active: highlightedPersonnelId === p.id }"
+                  @click="jumpToPerson(p)">
+                <td>{{ i + 1 }}</td>
+                <td>{{ p.name || '未命名' }}</td>
+                <td>{{ p.department_name || '—' }}</td>
+                <td>{{ personDeviceCode(p) || '—' }}</td>
+              </tr>
+              <tr v-if="!floorPersons.length">
+                <td colspan="4" class="empty-row">该楼层暂无人员</td>
+              </tr>
+            </tbody>
+          </table>
+          <table class="right-table" v-else>
+            <thead>
+              <tr><th>#</th><th>名称</th><th>类型</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(d, i) in floorDevices" :key="d.id"
+                  :class="[`row-${devKind(d)}`, { active: highlightedDeviceId === d.id }]"
+                  @click="jumpToDeviceFromList(d)">
+                <td>{{ i + 1 }}</td>
+                <td>{{ d.name || '未命名' }}</td>
+                <td>{{ d.product_type || d.device_category || d.product_name || '—' }}</td>
+                <td>
+                  <span class="status-dot" :style="{ '--mk-color': statusColor(d) }"></span>
+                  {{ devKindLabel(devKind(d)) }}
+                </td>
+              </tr>
+              <tr v-if="!floorDevices.length">
+                <td colspan="4" class="empty-row">该楼层暂无设备</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </aside>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted, onUnmounted, watch, watchEffect } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, Cpu, Users, RotateCcw } from 'lucide-vue-next'
+import { api } from '../api'
+
+const route = useRoute()
+const router = useRouter()
+
+const projectId = computed(() => Number(route.query.project_id) || null)
+const projectName = ref('项目')
+// T3_USETYPE_GRID: 8 种业态 映射 8 色板
+const USE_TYPE_COLORS = {
+  '商业':         '#06b6d4',
+  '办公':         '#3b82f6',
+  '停车场':       '#f59e0b',
+  '机房':         '#ef4444',
+  '公寓/住宅':   '#a855f7',
+  '大堂/公共区域': '#10b981',
+  '餐饮':         '#f97316',
+  '其他':         '#64748b',
+  '__unset':      '#475569',
+}
+const activeUseType = ref(null)
+const hoverUseType = ref(null)
+// P1_COLLAPSE_SCROLL: 左栏 section 折叠状态
+const sectionOpen = ref({ areas: true, useType: true, floors: true })
+function toggleSection(k) { sectionOpen.value[k] = !sectionOpen.value[k] }
+const areas = ref([])
+const currentArea = ref(null)
+const currentFloor = ref(null)
+const loading = ref(true)
+
+const floors = computed(() => {
+  if (!currentArea.value?.floors) return []
+  let arr = [...currentArea.value.floors].sort((a, b) => (b.floor_num ?? 0) - (a.floor_num ?? 0))
+  if (activeUseType.value) {
+    arr = arr.filter(f => (f.use_type || '__unset') === activeUseType.value)
+  }
+  return arr
+})
+// T3_USETYPE_GRID: 当前区域业态分布 (按楼层数降序)
+const useTypeChips = computed(() => {
+  if (!currentArea.value?.floors) return []
+  const groups = {}
+  for (const f of currentArea.value.floors) {
+    const ut = f.use_type || '__unset'
+    groups[ut] = (groups[ut] || 0) + 1
+  }
+  return Object.entries(groups).map(([key, count]) => ({
+    key, count,
+    name: key === '__unset' ? '未分类' : key,
+    color: USE_TYPE_COLORS[key] || '#64748b',
+  })).sort((a, b) => b.count - a.count)
+})
+function toggleUseType(key) {
+  activeUseType.value = (activeUseType.value === key) ? null : key
+}
+function useTypeColor(ut) {
+  return USE_TYPE_COLORS[ut] || USE_TYPE_COLORS.其他
+}
+// P2_FLOOR_GRID_ALIGN: 业态首字 + 角标 count getter
+function useTypeShort(ut) {
+  if (!ut) return '—'
+  return String(ut).charAt(0)
+}
+function getCount(f, k) {
+  return floorBadges.value[f.id]?.[k] || 0
+}
+function isFloorHighlighted(f) {
+  if (!hoverUseType.value) return false
+  return (f.use_type || '__unset') === hoverUseType.value
+}
+// T6_FLOOR_BADGES: 楼层设备数 + 告警数聚合
+const floorBadges = ref({})  // { floor_id: { device_count, alarm_count } }
+let _badgeTimer = null
+async function loadFloorBadges() {
+  if (!projectId.value) return
+  try {
+    const [devResp, almResp, prsResp] = await Promise.all([
+      api.get(`/api/devices/positionable?project_id=${projectId.value}`),
+      api.get(`/api/alarms?project_id=${projectId.value}&real_time=1&page_size=200`),
+      api.get(`/api/personnel?page_size=1000`).catch(() => ({ items: [] })),
+    ])
+    const allDevs = devResp?.items || []
+    const alms = almResp?.items || []
+    const persons = prsResp?.items || (Array.isArray(prsResp) ? prsResp : [])
+    const dev2floor = {}
+    const devByFloor = {}
+    for (const d of allDevs) {
+      dev2floor[d.id] = d.floor_id
+      if (d.floor_id) devByFloor[d.floor_id] = (devByFloor[d.floor_id] || 0) + 1
+    }
+    const almByFloor = {}
+    for (const a of alms) {
+      const fid = dev2floor[a.device_id]
+      if (!fid) continue
+      almByFloor[fid] = (almByFloor[fid] || 0) + 1
+    }
+    const prsByFloor = {}
+    for (const p of persons) {
+      if (!p.floor_id) continue
+      prsByFloor[p.floor_id] = (prsByFloor[p.floor_id] || 0) + 1
+    }
+    const merged = {}
+    const allFids = new Set([
+      ...Object.keys(devByFloor).map(Number),
+      ...Object.keys(almByFloor).map(Number),
+      ...Object.keys(prsByFloor).map(Number),
+    ])
+    for (const fid of allFids) {
+      merged[fid] = {
+        device_count: devByFloor[fid] || 0,
+        alarm_count: almByFloor[fid] || 0,
+        person_count: prsByFloor[fid] || 0,
+      }
+    }
+    floorBadges.value = merged
+  } catch (e) {
+    console.warn('[Indoor] loadFloorBadges error', e)
+  }
+}
+
+async function loadAreas() {
+  if (!projectId.value) {
+    loading.value = false
+    return
+  }
+  try {
+    const list = await api.get('/api/areas')
+    const arr = Array.isArray(list) ? list : (list?.items || [])
+    areas.value = arr.filter(a => !a.project_id || a.project_id === projectId.value)
+    // 自动选择
+    const qAreaId = Number(route.query.area_id) || null
+    const qFloorId = Number(route.query.floor_id) || null
+    let area = qAreaId ? areas.value.find(a => a.id === qAreaId) : null
+    if (!area) area = areas.value.find(a => Array.isArray(a.floors) && a.floors.length) || areas.value[0]
+    if (area) {
+      currentArea.value = area
+      const sorted = [...(area.floors || [])].sort((a, b) => (a.floor_num ?? 999) - (b.floor_num ?? 999))
+      let floor = qFloorId ? sorted.find(f => f.id === qFloorId) : null
+      if (!floor) floor = sorted.find(f => f.is_basis) || sorted.find(f => f.floor_num === 1) || sorted[0]
+      currentFloor.value = floor || null
+    }
+  } catch (e) {
+    console.warn('[Indoor] loadAreas error', e)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadProject() {
+  if (!projectId.value) return
+  try {
+    const list = await api.get('/api/projects')
+    const p = (list || []).find(x => x.id === projectId.value)
+    projectName.value = p?.name || `项目 #${projectId.value}`
+  } catch (_) {}
+}
+
+function selectArea(a) {
+  currentArea.value = a
+  const sorted = [...(a.floors || [])].sort((x, y) => (x.floor_num ?? 999) - (y.floor_num ?? 999))
+  currentFloor.value = sorted.find(f => f.is_basis) || sorted.find(f => f.floor_num === 1) || sorted[0] || null
+}
+
+function selectFloor(f) {
+  currentFloor.value = f
+}
+// P3_MAP_INTERACTION: 模式 + transform state
+const mapMode = ref('perspective')  // 'flat' | 'perspective'
+const pitch = ref(30)  // 透视倾角, flat 模式时 effectivePitch 强制 0
+const yaw = ref(0)     // 水平旋转 (rotateZ)
+const zoom = ref(1)    // 缩放倍率
+const panX = ref(0)    // 平移 X (px)
+const panY = ref(0)    // 平移 Y (px)
+const isInteracting = ref(false)  // 拖拽中: 关 transition
+const centerEl = ref(null)
+const effectivePitch = computed(() => mapMode.value === 'flat' ? 0 : pitch.value)
+// P3D_MARKER_PIN: orbit 求 rotation, board 求 pan/zoom
+const orbitTransform = computed(() =>
+  `rotateX(${effectivePitch.value}deg) rotateZ(${yaw.value}deg)`
+)
+const boardTransform = computed(() =>
+  `translate(${panX.value}px, ${panY.value}px) scale(${zoom.value})`
+)
+// cap billboard: 抵消 orbit rotation, 始终面向相机 (逆序 Rx*Rz)
+const capBillboard = computed(() => ({
+  transform: `translateX(-50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg)`,
+}))
+function setMode(m) {
+  mapMode.value = m
+  if (m === 'flat') yaw.value = 0  // 平面模式重置旋转
+  else if (pitch.value === 0) pitch.value = 30  // 切回透视给默认
+}
+function resetView() {
+  panX.value = 0; panY.value = 0
+  zoom.value = 1; yaw.value = 0
+  pitch.value = mapMode.value === 'perspective' ? 30 : 0
+}
+// 滚轮 zoom (锚定鼠标点)
+function onWheel(e) {
+  e.preventDefault()
+  const delta = e.deltaY > 0 ? -0.1 : 0.1
+  zoom.value = Math.max(0.3, Math.min(5, zoom.value + delta))
+}
+// drag state
+let _drag = null
+// P3_WHEEL_AXIS_FIX: wheel 绑定响应 centerEl mount
+let _wheelTarget = null
+function _bindWheel() {
+  if (_wheelTarget && _wheelTarget !== centerEl.value) {
+    _wheelTarget.removeEventListener('wheel', onWheel)
+    _wheelTarget = null
+  }
+  if (centerEl.value && _wheelTarget !== centerEl.value) {
+    centerEl.value.addEventListener('wheel', onWheel, { passive: false })
+    _wheelTarget = centerEl.value
+  }
+}
+const AXIS_LOCK_THRESHOLD = 8  // px
+function onMouseDown(e) {
+  if (e.button === 0) {
+    _drag = { mode: 'pan', x: e.clientX, y: e.clientY, panX: panX.value, panY: panY.value }
+    isInteracting.value = true
+    e.preventDefault()
+  } else if (e.button === 1) {
+    if (mapMode.value !== 'perspective') return
+    _drag = { mode: 'rotate', x: e.clientX, y: e.clientY,
+              yaw: yaw.value, pitch: pitch.value, axis: null }
+    isInteracting.value = true
+    e.preventDefault()
+  }
+}
+function onMouseMoveGlobal(e) {
+  if (!_drag) return
+  const dx = e.clientX - _drag.x
+  const dy = e.clientY - _drag.y
+  if (_drag.mode === 'pan') {
+    panX.value = _drag.panX + dx
+    panY.value = _drag.panY + dy
+  } else if (_drag.mode === 'rotate') {
+    // P3_WHEEL_AXIS_FIX: 首次拖过阈值锁主轴, 避免倾角和旋转频繁交替
+    if (!_drag.axis) {
+      if (Math.abs(dx) > AXIS_LOCK_THRESHOLD || Math.abs(dy) > AXIS_LOCK_THRESHOLD) {
+        _drag.axis = Math.abs(dx) > Math.abs(dy) ? 'yaw' : 'pitch'
+      }
+    }
+    if (_drag.axis === 'yaw') {
+      yaw.value = _drag.yaw + dx * 0.3
+    } else if (_drag.axis === 'pitch') {
+      pitch.value = Math.max(0, Math.min(75, _drag.pitch + dy * 0.2))
+    }
+  }
+}
+function onMouseUpGlobal() {
+  if (_drag) {
+    _drag = null
+    isInteracting.value = false
+  }
+}
+const SVG_LARGE_THRESHOLD = 5 * 1024 * 1024
+// P3B_CROP_CLIP_PATH: 图纸裁切 polygon (图纸像素→百分比)
+const cropPath = computed(() => {
+  const f = currentFloor.value
+  if (!f?.crop_polygon || !Array.isArray(f.crop_polygon) || f.crop_polygon.length < 3) return null
+  if (!f.image_width || !f.image_height) return null
+  const pts = f.crop_polygon.map(p => {
+    const x = Array.isArray(p) ? p[0] : (p?.x ?? 0)
+    const y = Array.isArray(p) ? p[1] : (p?.y ?? 0)
+    return `${(x / f.image_width * 100).toFixed(3)}% ${(y / f.image_height * 100).toFixed(3)}%`
+  })
+  return `polygon(${pts.join(', ')})`
+})
+const floorHasImage = computed(() => {
+  const f = currentFloor.value
+  if (!f?.id) return false
+  return !!(f.hasFloorPlan || f.has_preview || f.has_source || f.image_width)
+})
+const floorImgUrl = computed(() => {
+  const f = currentFloor.value
+  if (!f?.id) return ''
+  const isRaster = f.image_type === 'png' || (f.svg_size && f.svg_size > SVG_LARGE_THRESHOLD)
+  return isRaster ? `/api/floors/${f.id}/preview` : `/api/floors/${f.id}/image`
+})
+function onFloorImgLoad() { /* placeholder, 实际需求再扩 */ }
+function onFloorImgError() { console.warn('[Indoor] floor image load failed') }
+// T4B_DEVICES_LAYER: 当前楼层设备点位
+const floorDevices = ref([])
+async function loadFloorDevices() {
+  const f = currentFloor.value
+  if (!f?.id || !f.scale) { floorDevices.value = []; return }
+  try {
+    const resp = await api.get(`/api/devices/positionable?floor_id=${f.id}`)
+    const arr = resp?.items || resp || []
+    // 只留有 indoor 坐标的
+    floorDevices.value = arr.filter(d => {
+      const ip = Array.isArray(d.indoorPos) ? d.indoorPos : [d.indoor_pos_x, d.indoor_pos_y]
+      return ip && ip[0] != null && ip[1] != null
+    })
+  } catch (e) {
+    console.warn('[Indoor] loadFloorDevices error', e)
+    floorDevices.value = []
+  }
+}
+const canRenderMarkers = computed(() => {
+  const f = currentFloor.value
+  if (!f || !f.scale || !f.image_width || !f.image_height) return false
+  return floorDevices.value.length > 0 || floorPersons.value.length > 0
+})
+// P3D_MARKER_PIN: marker 整体不旋转 (line/glow 随 orbit 倾斜), cap 自己 billboard
+function markerStyle(d) {
+  const f = currentFloor.value
+  if (!f?.scale || !f.image_width || !f.image_height) return { display: 'none' }
+  const ip = Array.isArray(d.indoorPos) ? d.indoorPos : [d.indoor_pos_x, d.indoor_pos_y]
+  const pxX = (ip[0] || 0) * f.scale
+  const pxY = (ip[1] || 0) * f.scale
+  return {
+    left: `${(pxX / f.image_width) * 100}%`,
+    top:  `${(pxY / f.image_height) * 100}%`,
+  }
+}
+function devKind(d) {
+  const s = (d.status || '').toLowerCase()
+  if (d.active_alarm_count > 0 || s === 'alarm' || s === 'error') return 'alarm'
+  if (s === 'offline' || s === 'inactive' || d.online === false) return 'offline'
+  return 'online'
+}
+function devShort(d) {
+  const s = d.device_category || d.name || d.device_type || '?'
+  return (s + '').trim().charAt(0).toUpperCase()
+}
+// P4B_PERSON_MARKER: 人员 marker 定位
+function personMarkerStyle(p) {
+  const f = currentFloor.value
+  if (!f?.scale || !f.image_width || !f.image_height) return { display: 'none' }
+  const ip = Array.isArray(p.indoorPos) ? p.indoorPos : [p.indoor_pos_x, p.indoor_pos_y]
+  if (ip == null || ip[0] == null || ip[1] == null) return { display: 'none' }
+  const pxX = (ip[0] || 0) * f.scale
+  const pxY = (ip[1] || 0) * f.scale
+  return {
+    left: `${(pxX / f.image_width) * 100}%`,
+    top:  `${(pxY / f.image_height) * 100}%`,
+  }
+}
+function personShort(p) {
+  const s = p.name || p.nickname || '?'
+  return (s + '').trim().charAt(0).toUpperCase()
+}
+// P4_RIGHT_TABS: 人员列表数据 + Tab 状态
+const rightTab = ref('person')
+const floorPersons = ref([])
+const highlightedPersonnelId = ref(null)
+let _hlPersonTimer = null
+async function loadFloorPersons() {
+  const f = currentFloor.value
+  if (!f?.id) { floorPersons.value = []; return }
+  try {
+    const resp = await api.get(`/api/personnel?page_size=1000`)
+    const all = resp?.items || (Array.isArray(resp) ? resp : [])
+    floorPersons.value = all.filter(p => p.floor_id === f.id)
+  } catch (e) {
+    console.warn('[Indoor] loadFloorPersons error', e)
+    floorPersons.value = []
+  }
+}
+function personDeviceCode(p) {
+  if (Array.isArray(p.active_devs) && p.active_devs.length) {
+    const d = p.active_devs[0]
+    return d.device_code || d.device_name
+  }
+  return null
+}
+function devKindLabel(k) {
+  if (k === 'alarm') return '告警'
+  if (k === 'offline') return '离线'
+  return '在线'
+}
+let _hlDevTimer = null
+function jumpToDeviceFromList(d) {
+  highlightedDeviceId.value = d.id
+  if (_hlDevTimer) clearTimeout(_hlDevTimer)
+  _hlDevTimer = setTimeout(() => {
+    if (highlightedDeviceId.value === d.id) highlightedDeviceId.value = null
+  }, 5000)
+}
+function jumpToPerson(p) {
+  highlightedPersonnelId.value = p.id
+  if (_hlPersonTimer) clearTimeout(_hlPersonTimer)
+  _hlPersonTimer = setTimeout(() => {
+    if (highlightedPersonnelId.value === p.id) highlightedPersonnelId.value = null
+  }, 5000)
+  // P4b: 人员 marker 还没渲染, 暂只列表高亮
+}
+// T5_SEARCH_DEVICE: 设备搜索状态
+const searchKw = ref('')
+const searchOpen = ref(false)
+const searchResults = ref([])
+const searching = ref(false)
+const highlightedDeviceId = ref(null)
+let _searchTimer = null
+let _hlTimer = null
+function onSearchInput() {
+  if (_searchTimer) clearTimeout(_searchTimer)
+  const kw = (searchKw.value || '').trim()
+  if (!kw) { searchResults.value = []; return }
+  _searchTimer = setTimeout(doSearch, 300)
+}
+async function doSearch() {
+  const kw = (searchKw.value || '').trim()
+  if (!projectId.value || !kw) return
+  searching.value = true
+  try {
+    const params = new URLSearchParams({
+      project_id: String(projectId.value),
+      keyword: kw,
+      status: 'indoor',  // 只搜已室内定制的
+    })
+    const resp = await api.get(`/api/devices/positionable?${params.toString()}`)
+    const arr = resp?.items || resp || []
+    searchResults.value = arr.slice(0, 20)
+  } catch (e) {
+    console.warn('[Indoor] search error', e)
+    searchResults.value = []
+  } finally {
+    searching.value = false
+  }
+}
+function clearSearch() { searchKw.value = ''; searchResults.value = [] }
+function closeSearchPanel() { searchOpen.value = false }
+function statusColor(d) {
+  const k = devKind(d)
+  if (k === 'alarm') return '#ef4444'
+  if (k === 'offline') return '#64748b'
+  return '#06b6d4'
+}
+async function jumpToDevice(d) {
+  // 1. 切区域 (用 derived_area_id, area_id 回退, floor.area_id 再回退)
+  const tAreaId = d.derived_area_id || d.area_id
+  const tArea = areas.value.find(a => a.id === tAreaId)
+  if (tArea && tArea.id !== currentArea.value?.id) currentArea.value = tArea
+  // 2. 切楼层
+  const tFloor = (tArea?.floors || []).find(f => f.id === d.floor_id)
+  if (tFloor && tFloor.id !== currentFloor.value?.id) {
+    currentFloor.value = tFloor
+    await new Promise(r => setTimeout(r, 600))  // 等 watch 拉设备
+  }
+  // 3. marker 高亮 5s
+  highlightedDeviceId.value = d.id
+  if (_hlTimer) clearTimeout(_hlTimer)
+  _hlTimer = setTimeout(() => {
+    if (highlightedDeviceId.value === d.id) highlightedDeviceId.value = null
+  }, 5000)
+  // 4. 关搜索面板
+  closeSearchPanel()
+}
+// v-click-outside 指令: 点搜索域外关面板
+const vClickOutside = {
+  mounted(el, binding) {
+    el.__co_handler = (ev) => { if (!el.contains(ev.target)) binding.value() }
+    document.addEventListener('click', el.__co_handler, true)
+  },
+  unmounted(el) { document.removeEventListener('click', el.__co_handler, true) },
+}
+
+function exit() {
+  router.push(`/overview-screen?project_id=${projectId.value || 1}`)
+}
+
+function onKey(e) {
+  if (e.key === 'Escape') exit()
+}
+
+// P1_LAYOUT_REFLOW: 室外地图 staticmap 背景 URL
+const AMAP_KEY = 'dbabe7d0f6436daec6a6a8e398b61432'
+const bgMapUrl = computed(() => {
+  const a = currentArea.value
+  if (!a?.center_lng || !a?.center_lat) return null
+  // 大尺寸 PNG + dark style + 18 zoom 给模糊留细节
+  const w = Math.min(2048, Math.round((window.innerWidth || 1920) * 0.6))
+  const h = Math.min(2048, Math.round((window.innerHeight || 1080) * 0.6))
+  return `https://restapi.amap.com/v3/staticmap?key=${AMAP_KEY}&location=${a.center_lng},${a.center_lat}&zoom=17&size=${w}*${h}&style=8&traffic=0`
+})
+
+// T4B_DEVICES_LAYER: 楼层切换时拉得 floor 图内设备
+watch(() => currentFloor.value?.id, (id) => {
+  if (id) { loadFloorDevices(); loadFloorPersons() }
+  else { floorDevices.value = []; floorPersons.value = [] }
+})
+onMounted(() => {
+  document.title = '室内楼层模式 — NETFLEX'
+  // P3: 全局 mousemove/mouseup 保证拖拽不闠黑; wheel 挂在 centerEl，同步禁默
+  document.addEventListener('mousemove', onMouseMoveGlobal)
+  document.addEventListener('mouseup', onMouseUpGlobal)
+  watchEffect(_bindWheel)
+  loadProject()
+  loadAreas()
+  // T6_FLOOR_BADGES: 拉楼层角标 + 30s polling
+  loadFloorBadges()
+  _badgeTimer = setInterval(loadFloorBadges, 30000)
+  window.addEventListener('keydown', onKey)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
+  if (_badgeTimer) clearInterval(_badgeTimer)
+  document.removeEventListener('mousemove', onMouseMoveGlobal)
+  document.removeEventListener('mouseup', onMouseUpGlobal)
+  if (_wheelTarget) { _wheelTarget.removeEventListener('wheel', onWheel); _wheelTarget = null }
+})
+</script>
+
+<style scoped>
+/* P1_LAYOUT_REFLOW: 全屏布局 + 室外地图背景 */
+.indoor-screen {
+  position: fixed; inset: 0;
+  width: 100vw; height: 100vh;
+  color: #e5e7eb;
+  display: flex; flex-direction: column;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  overflow: hidden;
+  background: #0a0e1a;
+}
+/* P1_FIX_LEFT_HEADER: 背景明亮化 - 模糊减轻, 亮度提高 */
+.bg-map {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  filter: blur(3px) brightness(0.78) saturate(1.0);
+  z-index: 0; pointer-events: none;
+  animation: bg-map-in 1.2s ease-out;
+}
+.bg-overlay {
+  position: absolute; inset: 0; z-index: 0;
+  background:
+    radial-gradient(ellipse 100% 85% at 50% 50%, transparent 0%, rgba(5, 8, 16, 0.18) 55%, rgba(5, 8, 16, 0.55) 100%),
+    radial-gradient(ellipse at 18% -10%, rgba(6, 182, 212, 0.12), transparent 50%),
+    radial-gradient(ellipse at 82% 110%, rgba(124, 58, 237, 0.10), transparent 50%);
+  pointer-events: none;
+}
+@keyframes bg-map-in {
+  from { opacity: 0; transform: scale(1.05); }
+  to   { opacity: 1; transform: scale(1); }
+}
+/* T1.1: 入场动画 (不再需 indoor-topbar) */
+.indoor-left { animation: left-slide 0.7s cubic-bezier(0.4, 0, 0.2, 1) 0.15s backwards; }
+.indoor-right { animation: right-slide 0.7s cubic-bezier(0.4, 0, 0.2, 1) 0.15s backwards; }
+.center-floor, .center-state { animation: floor-enter 0.9s cubic-bezier(0.4, 0, 0.2, 1) 0.3s backwards; }
+@keyframes left-slide {
+  from { opacity: 0; transform: translateX(-40px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes right-slide {
+  from { opacity: 0; transform: translateX(40px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes floor-enter {
+  from { opacity: 0; transform: scale(1.04); }
+  to   { opacity: 1; transform: scale(1); }
+}
+/* P1_FIX_LEFT_HEADER: 左栏顶部搜索 + 退出 */
+.left-header {
+  display: flex; align-items: stretch; gap: 8px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.left-header .indoor-search { flex: 1; min-width: 0; }
+/* P1_SEARCH_REBUILD: 完整搜索框 + 下拉样式 (从 T5 恢复, 适配左栏环境) */
+.indoor-search {
+  position: relative;
+  display: flex; align-items: center; gap: 8px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 0 12px;
+  transition: border-color 0.18s, background 0.18s;
+}
+.indoor-search.active {
+  border-color: rgba(6, 182, 212, 0.55);
+  background: rgba(6, 182, 212, 0.08);
+}
+.search-icon { color: #64748b; flex-shrink: 0; }
+.indoor-search.active .search-icon { color: #67e8f9; }
+.indoor-search input {
+  flex: 1; min-width: 0;
+  padding: 9px 0; font-size: 13px;
+  background: transparent !important;
+  border: none; outline: none;
+  color: #e5e7eb;
+  -webkit-appearance: none; appearance: none;
+  box-shadow: none;
+}
+.indoor-search input::placeholder { color: #64748b; }
+.indoor-search input:focus { outline: none; }
+.indoor-search input:-webkit-autofill,
+.indoor-search input:-webkit-autofill:hover,
+.indoor-search input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #e5e7eb;
+  -webkit-box-shadow: 0 0 0 100px rgba(15, 23, 42, 0.6) inset;
+  transition: background-color 9999s;
+}
+.search-clear {
+  background: rgba(255, 255, 255, 0.06);
+  border: none; padding: 4px;
+  border-radius: 6px;
+  color: #94a3b8; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.search-clear:hover { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+/* SEARCH_SCROLLBAR_GLASS: 下拉滚动条同分类列表风格 */
+.search-dropdown {
+  position: absolute; top: calc(100% + 8px); left: 0; right: 0;
+  max-height: 380px; overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(6, 182, 212, 0.35) transparent;
+  background: rgba(15, 23, 42, 0.95);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+  padding: 6px;
+  z-index: 1000;
+  animation: search-drop-in 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.search-dropdown::-webkit-scrollbar { width: 4px; }
+.search-dropdown::-webkit-scrollbar-track { background: transparent; }
+.search-dropdown::-webkit-scrollbar-thumb {
+  background: rgba(6, 182, 212, 0.32);
+  border-radius: 2px;
+}
+.search-dropdown::-webkit-scrollbar-thumb:hover {
+  background: rgba(6, 182, 212, 0.6);
+}
+@keyframes search-drop-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.search-item {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; cursor: pointer;
+  border-radius: 8px;
+  transition: background 0.15s, transform 0.15s;
+}
+.search-item:hover {
+  background: rgba(6, 182, 212, 0.12);
+  transform: translateX(3px);
+}
+.search-item-cap {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--mk-color);
+  box-shadow: 0 0 8px var(--mk-color);
+  flex-shrink: 0;
+}
+.search-item-main { flex: 1; min-width: 0; }
+.search-item-name {
+  font-size: 13px; color: #e5e7eb; font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.search-item-meta {
+  font-size: 11px; color: #64748b; margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.search-item-tag {
+  font-size: 10px; padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(6, 182, 212, 0.12);
+  border: 1px solid rgba(6, 182, 212, 0.3);
+  color: #67e8f9; flex-shrink: 0;
+}
+.search-empty {
+  padding: 24px; text-align: center;
+  color: #64748b; font-size: 12px;
+}
+.lh-exit {
+  display: flex; align-items: center; justify-content: center;
+  width: 38px; flex-shrink: 0;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  border-radius: 10px; color: #fca5a5; cursor: pointer;
+  transition: background 0.18s, border-color 0.18s;
+}
+.lh-exit:hover {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.5);
+}
+.indoor-body {
+  flex: 1; display: flex; min-height: 0; gap: 14px; padding: 14px;
+}
+/* T2 + P1_COLLAPSE_SCROLL: 玻璃栏, 左栏 flex column 内分滚, 右栏暂留整滚 */
+.indoor-left, .indoor-right {
+  width: calc(20% - 7px); min-width: 280px; padding: 18px;
+  display: flex; flex-direction: column;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.62), rgba(15, 23, 42, 0.38));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 36px rgba(0, 0, 0, 0.35);
+}
+/* P1_COLLAPSE_SCROLL: section 标题折叠指示 + 内容区独立滚 */
+.left-section {
+  display: flex; flex-direction: column;
+  flex-shrink: 0;
+  margin-bottom: 14px;
+  min-height: 0;
+}
+.left-section.floors-section {
+  flex: 1; min-height: 120px;  /* 楼层占剩余空间 */
+  margin-bottom: 0;
+}
+.left-section.collapsed { flex: 0 0 auto; }
+.left-title {
+  display: flex; align-items: center; justify-content: space-between;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.18s;
+}
+.left-title:hover { color: #67e8f9; }
+.sec-toggle {
+  color: #64748b;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.18s;
+}
+.left-title:hover .sec-toggle { color: #67e8f9; }
+.sec-toggle.rotated { transform: rotate(-90deg); }
+.area-tree, .floor-list, .use-type-grid {
+  overflow-y: auto; overflow-x: hidden;
+  min-height: 0;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(6, 182, 212, 0.35) transparent;
+}
+.area-tree { max-height: 220px; }
+.use-type-grid { max-height: 200px; }
+.floor-list { flex: 1; }
+.area-tree::-webkit-scrollbar,
+.floor-list::-webkit-scrollbar,
+.use-type-grid::-webkit-scrollbar { width: 4px; }
+.area-tree::-webkit-scrollbar-track,
+.floor-list::-webkit-scrollbar-track,
+.use-type-grid::-webkit-scrollbar-track { background: transparent; }
+.area-tree::-webkit-scrollbar-thumb,
+.floor-list::-webkit-scrollbar-thumb,
+.use-type-grid::-webkit-scrollbar-thumb {
+  background: rgba(6, 182, 212, 0.32);
+  border-radius: 2px;
+}
+.area-tree::-webkit-scrollbar-thumb:hover,
+.floor-list::-webkit-scrollbar-thumb:hover,
+.use-type-grid::-webkit-scrollbar-thumb:hover {
+  background: rgba(6, 182, 212, 0.6);
+}
+.indoor-center {
+  flex: 1; position: relative; overflow: hidden;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.005));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.left-section { margin-bottom: 24px; }
+.left-title {
+  font-size: 12px; font-weight: 600; color: #06b6d4; text-transform: uppercase;
+  letter-spacing: 1px; margin-bottom: 10px;
+  padding-bottom: 6px; border-bottom: 1px solid rgba(6,182,212,0.2);
+}
+.area-tree, .floor-list { display: flex; flex-direction: column; gap: 4px; }
+.area-item, .floor-item {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px; font-size: 13px;
+  background: rgba(255, 255, 255, 0.015);
+  border: 1px solid rgba(255, 255, 255, 0.04); border-radius: 10px;
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+              background 0.18s, border-color 0.18s, box-shadow 0.18s;
+}
+.area-item:hover, .floor-item:hover {
+  background: rgba(6, 182, 212, 0.08);
+  border-color: rgba(6, 182, 212, 0.3);
+  transform: translateX(3px);
+}
+.area-item.active, .floor-item.active {
+  background: linear-gradient(90deg, rgba(6, 182, 212, 0.28), rgba(6, 182, 212, 0.08));
+  border-color: rgba(6, 182, 212, 0.6); color: #67e8f9;
+  box-shadow:
+    0 0 16px rgba(6, 182, 212, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.area-meta { font-size: 11px; color: #64748b; }
+.floor-num { font-weight: 600; }
+.floor-badge {
+  font-size: 10px; padding: 2px 6px; border-radius: 4px;
+  background: rgba(6,182,212,0.2); color: #06b6d4;
+}
+.placeholder-hint, .placeholder { color: #64748b; font-size: 12px; padding: 12px; }
+/* T3_USETYPE_GRID: 业态 chip 网格 */
+.use-type-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+}
+.use-chip {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: transform 0.18s, background 0.18s, border-color 0.18s, box-shadow 0.18s;
+}
+.use-chip:hover {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--ut-color);
+  transform: translateY(-1px);
+}
+.use-chip.active {
+  background: color-mix(in srgb, var(--ut-color) 22%, transparent);
+  border-color: var(--ut-color);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--ut-color) 35%, transparent);
+}
+.use-chip-bar {
+  width: 4px; height: 24px; border-radius: 2px;
+  background: var(--ut-color);
+  box-shadow: 0 0 8px var(--ut-color);
+  flex-shrink: 0;
+}
+.use-chip-info { flex: 1; min-width: 0; }
+.use-chip-name {
+  font-size: 12px; font-weight: 500; color: #e5e7eb;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.use-chip-num { font-size: 10px; color: #94a3b8; margin-top: 2px; }
+/* 楼层项业态小标 */
+.floor-ut {
+  font-size: 10px; padding: 2px 7px; border-radius: 6px;
+  color: var(--ut-color);
+  background: color-mix(in srgb, var(--ut-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ut-color) 35%, transparent);
+  white-space: nowrap;
+}
+/* hover 业态 chip 联动楼层列表高亮 */
+.floor-item.ut-highlight {
+  background: rgba(6, 182, 212, 0.10);
+  border-color: rgba(6, 182, 212, 0.35);
+  transform: translateX(2px);
+}
+/* P2_FLOOR_GRID_ALIGN: 楼层列表 5 列 grid 对齐 */
+.floor-item {
+  display: grid;
+  grid-template-columns: minmax(32px, 1fr) 36px 24px 38px 38px;
+  align-items: center;
+  column-gap: 5px;
+  padding: 8px 10px;
+}
+.fl-num {
+  font-size: 12px; font-weight: 700;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.fl-cell {
+  display: flex; align-items: center; justify-content: flex-end;
+  justify-self: end;
+  font-size: 10px;
+  white-space: nowrap;
+  line-height: 1;
+}
+.fl-ghost {
+  width: 100%; height: 1px; opacity: 0;
+}
+.fl-basis {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(6, 182, 212, 0.18);
+  color: #67e8f9;
+  border: 1px solid rgba(6, 182, 212, 0.45);
+  font-size: 10px;
+}
+.fl-ut {
+  width: 22px; height: 18px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 5px;
+  font-size: 11px; font-weight: 600;
+  color: var(--ut-color);
+  background: color-mix(in srgb, var(--ut-color) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ut-color) 40%, transparent);
+}
+.fl-stat {
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.fl-stat svg { opacity: 0.7; flex-shrink: 0; }
+.fl-dev    { color: #67e8f9; }
+.fl-person { color: #fcd34d; }
+.floor-item.active .fl-dev    { color: #a5f3fc; }
+.floor-item.active .fl-person { color: #fde68a; }
+.center-state {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: #64748b; gap: 12px;
+}
+.state-icon { opacity: 0.5; }
+.center-floor { position: absolute; inset: 0; padding: 28px; }
+/* T4_FLOORPLAN_3D + T4B_DEVICES_LAYER: 图纸舞台 + 3D + 设备 marker */
+.floor-stage {
+  position: absolute; inset: 28px 28px 70px 28px;
+  display: flex; align-items: center; justify-content: center;
+  perspective: 1800px;
+  transform-style: preserve-3d;
+}
+/* P3D_MARKER_PIN: orbit (rotation) + board (pan/zoom), 全部 preserve-3d */
+.floor-orbit {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  transform-origin: center center;
+  transform-style: preserve-3d;
+  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+  pointer-events: none;
+  will-change: transform;
+}
+.floor-orbit.interacting { transition: none; }
+.floor-board {
+  position: relative;
+  max-width: 100%; max-height: 100%;
+  display: inline-block;
+  transform-origin: center center;
+  transform-style: preserve-3d;
+  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+  pointer-events: auto;
+  will-change: transform;
+}
+.floor-board.interacting { transition: none; }
+/* filter 移到 img: 叶节点, 不破坏 preserve-3d */
+.markers-layer { transform-style: preserve-3d; }
+.dev-marker { transform-style: preserve-3d; }
+.center-floor { cursor: grab; user-select: none; }
+.center-floor:active { cursor: grabbing; }
+.floor-img {
+  display: block;
+  max-width: 100%; max-height: calc(100vh - 240px);
+  object-fit: contain;
+  user-select: none; pointer-events: none;
+  filter: drop-shadow(0 28px 56px rgba(0, 0, 0, 0.55))
+          drop-shadow(0 0 24px rgba(6, 182, 212, 0.12));
+}
+.markers-layer {
+  position: absolute; inset: 0;
+  pointer-events: none;
+}
+.dev-marker {
+  position: absolute;
+  width: 0; height: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 1;
+}
+/* P3D_MARKER_PIN: cap 悬空地图上方 + line 地面长线 + glow 贴地 */
+.dev-pin-cap {
+  position: absolute;
+  left: 50%; bottom: 62px;
+  width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(15, 23, 42, 0.95);
+  border: 2px solid var(--mk-color);
+  border-radius: 8px;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.6),
+    0 0 14px var(--mk-color);
+  color: var(--mk-color);
+  font-size: 13px; font-weight: 700;
+  transform-origin: center bottom;
+  transition: box-shadow 0.15s;
+  z-index: 3;
+}
+.dev-marker:hover .dev-pin-cap {
+  box-shadow: 0 8px 20px rgba(0,0,0,.7), 0 0 22px var(--mk-color);
+}
+.dev-pin-line {
+  position: absolute;
+  left: 50%; bottom: 6px;
+  width: 1.5px; height: 56px;
+  transform: translateX(-50%);
+  background: linear-gradient(to bottom,
+    var(--mk-color) 0%, var(--mk-color) 70%, transparent 100%);
+  border-radius: 1px;
+  z-index: 2;
+}
+.dev-pin-glow {
+  position: absolute;
+  left: 50%; bottom: 0;
+  width: 14px; height: 7px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--mk-color) 0%, transparent 70%);
+  animation: dev-glow-pulse 1.8s ease-in-out infinite;
+  z-index: 1;
+}
+@keyframes dev-glow-pulse {
+  0%, 100% { transform: translateX(-50%) scale(1);   opacity: 0.9; }
+  50%      { transform: translateX(-50%) scale(1.5); opacity: 0.4; }
+}
+.mk-online  { --mk-color: #06b6d4; }
+.mk-person  { --mk-color: #fcd34d; }
+.mk-offline { --mk-color: #64748b; }
+.mk-alarm   { --mk-color: #ef4444; }
+.mk-alarm .dev-pin-cap {
+  animation: alarm-cap-blink 1s ease-in-out infinite;
+}
+/* T5: 搜索命中高亮 - 放大 + 金色边 + 跳动 */
+.dev-marker.highlighted { z-index: 50; }
+.dev-marker.highlighted .dev-pin-cap {
+  transform: translateX(-50%) scale(1.5);
+  border-color: #fbbf24;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.7),
+    0 0 24px #fbbf24,
+    0 0 48px rgba(251, 191, 36, 0.5);
+  color: #fbbf24;
+  animation: hl-bounce 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) 2;
+}
+.dev-marker.highlighted .dev-pin-glow {
+  background: radial-gradient(ellipse, #fbbf24 0%, transparent 70%);
+}
+@keyframes hl-bounce {
+  0%, 100% { transform: translateX(-50%) scale(1.5) translateY(0); }
+  50%      { transform: translateX(-50%) scale(1.5) translateY(-10px); }
+}
+@keyframes alarm-cap-blink {
+  0%, 100% { box-shadow: 0 4px 12px rgba(0,0,0,.6), 0 0 14px #ef4444; }
+  50%      { box-shadow: 0 4px 12px rgba(0,0,0,.6), 0 0 30px #ef4444,
+                         0 0 10px #fca5a5; }
+}
+/* 图纸顶部 meta: 楼层名 + 尺寸 + 业态 */
+.floor-meta {
+  position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 14px; font-size: 12px;
+  background: rgba(15, 23, 42, 0.7);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  color: #cbd5e1;
+}
+.floor-meta-name { color: #67e8f9; font-weight: 600; }
+.floor-meta-sep { color: #475569; }
+.floor-meta-info { font-family: monospace; color: #94a3b8; font-size: 11px; }
+.floor-meta {
+  transition: opacity 0.2s ease-out, transform 0.2s ease-out;
+}
+.floor-meta.meta-faded {
+  opacity: 0; transform: translateX(-50%) translateY(-12px);
+  pointer-events: none;
+}
+.floor-meta-ut {
+  padding: 1px 8px; border-radius: 999px;
+  color: var(--ut-color);
+  background: color-mix(in srgb, var(--ut-color) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ut-color) 35%, transparent);
+  font-size: 11px;
+}
+/* 底部控制: 平面/透视/深度 */
+.floor-controls {
+  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 4px;
+  padding: 5px;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+.floor-controls button {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 14px; font-size: 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: #cbd5e1; cursor: pointer;
+  transition: all 0.18s;
+}
+.floor-controls button:hover {
+  background: rgba(6, 182, 212, 0.08);
+  border-color: rgba(6, 182, 212, 0.22);
+  color: #e5e7eb;
+}
+.floor-controls button.active {
+  background: linear-gradient(90deg, rgba(6, 182, 212, 0.28), rgba(6, 182, 212, 0.1));
+  border-color: rgba(6, 182, 212, 0.55);
+  color: #67e8f9;
+  box-shadow: 0 0 12px rgba(6, 182, 212, 0.25),
+              inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+/* P3_MAP_INTERACTION: 控制条分隔 + 缩放数值显示 */
+.ctrl-divider {
+  width: 1px; height: 22px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 0 4px;
+}
+.ctrl-icon-btn {
+  padding: 8px 10px !important;
+}
+.ctrl-zoom {
+  display: flex; align-items: center;
+  padding: 0 10px;
+  font-size: 11px; color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+  min-width: 48px; justify-content: center;
+}
+.state-sub { font-size: 11px; color: #475569; font-family: monospace; }
+
+.right-section { margin-bottom: 20px; }
+/* P4_RIGHT_TABS: Tabs + 表格列表 */
+.right-tabs {
+  display: flex; gap: 4px;
+  margin-bottom: 12px;
+  padding-bottom: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+.right-tab {
+  display: flex; align-items: center; gap: 6px;
+  padding: 9px 12px; font-size: 12px;
+  background: transparent;
+  border: none;
+  color: #94a3b8; cursor: pointer;
+  position: relative;
+  transition: color 0.18s;
+}
+.right-tab:hover { color: #cbd5e1; }
+.right-tab.active { color: #67e8f9; }
+.right-tab.active::after {
+  content: ''; position: absolute;
+  bottom: -1px; left: 8px; right: 8px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #06b6d4, transparent);
+}
+.tab-count {
+  font-size: 10px;
+  padding: 1px 6px;
+  background: rgba(6, 182, 212, 0.18);
+  border-radius: 999px;
+  color: #67e8f9;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.right-tab.active .tab-count {
+  background: rgba(6, 182, 212, 0.32);
+  color: #a5f3fc;
+}
+.right-list-wrap {
+  flex: 1; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(6, 182, 212, 0.35) transparent;
+}
+.right-list-wrap::-webkit-scrollbar { width: 4px; }
+.right-list-wrap::-webkit-scrollbar-track { background: transparent; }
+.right-list-wrap::-webkit-scrollbar-thumb {
+  background: rgba(6, 182, 212, 0.32); border-radius: 2px;
+}
+.right-list-wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(6, 182, 212, 0.6);
+}
+.right-table {
+  width: 100%; border-collapse: collapse;
+  font-size: 11px;
+}
+.right-table th {
+  text-align: left; font-weight: 500;
+  color: #64748b;
+  padding: 7px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(15, 23, 42, 0.7);
+  position: sticky; top: 0; z-index: 1;
+  backdrop-filter: blur(8px);
+}
+.right-table th:first-child { width: 28px; text-align: center; }
+.right-table td {
+  padding: 8px;
+  color: #cbd5e1;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+  white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+  max-width: 80px;
+}
+.right-table td:first-child {
+  text-align: center; color: #64748b;
+  font-variant-numeric: tabular-nums;
+  max-width: 28px;
+}
+.right-table tbody tr {
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.right-table tbody tr:hover td {
+  background: rgba(6, 182, 212, 0.08);
+}
+.right-table tbody tr.active td {
+  background: rgba(251, 191, 36, 0.18);
+  color: #fde68a;
+}
+.row-alarm td:nth-child(4) { color: #fca5a5; font-weight: 600; }
+.row-offline td:nth-child(4) { color: #64748b; }
+.empty-row {
+  text-align: center; color: #64748b;
+  padding: 24px 8px !important;
+  white-space: normal;
+}
+.status-dot {
+  display: inline-block;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--mk-color);
+  box-shadow: 0 0 4px var(--mk-color);
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.right-title {
+  font-size: 12px; font-weight: 600; color: #06b6d4; text-transform: uppercase;
+  letter-spacing: 1px; margin-bottom: 10px;
+  padding-bottom: 6px; border-bottom: 1px solid rgba(6,182,212,0.2);
+}
+</style>

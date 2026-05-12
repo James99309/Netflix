@@ -15,6 +15,10 @@
           <Network :size="22" />
           <span class="ms-label">拓扑</span>
         </button>
+        <button @click="enterIndoor" title="室内楼层模式">
+          <Building2 :size="22" />
+          <span class="ms-label">室内</span>
+        </button>
       </div>
 
       <div v-show="mode === 'map'" class="map-wrap">
@@ -215,10 +219,12 @@
               </div>
             </section>
 
-            <!-- 横向比较 (项目级 placeholder) -->
+            <!-- AREA_COMPARE_CHART: 区域横向比较 ECharts -->
             <section class="panel-section compare">
               <h3>区域横向比较</h3>
-              <p class="section-hint">区域间同类指标对比柱图 (Sprint X 接入)</p>
+              <div v-if="!areaCompare" class="section-loading">加载中…</div>
+              <div v-else-if="!areaCompare.length" class="section-empty">暂无区域数据</div>
+              <v-chart v-else class="compare-chart" :option="compareChartOption" autoresize />
             </section>
               </template>
               </div>
@@ -237,6 +243,11 @@
       </div>
       <TopologyView v-if="mode === 'topo' && projectId" :project-id="projectId" />
     </main>
+
+    <!-- T1.1: 进入室内的渐黑过渡蒙层 -->
+    <div v-if="transitioning" class="transition-overlay"
+         :class="{ 'fade-black': blackOut, 'vignette': vignetteOn }"
+         :style="vignetteOn ? `--vx: ${vignetteCenter.x}%; --vy: ${vignetteCenter.y}%` : ''"></div>
 
     <div v-if="locked" class="lock-overlay">
       <div class="lock-card">
@@ -752,6 +763,76 @@ async function loadActiveAlarms() {
   }
 }
 
+// AREA_COMPARE_CHART: 区域横向比较数据
+const areaCompare = ref(null)
+async function loadAreaCompare() {
+  if (!projectId.value) return
+  try {
+    areaCompare.value = await api.get(`/api/overview/area-compare/${projectId.value}`)
+  } catch (_) {
+    areaCompare.value = []
+  }
+}
+const compareChartOption = computed(() => {
+  const arr = areaCompare.value || []
+  if (!arr.length) return {}
+  const names = arr.map(a => a.name)
+  // 正向归一化: 每个维度以各自最大值=100 映射, tooltip 给原值
+  const maxOf = k => Math.max(1, ...arr.map(a => a[k] || 0))
+  const norm = (k) => {
+    const m = maxOf(k)
+    return arr.map(a => Number((((a[k] || 0) / m) * 100).toFixed(1)))
+  }
+  return {
+    backgroundColor: 'transparent',
+    tooltip: {
+      trigger: 'axis', axisPointer: { type: 'shadow' },
+      backgroundColor: 'rgba(15, 23, 42, 0.95)', borderColor: 'rgba(6, 182, 212, 0.4)', borderWidth: 1,
+      textStyle: { color: '#e5e7eb', fontSize: 11 },
+      formatter: (params) => {
+        if (!params?.length) return ''
+        const idx = params[0].dataIndex
+        const a = arr[idx]
+        const rows = [
+          ['设备数', a.device_total],
+          ['在线率', `${a.online_rate}%`],
+          ['告警总', a.alarm_total],
+          ['健康度', a.health_score],
+          ['人员数', a.personnel_count],
+        ].map(r => `<div style="display:flex;justify-content:space-between;gap:18px"><span>${r[0]}</span><b>${r[1]}</b></div>`).join('')
+        return `<div style="font-weight:600;color:#67e8f9;margin-bottom:4px">${a.name}</div>${rows}`
+      },
+    },
+    legend: {
+      data: ['设备数','在线率','告警数','健康度','人员数'],
+      textStyle: { color: '#94a3b8', fontSize: 10 }, top: 0, itemWidth: 10, itemHeight: 8, itemGap: 8,
+    },
+    grid: { left: 10, right: 10, bottom: 24, top: 28, containLabel: true },
+    xAxis: {
+      type: 'category', data: names,
+      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.12)' } },
+      axisLabel: { color: '#cbd5e1', fontSize: 10, interval: 0, rotate: names.length > 4 ? 25 : 0 },
+    },
+    yAxis: {
+      type: 'value', max: 100, min: 0,
+      axisLine: { show: false }, axisTick: { show: false },
+      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
+      axisLabel: { color: '#64748b', fontSize: 10, formatter: '{value}%' },
+    },
+    series: [
+      { name: '设备数', type: 'bar', data: norm('device_total'),
+        itemStyle: { color: '#06b6d4', borderRadius: [3,3,0,0] }, barCategoryGap: '35%' },
+      { name: '在线率', type: 'bar', data: arr.map(a => a.online_rate || 0),
+        itemStyle: { color: '#10b981', borderRadius: [3,3,0,0] } },
+      { name: '告警数', type: 'bar', data: norm('alarm_total'),
+        itemStyle: { color: '#ef4444', borderRadius: [3,3,0,0] } },
+      { name: '健康度', type: 'bar', data: arr.map(a => a.health_score || 0),
+        itemStyle: { color: '#a855f7', borderRadius: [3,3,0,0] } },
+      { name: '人员数', type: 'bar', data: norm('personnel_count'),
+        itemStyle: { color: '#fcd34d', borderRadius: [3,3,0,0] } },
+    ],
+  }
+})
 // T3a: 拉项目健康度
 async function loadProjectHealth() {
   if (!projectId.value) return
@@ -787,6 +868,7 @@ function initMap() {
     dragEnable: true,
     zoomEnable: true,
     keyboardEnable: true,
+    doubleClickZoom: false,  // T1.1: 双击 polygon 入室内, 关掉地图自带放大
     zoom: 16,
     center: [121.473701, 31.230416],
     mapStyle: 'amap://styles/dark',
@@ -827,7 +909,31 @@ function drawAreas(fit = false) {
       fillOpacity: style.opacity,
       cursor: 'pointer',
     })
+    // HOVER_HIT_V1: 存原始 style 给 mouseout 恢复
+    poly._origStyle = {
+      strokeColor: style.strokeColor,
+      strokeWeight: 2,
+      strokeOpacity: 0.9,
+      fillColor: style.fillColor,
+      fillOpacity: style.opacity,
+    }
     map.add(poly)
+    // T1.1 entry C: 双击 polygon 入室内 (不挑层级)
+    poly.on('dblclick', () => { enterIndoorViaPolygon(a, poly) })
+    // HOVER_HIT_V1: hover 描边高亮提示可点击
+    poly.on('mouseover', () => {
+      try {
+        poly.setOptions({
+          strokeColor: '#67e8f9',
+          strokeWeight: 4,
+          strokeOpacity: 1,
+          fillOpacity: Math.min(0.65, (poly._origStyle.fillOpacity || 0.3) + 0.2),
+        })
+      } catch (_) {}
+    })
+    poly.on('mouseout', () => {
+      try { poly.setOptions(poly._origStyle) } catch (_) {}
+    })
     polygons.push(poly)
 
     // 区域名 marker (T4d: 立体效果 - 胶囊 + 针 + 落地光晕)
@@ -926,6 +1032,75 @@ function exit() {
 
 function reload() { window.location.reload() }
 
+// Sprint 5 T1.1: 进入室内 - 入口 A (点"室内"按钮)
+// 镜头推进 (zoom 19 + pitch 65) → 渐黑 → 跳转 → IndoorView 入场 fade
+const transitioning = ref(false)
+const blackOut = ref(false)
+
+async function enterIndoor() {
+  // TIMING_V3_WAIT_THEN_FADE: 当前视口中心推进 zoom 19, 等推进完成再渐黑
+  if (!projectId.value || transitioning.value) return
+  transitioning.value = true
+  blackOut.value = false
+
+  // 1. 当前视口中心推进到最大层级
+  try {
+    const c = map.getCenter()
+    map.setPitch(65)
+    map.setZoomAndCenter(19, [c.lng, c.lat])
+  } catch (_) {}
+
+  // 2. 等镜头推进动画完成 (AMap 默认 ~600ms)
+  await new Promise(r => setTimeout(r, 700))
+
+  // 3. 推进完成 → 渐黑 0.4s → 跳转
+  blackOut.value = true
+  await new Promise(r => setTimeout(r, 400))
+
+  window.location.href = `/indoor-screen?project_id=${projectId.value}`
+}
+
+// Sprint 5 T1.1 阶段 2: 入口 C 双击 polygon
+// polygon 高亮 + 全屏 vignette 暗化 + zoom 收缩 → 渐黑 → 跳转
+const vignetteOn = ref(false)
+const vignetteCenter = ref({ x: 50, y: 50 })
+
+async function enterIndoorViaPolygon(area, poly) {
+  // TIMING_V3_WAIT_THEN_FADE: 推进到区域中心后再渐黑
+  if (!projectId.value || transitioning.value) return
+  transitioning.value = true
+  blackOut.value = false
+  vignetteOn.value = false
+
+  // 1. polygon 高亮
+  if (poly) {
+    try {
+      poly.setOptions({
+        strokeColor: '#67e8f9',
+        strokeWeight: 4,
+        strokeOpacity: 1,
+        fillColor: '#22d3ee',
+        fillOpacity: 0.35,
+      })
+    } catch (_) {}
+  }
+
+  // 2. 推进到区域中心 zoom 19 + pitch 65
+  try {
+    map.setPitch(65)
+    map.setZoomAndCenter(19, [area.center_lng, area.center_lat])
+  } catch (_) {}
+
+  // 3. 等镜头推进完成 (AMap 默认 ~600ms)
+  await new Promise(r => setTimeout(r, 700))
+
+  // 4. 推进完成 → 渐黑 0.4s → 跳转
+  blackOut.value = true
+  await new Promise(r => setTimeout(r, 400))
+
+  window.location.href = `/indoor-screen?project_id=${projectId.value}&area_id=${area.id}`
+}
+
 function onKey(e) {
   if (e.key === 'F11') { e.preventDefault(); toggleFullscreen() }
 }
@@ -935,6 +1110,7 @@ onMounted(() => {
   loadProject()
   loadProjectHealth()
   loadAlarmStats()
+  loadAreaCompare()
   loadActiveAlarms()
   loadTopAlarms()
   loadKpiCards()
@@ -976,6 +1152,26 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Sprint 5 T1.1: 进入室内的渐黑蒙层 (镜头推进 1s + 渐黑 0.6s) */
+.transition-overlay {
+  position: fixed; inset: 0; background: #000;
+  z-index: 9999; pointer-events: none;
+  opacity: 0; transition: opacity 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.transition-overlay.fade-black { opacity: 1; background: #000; }
+/* T1.1 entry C: vignette 径向暗化, 透出选中区域 */
+.transition-overlay.vignette {
+  opacity: 1;
+  background: radial-gradient(
+    ellipse 28% 32% at var(--vx, 50%) var(--vy, 50%),
+    transparent 0%,
+    rgba(0, 0, 0, 0.4) 35%,
+    rgba(0, 0, 0, 0.85) 70%,
+    rgba(0, 0, 0, 0.96) 100%
+  );
+  transition: background 0.6s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease-out;
+}
+
 /* Sprint 3 E: 1920×1080 设计基准 + JS 算 transform: scale, 周边背景由 body 兜底 */
 body, html { background: #0a0e1a; margin: 0; padding: 0; }
 .overview-screen {
@@ -1359,6 +1555,10 @@ body, html { background: #0a0e1a; margin: 0; padding: 0; }
   font-size: 18px; font-weight: 700; min-width: 36px; text-align: right;
 }
 
+/* AREA_COMPARE_CHART: ECharts 容器 */
+.compare-chart {
+  width: 100%; height: 200px; margin-top: 6px;
+}
 /* 活跃告警列表 */
 .alarm-list { display: flex; flex-direction: column; gap: 6px; }
 .alarm-item {
@@ -1420,6 +1620,7 @@ body, html { background: #0a0e1a; margin: 0; padding: 0; }
 .area-pin-stack {
   display: flex; flex-direction: column; align-items: center;
   width: 120px;
+  pointer-events: none;  /* HOVER_HIT_V1: 事件穿透到下方 polygon */
 }
 .area-label {
   display: inline-flex; align-items: center; gap: 6px;

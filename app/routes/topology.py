@@ -266,13 +266,19 @@ def _auto_layout_level2(project_id, parent_node_id):
     except (TypeError, ValueError):
         return jsonify({'error': 'parent_node_id must be int'}), 400
 
-    parent_node = TopologyNode.query.get(parent_node_id)
-    if not parent_node:
-        return jsonify({'error': 'parent_node not found'}), 404
-
-    parent_device = Device.query.get(parent_node.device_id) if parent_node.device_id else None
-    if not parent_device:
-        return jsonify({'error': 'parent device removed'}), 400
+    # AGG_MEMBER_DEVICE_FALLBACK: parent_node_id < 0 类型是“聚合成员”, 值是 -device_id
+    if parent_node_id < 0:
+        parent_node = None
+        parent_device = Device.query.get(-parent_node_id)
+        if not parent_device:
+            return jsonify({'error': 'parent device not found'}), 404
+    else:
+        parent_node = TopologyNode.query.get(parent_node_id)
+        if not parent_node:
+            return jsonify({'error': 'parent_node not found'}), 404
+        parent_device = Device.query.get(parent_node.device_id) if parent_node.device_id else None
+        if not parent_device:
+            return jsonify({'error': 'parent device removed'}), 400
 
     # 二级 canvas: 找 or 建
     canvas = (TopologyCanvas.query

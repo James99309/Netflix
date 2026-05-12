@@ -162,37 +162,47 @@ function initGraph() {
     if (options?.ui !== false) cancelLongPress()
   })
 
-  // 双击只用于近端机进二级 (T5.1: 聚合 toggle 改长按 2s)
+  // AGG_MEMBER_FRONTEND_OK: 双击普通近端机 + 聚合成员都可进二级（聚合成员用 -device_id 作 parent_node_id）
   graph.on('node:dblclick', ({ node }) => {
     if (level.value !== 1) return
     const data = node.getData() || {}
-    if (data.isAggregate || data.isAggregateMember) return  // 聚合相关走长按
+    if (data.isAggregate) {
+      console.warn('[topo] 折叠的聚合节点：请先长按展开，再双击具体成员')
+      return
+    }
     drillDown(data)
   })
 }
 
-// T5.1: 长按触发聚合 toggle
-const LONG_PRESS_MS = 1000
+// T5.1 + PRESS_DELAY_MS: 长按聚合，加豁免期避免双击污染
+const PRESS_DELAY_MS = 400         // mousedown 后等 180ms 才算"持续按住"
+const LONG_PRESS_HOLD_MS = 700     // 进入持续按住后再 820ms 触发 (总 1000ms)
+let pressDelayTimer = null
 let longPressTimer = null
 let longPressNode = null
 function startLongPress(node) {
   cancelLongPress()
   longPressNode = node
-  // 加 CSS class 触发"按住中"动画 (2s 进度环)
-  const data = node.getData() || {}
-  if (data.isAggregate || data.isAggregateMember) {
-    node.attr('body/class', `topo-node-body topo-status-${data.statusKey || 'online'} topo-longpress`)
-  }
-  longPressTimer = setTimeout(() => {
-    if (longPressNode === node) handleLongPress(node)
-    longPressTimer = null
-    longPressNode = null
-  }, LONG_PRESS_MS)
+  // 阶段 1: 等 PRESS_DELAY_MS 判定是否"真持续按住", 期间有任何 mouseup 则取消
+  pressDelayTimer = setTimeout(() => {
+    pressDelayTimer = null
+    if (longPressNode !== node) return  // 已被取消
+    const data = node.getData() || {}
+    if (data.isAggregate || data.isAggregateMember) {
+      node.attr('body/class', `topo-node-body topo-status-${data.statusKey || 'online'} topo-longpress`)
+    }
+    // 阶段 2: 再等 LONG_PRESS_HOLD_MS 触发聚合 toggle
+    longPressTimer = setTimeout(() => {
+      if (longPressNode === node) handleLongPress(node)
+      longPressTimer = null
+      longPressNode = null
+    }, LONG_PRESS_HOLD_MS)
+  }, PRESS_DELAY_MS)
 }
 function cancelLongPress() {
+  if (pressDelayTimer) { clearTimeout(pressDelayTimer); pressDelayTimer = null }
   if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null }
   if (longPressNode) {
-    // 还原 class (去掉 topo-longpress)
     const data = longPressNode.getData() || {}
     const base = data.isAggregate
       ? `topo-node-body topo-node-aggregate topo-status-${data.statusKey || 'online'}`
@@ -495,18 +505,29 @@ async function autoLayout() {
   }
 }
 
-// T3: 双击近端机 → 进入二级拓扑
+// DRILL_DOWN_RELAXED: 双击近端机 → 二级, 兼容多种命名 + dbId fallback
+function _isJfrp(typeName) {
+  const t = String(typeName || '').toLowerCase()
+  return t.includes('近端') || t === 'frp' || t.includes('jfrp') || t.includes('回拉')
+}
 async function drillDown(nodeData) {
   const dev = deviceMap.value[nodeData.deviceId]
-  if (!dev) return
+  if (!dev) {
+    console.warn('[topo] drillDown skip: device not in map', nodeData)
+    return
+  }
   const typeName = deviceTypeName(dev)
-  if (typeName !== '近端机') return
-  parentNodeId.value = nodeData.dbId
+  if (!_isJfrp(typeName)) {
+    console.warn('[topo] drillDown skip: not a near-end device', { typeName, dev })
+    return
+  }
+  // 聚合成员 dbId=null → 用 deviceId fallback (后端未兼容则 autoLayout 重建)
+  // AGG_MEMBER_FRONTEND_OK: 聚合成员 dbId=null → -dev.id (负数)，后端已识别
+  parentNodeId.value = nodeData.dbId ?? (-dev.id)
   parentDeviceName.value = dev.name || `近端机 #${dev.id}`
   level.value = 2
   loaded.value = false
   await loadCanvas()
-  // 如果二级画布是空 (首次进入), 自动跑一次 auto-layout 生成远端机
   if (nodes.value.length === 0) {
     await autoLayout()
   }

@@ -361,6 +361,91 @@ def overview_areas(project_id):
     return jsonify(result)
 
 
+@bp.route('/api/overview/area-compare/<int:project_id>', methods=['GET'])
+@login_required
+def overview_area_compare(project_id):
+    """区域横向比较 (项目总览面板 "区域横向比较" 榱状柱图).
+
+    字段: id, name, device_total, device_online, online_rate(%),
+          alarm_critical/high/medium/low/total, health_score, personnel_count
+    """
+    from app.models.area import Area
+    from app.models.device import Device
+    from app.models.alarm import Alarm, AlarmCode
+    from app.models.personnel import Personnel
+    SEVERITY_ALIAS = {'major': 'high', 'minor': 'medium', 'warning': 'low'}
+    code_level = {c.code: (c.level or 'medium').lower() for c in AlarmCode.query.all()}
+
+    areas = (Area.query
+             .filter(Area.project_id == project_id, Area.deleted_at.is_(None))
+             .order_by(Area.sort_order, Area.id)
+             .all())
+    if not areas:
+        return jsonify([])
+
+    devs = (Device.query
+            .filter(Device.project_id == project_id, Device.deleted_at.is_(None))
+            .all())
+    dev_by_area = {}
+    online_by_area = {}
+    dev_id2area = {}
+    for d in devs:
+        aid = d.area_id
+        if not aid:
+            continue
+        dev_by_area[aid] = dev_by_area.get(aid, 0) + 1
+        if d.is_online:
+            online_by_area[aid] = online_by_area.get(aid, 0) + 1
+        dev_id2area[d.id] = aid
+
+    alarms = (db.session.query(Alarm)
+              .join(Device, Device.id == Alarm.device_id)
+              .filter(Alarm.status.in_(('pending', 'processing')),
+                      Device.project_id == project_id,
+                      Device.deleted_at.is_(None))
+              .all())
+    alarm_by_area = {}
+    for a in alarms:
+        aid = dev_id2area.get(a.device_id)
+        if not aid:
+            continue
+        lvl = code_level.get(a.alarm_type, 'medium')
+        lvl = SEVERITY_ALIAS.get(lvl, lvl)
+        bucket = alarm_by_area.setdefault(aid, {'critical': 0, 'high': 0, 'medium': 0, 'low': 0})
+        if lvl in bucket:
+            bucket[lvl] += 1
+
+    area_ids = {a.id for a in areas}
+    persons = Personnel.query.filter(
+        Personnel.deleted_at.is_(None),
+        Personnel.area_id.in_(area_ids) if area_ids else False,
+    ).all()
+    pers_by_area = {}
+    for p in persons:
+        if p.area_id:
+            pers_by_area[p.area_id] = pers_by_area.get(p.area_id, 0) + 1
+
+    result = []
+    for a in areas:
+        total = dev_by_area.get(a.id, 0)
+        online = online_by_area.get(a.id, 0)
+        rate = round((online / total * 100), 1) if total else 0
+        ab = alarm_by_area.get(a.id, {})
+        c = ab.get('critical', 0); h = ab.get('high', 0); m = ab.get('medium', 0); l = ab.get('low', 0)
+        alarm_total = c + h + m + l
+        penalty = c * 15 + h * 8 + m * 3 + l * 1
+        health = max(0, min(100, round(rate - penalty, 1)))
+        result.append({
+            'id': a.id, 'name': a.name,
+            'device_total': total, 'device_online': online, 'online_rate': rate,
+            'alarm_critical': c, 'alarm_high': h, 'alarm_medium': m, 'alarm_low': l,
+            'alarm_total': alarm_total,
+            'health_score': health,
+            'personnel_count': pers_by_area.get(a.id, 0),
+        })
+    return jsonify(result)
+
+
 # Sprint 3 A (2026-05-11): 总览大屏 - TOP N 告警设备 (运维区 TOP10 真实数据源)
 @bp.route('/api/overview/top-alarms/<int:project_id>', methods=['GET'])
 @login_required
