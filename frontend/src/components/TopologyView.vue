@@ -25,6 +25,10 @@
                 :title="'根据系统/产品库自动生成节点 + 连线'">
           <Wand2 :size="14" /> {{ layouting ? '生成中…' : '自动布局' }}
         </button>
+        <button class="topo-btn" :class="{ 'demo-active': demoMode }" @click="toggleDemo"
+                title="演示 4 种状态: 在线 / 告警 / 严重告警 / 离线">
+          <Sparkles :size="14" /> {{ demoMode ? '演示中' : '状态演示' }}
+        </button>
         <button class="topo-btn" disabled title="T3 实现">
           <Plus :size="14" /> 添加节点
         </button>
@@ -51,7 +55,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { Graph } from '@antv/x6'
-import { Network, Wand2, Plus, Maximize2, ChevronLeft } from 'lucide-vue-next'
+import { Network, Wand2, Plus, Maximize2, ChevronLeft, Sparkles } from 'lucide-vue-next'
 import { api } from '../api'
 
 const props = defineProps({
@@ -76,6 +80,10 @@ const parentDeviceName = ref('')  // 二级页面顶部显示来源近端机名
 const deviceAlarmLevel = ref({})
 const LEVEL_RANK = { critical: 4, high: 3, major: 3, medium: 2, minor: 2, low: 1, warning: 1 }
 
+// T4.2 演示模式: 假装 link 按 index 轮流 4 种状态 (normal/link_alarm/critical/offline)
+const demoMode = ref(false)
+const DEMO_STATUSES = ['normal', 'link_alarm', 'critical', 'offline']
+
 // 设备类型 → 节点配色 / 简称
 const TYPE_STYLE = {
   '信道机':   { color: '#06b6d4', label: '信道' },
@@ -88,9 +96,10 @@ const TYPE_STYLE = {
   '对讲机':   { color: '#a855f7', label: '对讲' },
 }
 const STATUS_RING = {
-  alarm:   '#ef4444',  // 告警红
-  offline: '#94a3b8',  // 离线灰
-  online:  '#22c55e',  // 正常绿
+  online:   '#22c55e',  // 在线绿
+  alarm:    '#f59e0b',  // 链路告警/非 critical 告警 黄
+  critical: '#ef4444',  // 严重告警 红
+  offline:  '#94a3b8',  // 离线灰
 }
 
 const GRID_SIZE = 16
@@ -235,13 +244,16 @@ function linkStatusKey(fromDev, toDev) {
 function renderToGraph() {
   if (!graph) return
   graph.clearCells()
-  // 节点
+  // 节点 (T4.2: demo 模式按 idx 轮转 4 状态)
+  const NODE_DEMO = ['online', 'alarm', 'critical', 'offline']
+  let nIdx = 0
   for (const n of nodes.value) {
     const dev = deviceMap.value[n.device_id]
     const typeName = deviceTypeName(dev) || ''
     const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
-    const statusKey = nodeStatusKey(dev)
-    const ringColor = STATUS_RING[statusKey]
+    const statusKey = demoMode.value ? NODE_DEMO[nIdx % NODE_DEMO.length] : nodeStatusKey(dev)
+    nIdx++
+    const ringColor = STATUS_RING[statusKey] || '#94a3b8'
     const labelName = dev?.name || `#${n.id}`
     graph.addNode({
       id: `node-${n.id}`,
@@ -269,13 +281,36 @@ function renderToGraph() {
       data: { dbId: n.id, deviceId: n.device_id, typeName, statusKey },
     })
   }
-  // 连线 (T4.1: 上下行双向流光 + 4 级状态色)
+  // 连线 (T4.1: 上下行双向流光 + 4 级状态色; T4.2: 两根边用 vertices 错开)
   const nodeDevMap = {}
-  for (const n of nodes.value) nodeDevMap[n.id] = deviceMap.value[n.device_id]
+  const nodePosMap = {}  // node id → 中心点 (用于算 vertices)
+  for (const n of nodes.value) {
+    nodeDevMap[n.id] = deviceMap.value[n.device_id]
+    nodePosMap[n.id] = { cx: n.grid_x + 48, cy: n.grid_y + 24 }  // 节点 96×48 中心
+  }
+  let lkIdx = 0
   for (const lk of links.value) {
     const fromDev = nodeDevMap[lk.from_node_id]
     const toDev = nodeDevMap[lk.to_node_id]
-    const linkStatus = linkStatusKey(fromDev, toDev)
+    let linkStatus
+    if (demoMode.value) {
+      linkStatus = DEMO_STATUSES[lkIdx % DEMO_STATUSES.length]
+    } else {
+      linkStatus = linkStatusKey(fromDev, toDev)
+    }
+    lkIdx++
+    // T4.2: 两根边各加一个中点 vertex, 垂直错开 8px 让它们视觉分开
+    const sp = nodePosMap[lk.from_node_id]
+    const tp = nodePosMap[lk.to_node_id]
+    const mx = (sp.cx + tp.cx) / 2
+    const my = (sp.cy + tp.cy) / 2
+    // 法线方向偏移 (避免完全水平时上下叠)
+    const dx = tp.cx - sp.cx, dy = tp.cy - sp.cy
+    const len = Math.max(1, Math.hypot(dx, dy))
+    const nx = -dy / len, ny = dx / len  // 法线
+    const OFFSET = 7
+    const downV = { x: mx + nx * OFFSET, y: my + ny * OFFSET }
+    const upV   = { x: mx - nx * OFFSET, y: my - ny * OFFSET }
     // 状态 → 配色: 下行 / 上行 (plan §6.5)
     // normal: 蓝 + 青; link_alarm: 双向黄; critical: 双向红; offline: 双向灰
     const palette = {
@@ -285,12 +320,13 @@ function renderToGraph() {
       offline:    { down: '#64748b', up: '#64748b', dasharray: '4 4', width: 1.5 },
     }[linkStatus] || { down: '#06b6d4', up: '#06b6d4', dasharray: '6 4', width: 1.5 }
 
-    // 下行: from → to
+    // 下行: from → to, 中点偏一侧
     graph.addEdge({
       id: `edge-${lk.id}-down`,
       source: { cell: `node-${lk.from_node_id}` },
       target: { cell: `node-${lk.to_node_id}` },
-      router: { name: 'normal' },
+      vertices: [downV],
+      connector: { name: 'smooth' },
       attrs: {
         line: {
           stroke: palette.down,
@@ -302,12 +338,13 @@ function renderToGraph() {
       },
       data: { dbId: lk.id, direction: 'down', linkStatus },
     })
-    // 上行: to → from (反向)
+    // 上行: to → from, 中点偏另一侧
     graph.addEdge({
       id: `edge-${lk.id}-up`,
       source: { cell: `node-${lk.to_node_id}` },
       target: { cell: `node-${lk.from_node_id}` },
-      router: { name: 'normal' },
+      vertices: [upV],
+      connector: { name: 'smooth' },
       attrs: {
         line: {
           stroke: palette.up,
@@ -317,7 +354,6 @@ function renderToGraph() {
           class: `topo-link topo-link-${linkStatus} topo-link-up`,
         },
       },
-      zIndex: -1,  // 上行边压在下行边后面, 视觉上稍错开
       data: { dbId: lk.id, direction: 'up', linkStatus },
     })
   }
@@ -381,6 +417,12 @@ async function drillDown(nodeData) {
   if (nodes.value.length === 0) {
     await autoLayout()
   }
+}
+
+// T4.2: 演示模式 toggle
+function toggleDemo() {
+  demoMode.value = !demoMode.value
+  renderToGraph()
 }
 
 // T3: 返回一级
@@ -458,6 +500,10 @@ onUnmounted(() => {
 .topo-btn.primary:hover:not([disabled]) {
   background: linear-gradient(90deg, rgba(6,182,212,0.28), rgba(139,92,246,0.28));
   border-color: rgba(6,182,212,0.6);
+}
+.topo-btn.demo-active {
+  background: rgba(245,158,11,0.18); color: #f59e0b;
+  border-color: rgba(245,158,11,0.5);
 }
 
 /* 空态 / loading */
