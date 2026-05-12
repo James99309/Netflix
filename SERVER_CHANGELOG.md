@@ -260,3 +260,29 @@
 - setPitch/setRotation API 调用生效, pitch 50→40, rotation 0→21
 
 **踩坑沉淀**: `Loca.PolygonLayer` 选项分两层 - constructor (cullface/acceptLight/zIndex), setStyle (colors/altitude/hasSide). hasSide 必须 setStyle 才生效, 这是反直觉的设计
+
+## 2026-05-12 13:30 — Sprint 3 C 收尾: 描边回退 + 图纸叠加 + 立体 marker
+
+**最终方案 (经多轮迭代沉淀)**:
+
+### 区域呈现
+- **放弃 Loca 3D 光幕墙**: 闭合/顶盖/透明问题搞不定, 用户决定回退
+- AMap.Polygon (2D 描边) + 半透明填充 by severity, 保留 3D 地图视角 (pitch 50°)
+
+### 楼层图叠加 (T4c)
+- 数据: GET /api/areas 拿 layerTransform (sw/ne/rotate) + floors[], GET /api/floors/<basis_id>/image 拿图纸 blob
+- 选基准层: is_basis=true 优先 → floor_num=1 → 首个
+- **图纸 → AMap.ImageLayer 原生地面图层** (AMap 2.0 默认加载, 替代废弃的 GroundImage), 3D 视角自动透视
+- **Canvas 预处理**:
+  1. clip 按 boundary_polygon (地理 → 像素映射 by sw/ne) → 图外 alpha=0
+  2. translate(W/2, H/2) → rotate(layerTransform.rotate deg) → translate(-W/2, -H/2) → drawImage → 还原图纸地图视觉朝向
+  3. canvas.toBlob('image/png') 喂给 ImageLayer
+- 释放: rawUrl revoke, clippedUrl 在 onUnmounted revoke
+- 关键踩坑: lucide-vue-next 的 Map icon 遮蔽 JS 全局 Map → new globalThis.Map() (memo 沉淀)
+
+### 立体 marker (T4d)
+- marker content 三层结构: 胶囊 (顶) + 1.5px 细针 56px (中) + 12px 脉冲光晕 (底)
+- offset Y=-82 让光晕中心贴在 polygon center
+- 落地光晕 1.8s pulse 动画, 胶囊 cyan 外发光 + 黑投影显悬浮
+
+**部署**: 7+ 轮 scp+build+docker cp 迭代, 最后 md5 5631b59b

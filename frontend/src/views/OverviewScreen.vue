@@ -19,6 +19,7 @@
 
       <div v-show="mode === 'map'" class="map-wrap">
         <div ref="mapEl" class="map-canvas"></div>
+        <!-- T4c v2: 改用 AMap.GroundImage 原生图层 (3D 视角正确透视) -->
         <div v-if="mapLoading" class="map-state">地图加载中…</div>
         <div v-else-if="!areas.length" class="map-state">该项目暂无区域</div>
 
@@ -266,13 +267,15 @@ use([CanvasRenderer, BarChart, LineChart, PieChart, GridComponent, TooltipCompon
 const route = useRoute()
 const projectId = computed(() => Number(route.query.project_id) || null)
 
-// Sprint 3 T1: 地图状态
+// Sprint 3 T1: 地图状态 (T4b 光幕方案放弃, 回退 AMap.Polygon 描边, 保留 3D 地图)
 const mapEl = ref(null)
 let map = null
-let loca = null               // T4b: Loca.Container
-let polygonLayer = null       // T4b: Loca.PolygonLayer (3D 拔起光幕)
-let geoSource = null          // T4b: Loca.GeoJSONSource
+const polygons = []
 const markers = []
+
+// T4c v2: 区域基准层图纸叠加 - 用 AMap.GroundImage 原生图层 (3D 视角下自动透视)
+//   存放: { areaId → { layer: AMap.GroundImage, imgUrl: blob URL } } 用于增量/清理
+const groundImages = new globalThis.Map()
 const areas = ref([])
 const mapLoading = ref(false)
 
@@ -460,14 +463,13 @@ const healthScoreDisplay = computed(() => {
 })
 
 // 告警严重度 → polygon 配色
-// T4b: Loca PolygonLayer 光幕配色
-// top + sideTop 完全透明, sideBottom 实色 → 拔地而起逐渐渐隐的围墙效果
+// 区域描边配色 (T4b 光幕方案放弃, 回 2D Polygon)
 const SEVERITY_STYLE = {
-  critical: { top: 'rgba(0,0,0,0)', sideTop: 'rgba(239,68,68,0)',  sideBottom: 'rgba(239,68,68,0.95)' },
-  high:     { top: 'rgba(0,0,0,0)', sideTop: 'rgba(245,158,11,0)', sideBottom: 'rgba(245,158,11,0.90)' },
-  medium:   { top: 'rgba(0,0,0,0)', sideTop: 'rgba(234,179,8,0)',  sideBottom: 'rgba(234,179,8,0.85)' },
-  low:      { top: 'rgba(0,0,0,0)', sideTop: 'rgba(6,182,212,0)',  sideBottom: 'rgba(6,182,212,0.85)' },
-  normal:   { top: 'rgba(0,0,0,0)', sideTop: 'rgba(6,182,212,0)',  sideBottom: 'rgba(6,182,212,0.80)' },
+  critical: { fillColor: '#ef4444', strokeColor: '#dc2626', opacity: 0.45 },
+  high:     { fillColor: '#f59e0b', strokeColor: '#d97706', opacity: 0.40 },
+  medium:   { fillColor: '#eab308', strokeColor: '#ca8a04', opacity: 0.35 },
+  low:      { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.30 },
+  normal:   { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.25 },
 }
 const projectName = ref('')
 const mode = ref('map')
@@ -512,7 +514,7 @@ async function loadProject() {
 async function refreshAll() {
   if (locked.value) return  // 401 锁屏后不刷新
   await Promise.all([
-    loadAreas().then(() => drawAreas()),
+    loadAreas().then(() => drawAreas(false)),  // T4b v2: 刷新不复位视角
     loadProjectHealth(),
     loadAlarmStats(),
     loadActiveAlarms(),
@@ -539,6 +541,120 @@ async function loadAlarmStats() {
     if (e?.status === 401) locked.value = true
     else alarmStats.value = { status_counts: {}, trend_24h: [], dev_healthy: 0, dev_offline: 0, dev_alarm: 0 }
   }
+}
+
+// T4c v3 (2026-05-12): 区域基准层图纸 - 用 AMap.ImageLayer (2.0 默认加载, 替代废弃的 GroundImage)
+//   ImageLayer 是原生 WebGL 地面图层, 3D 视角自动透视, 不用 plugin
+//   T4c v4: 加 canvas 预裁切 - 按 boundary_polygon 把图纸外区域抹成透明, 解决矩形多余露出
+
+// 把图片按 boundary_polygon (地理坐标) 裁成 PNG (图外 alpha=0) + rotate 度预旋转
+//   lt: { sw, ne, rotate } - 图片地理 bounds + 旋转角度
+//   polygonGeo: [[lng,lat], ...] - 区域边界 (地理坐标)
+//   语义对齐 MapManagement.vue: img 在 sw/ne 矩形内以中心点旋转 rotate 度
+async function clipImageByPolygon(srcUrl, imgW, imgH, polygonGeo, lt) {
+  const rotate = Number(lt?.rotate) || 0
+  const hasPoly = Array.isArray(polygonGeo) && polygonGeo.length >= 3
+  if (!hasPoly && !rotate) return srcUrl  // 既不裁也不转 → 直接用原图
+  const img = new Image()
+  await new Promise((res) => { img.onload = res; img.onerror = res; img.src = srcUrl })
+  const canvas = document.createElement('canvas')
+  canvas.width = imgW; canvas.height = imgH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return srcUrl
+  const swLng = lt.sw[0], swLat = lt.sw[1]
+  const neLng = lt.ne[0], neLat = lt.ne[1]
+  const dLng = (neLng - swLng) || 1
+  const dLat = (neLat - swLat) || 1
+
+  // 1. 按 boundary_polygon (地理 → 像素, 基于 sw/ne) 做 clip
+  if (hasPoly) {
+    ctx.beginPath()
+    polygonGeo.forEach((pt, i) => {
+      const lng = Array.isArray(pt) ? pt[0] : pt.lng
+      const lat = Array.isArray(pt) ? pt[1] : pt.lat
+      const px = (lng - swLng) / dLng * imgW
+      const py = (neLat - lat) / dLat * imgH
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
+    })
+    ctx.closePath()
+    ctx.clip()
+  }
+
+  // 2. 围绕画布中心旋转 rotate 度后绘制 (对齐 MapManagement.vue 的 transform: rotate)
+  ctx.save()
+  ctx.translate(imgW / 2, imgH / 2)
+  ctx.rotate(rotate * Math.PI / 180)
+  ctx.translate(-imgW / 2, -imgH / 2)
+  ctx.drawImage(img, 0, 0, imgW, imgH)
+  ctx.restore()
+
+  return await new Promise(resolve => {
+    canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : srcUrl), 'image/png')
+  })
+}
+
+async function loadAreaOverlays() {
+  if (!map || !window.AMap || !projectId.value) return
+  const Ctor = window.AMap.ImageLayer
+  if (!Ctor) {
+    console.warn('[T4c] AMap.ImageLayer 不可用')
+    return
+  }
+  let list = []
+  try {
+    list = await api.get('/api/areas')
+    if (!Array.isArray(list)) list = list?.items || []
+  } catch (e) {
+    if (e?.status === 401) locked.value = true
+    return
+  }
+  const token = localStorage.getItem('netflex_token')
+  let added = 0
+  for (const area of list) {
+    if (area.project_id && area.project_id !== projectId.value) continue
+    if (groundImages.has(area.id)) continue
+    const lt = area.layerTransform
+    if (!Array.isArray(lt?.sw) || !Array.isArray(lt?.ne)) continue
+    const floors = area.floors || []
+    if (!floors.length) continue
+    const sorted = [...floors].sort((a, b) => (a.floor_num ?? 999) - (b.floor_num ?? 999))
+    const basis = sorted.find(f => f.is_basis) || sorted.find(f => f.floor_num === 1) || sorted[0]
+    if (!basis) continue
+    try {
+      const resp = await fetch(`/api/floors/${basis.id}/image`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
+      if (!resp.ok) { console.warn('[T4c] 拉图纸失败', basis.id, resp.status); continue }
+      const blob = await resp.blob()
+      const rawUrl = URL.createObjectURL(blob)
+      // 取自然尺寸
+      const _img = new Image()
+      await new Promise(res => { _img.onload = res; _img.onerror = res; _img.src = rawUrl })
+      const imgW = _img.naturalWidth || basis.image_width || 1000
+      const imgH = _img.naturalHeight || basis.image_height || 1000
+      // T4c v4: 按 boundary_polygon 裁切, 图外透明
+      const polyGeo = area.boundary_polygon || area.boundaryPolygon || []
+      const clippedUrl = await clipImageByPolygon(rawUrl, imgW, imgH, polyGeo, lt)
+      if (clippedUrl !== rawUrl) {
+        try { URL.revokeObjectURL(rawUrl) } catch (_) {}
+      }
+      const bounds = new window.AMap.Bounds(
+        new window.AMap.LngLat(lt.sw[0], lt.sw[1]),
+        new window.AMap.LngLat(lt.ne[0], lt.ne[1]),
+      )
+      const layer = new Ctor({
+        url: clippedUrl,
+        bounds,
+        opacity: 1,
+        zIndex: 130,
+      })
+      map.add(layer)
+      groundImages.set(area.id, { layer, imgUrl: clippedUrl })
+      added++
+      console.log('[T4c] ImageLayer added', area.id, area.name, 'clipped=' + (clippedUrl !== rawUrl))
+    } catch (err) { console.warn('[T4c] overlay 失败', area.id, err) }
+  }
+  console.log('[T4c] 加载完成, 共', added, '个图纸')
 }
 
 // Sprint 3 B (2026-05-12): 拉业务 5 卡聚合数据
@@ -588,9 +704,8 @@ async function loadProjectHealth() {
 }
 
 async function initMapWhenReady() {
-  // AMap + Loca scripts 已在 index.html 加载, polling 等就绪
-  for (let i = 0; i < 80; i++) {
-    if (window.AMap && window.AMap.Map && window.Loca && window.Loca.Container) break
+  for (let i = 0; i < 50; i++) {
+    if (window.AMap && window.AMap.Map) break
     await new Promise(r => setTimeout(r, 100))
   }
   if (!window.AMap || !window.AMap.Map) {
@@ -598,45 +713,25 @@ async function initMapWhenReady() {
     return
   }
   initMap()
-  if (!window.Loca || !window.Loca.Container) {
-    console.warn('Loca SDK 未就绪, 降级为 AMap.Polygon')
-  }
   await loadAreas()
-  drawAreas()
+  drawAreas(true)  // 初始进入页面 fit 一次
 }
 
 function initMap() {
   if (!mapEl.value || map) return
   map = new window.AMap.Map(mapEl.value, {
-    viewMode: '3D',
-    pitch: 50,            // T4b 修正: 拉到 50° 让光幕墙竖立感更强
-    pitchEnable: true,    // 鼠标右键拖拽 / Ctrl+左键拖拽 改 pitch
-    rotateEnable: true,   // 鼠标右键拖拽 / Ctrl+左键拖拽 改旋转
+    viewMode: '3D',         // 保留 3D 地图视角
+    pitch: 50,              // 俯视 50°
+    pitchEnable: true,
+    rotateEnable: true,
     dragEnable: true,
     zoomEnable: true,
-    keyboardEnable: true, // 键盘方向键 pan, +/- 缩放, A/D 旋转, W/S pitch
+    keyboardEnable: true,
     zoom: 16,
     center: [121.473701, 31.230416],
     mapStyle: 'amap://styles/dark',
     skyColor: '#0a0e1a',
   })
-  // T4b: 创建 Loca 容器 (在 map 之后)
-  if (window.Loca && window.Loca.Container) {
-    loca = new window.Loca.Container({ map })
-  }
-  // T4b 修正: 加 ControlBar (3D 旋转/俯仰盘) 让用户能直观控制视角
-  // 加载 ControlBar 插件后挂到右上角
-  if (window.AMap?.plugin) {
-    window.AMap.plugin(['AMap.ControlBar'], () => {
-      try {
-        map.addControl(new window.AMap.ControlBar({
-          position: { left: '90px', top: '90px' },  // 避开顶部 brand header + 左侧模式切换栏
-          showZoomBar: false,
-          showControlButton: true,
-        }))
-      } catch (_) {}
-    })
-  }
 }
 
 async function loadAreas() {
@@ -653,106 +748,54 @@ async function loadAreas() {
   }
 }
 
-function drawAreas() {
+function drawAreas(fit = false) {
   if (!map || !window.AMap) return
-  // 清旧 markers (label)
+  // 清旧
+  for (const p of polygons) map.remove(p)
   for (const m of markers) map.remove(m)
-  markers.length = 0
+  polygons.length = 0; markers.length = 0
 
-  // T4b: 构建 GeoJSON FeatureCollection (Loca PolygonLayer 数据源)
-  const features = []
   for (const a of areas.value) {
     if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
     const style = SEVERITY_STYLE[a.alarm_severity] || SEVERITY_STYLE.normal
-    features.push({
-      type: 'Feature',
-      properties: {
-        id: a.id,
-        name: a.name,
-        severity: a.alarm_severity,
-        top: style.top,
-        sideTop: style.sideTop,
-        sideBottom: style.sideBottom,
-        alpha: style.alpha,
-      },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [a.boundary_polygon.map(p => Array.isArray(p) ? p : [p.lng, p.lat])],
-      },
+    const poly = new window.AMap.Polygon({
+      path: a.boundary_polygon,
+      strokeColor: style.strokeColor,
+      strokeWeight: 2,
+      strokeOpacity: 0.9,
+      fillColor: style.fillColor,
+      fillOpacity: style.opacity,
+      cursor: 'pointer',
     })
+    map.add(poly)
+    polygons.push(poly)
 
-    // 区域名 marker (顶部, 不变)
+    // 区域名 marker (T4d: 立体效果 - 胶囊 + 针 + 落地光晕)
     const sevLabel = a.alarm_severity === 'normal' ? '' : `<span class="sev-dot ${a.alarm_severity}"></span>`
     const mk = new window.AMap.Marker({
       position: [a.center_lng, a.center_lat],
-      offset: new window.AMap.Pixel(-60, -16),
-      content: `<div class="area-label">${sevLabel}<span class="name">${a.name}</span></div>`,
+      // anchor 落在最底部光晕中心, 让光晕"贴地"在 polygon 中心
+      offset: new window.AMap.Pixel(-60, -82),
+      content: `
+        <div class="area-pin-stack">
+          <div class="area-label">${sevLabel}<span class="name">${a.name}</span></div>
+          <div class="area-pin-stick"></div>
+          <div class="area-pin-base"></div>
+        </div>
+      `,
     })
     map.add(mk)
     markers.push(mk)
   }
 
-  // T4b: Loca 路径 - GeoJSONSource + PolygonLayer
-  if (loca && window.Loca) {
-    if (polygonLayer) {
-      loca.remove(polygonLayer)
-      try { polygonLayer.destroy() } catch (_) {}
-      polygonLayer = null
-    }
-    geoSource = new window.Loca.GeoJSONSource({
-      data: { type: 'FeatureCollection', features },
-    })
-    polygonLayer = new window.Loca.PolygonLayer({
-      zIndex: 110,
-      cullface: 'back',
-      acceptLight: false,
-    })
-    polygonLayer.setSource(geoSource)
-    // T4b 终版: 光幕墙 - 顶+侧顶透明, 侧底实色 → 拔地而起逐渐渐隐
-    polygonLayer.setStyle({
-      hasSide: true,
-      topColor: (_, f) => f.properties.top,
-      sideTopColor: (_, f) => f.properties.sideTop,
-      sideBottomColor: (_, f) => f.properties.sideBottom,
-      altitude: (_, f) => {
-        const sev = f.properties.severity
-        if (sev === 'critical') return 130
-        if (sev === 'high') return 110
-        if (sev === 'medium') return 95
-        if (sev === 'low') return 85
-        return 75  // normal
-      },
-      height: (_, f) => {
-        const sev = f.properties.severity
-        if (sev === 'critical') return 130
-        if (sev === 'high') return 110
-        if (sev === 'medium') return 95
-        if (sev === 'low') return 85
-        return 75
-      },
-    })
-    loca.add(polygonLayer)
-  } else if (window.AMap) {
-    // 降级: Loca 未就绪用 AMap.Polygon (无 3D 光幕)
-    for (const a of areas.value) {
-      if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
-      const s = SEVERITY_STYLE[a.alarm_severity] || SEVERITY_STYLE.normal
-      const poly = new window.AMap.Polygon({
-        path: a.boundary_polygon,
-        strokeColor: s.top, strokeWeight: 2, strokeOpacity: 0.9,
-        fillColor: s.top, fillOpacity: s.alpha * 0.5,
-      })
-      map.add(poly)
-    }
-  }
-
-  fitMapToAreas()
+  // 仅初始/panel toggle 时 fit, refreshAll 不动视角
+  if (fit) fitMapToAreas()
 }
 
 function fitMapToAreas() {
   if (!map || !areas.value?.length) return
   // T3h: 不再用 setFitView (它会立即改变视角导致"跳一下"), 自己算 zoom + center 一次性 setZoomAndCenter
-  // T4b: bbox 从 areas.value[].boundary_polygon 直接读 (Loca PolygonLayer 没 getPath API)
+  // bbox 从 areas.value[].boundary_polygon 直接读 (省一次 polygon.getPath 调用)
   const W = window.innerWidth
   const H = window.innerHeight
   const rightCover = panelOpen.value ? Math.round(W * 0.5) : 0
@@ -835,7 +878,7 @@ onMounted(() => {
   loadActiveAlarms()
   loadTopAlarms()
   loadKpiCards()
-  initMapWhenReady()
+  initMapWhenReady().then(() => loadAreaOverlays())
   // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())
   window.addEventListener('resize', fitMapToAreas)
@@ -857,9 +900,12 @@ onUnmounted(() => {
   if (nowTimer) clearInterval(nowTimer)
   if (refreshTimer) clearInterval(refreshTimer)  // T4a
   delete window.__nfBigScreenLock
-  // T4b: 销毁 Loca 资源
-  if (polygonLayer) { try { polygonLayer.destroy() } catch (_) {}; polygonLayer = null }
-  if (loca) { try { loca.destroy() } catch (_) {}; loca = null }
+  // T4c v2: 移除 GroundImage 图层 + 释放 blob URLs
+  for (const { layer, imgUrl } of groundImages.values()) {
+    if (map && layer) { try { map.remove(layer) } catch (_) {} }
+    if (imgUrl) { try { URL.revokeObjectURL(imgUrl) } catch (_) {} }
+  }
+  groundImages.clear()
   if (map) { map.destroy(); map = null }
 })
 </script>
@@ -906,6 +952,7 @@ onUnmounted(() => {
   width: 100%; height: 100%;
   will-change: transform;  /* T3f: GPU 层, 隔离 transition 重绘 */
 }
+/* T4c v2: 图纸叠加改用 AMap.GroundImage, 无需 CSS overlay */
 /* T3e: NETFLEX + 健康度 + 项目名 合并卡 (替代顶部 header) */
 .brand-health-card {
   position: absolute; top: 20px; left: 90px; z-index: 10;
@@ -1302,23 +1349,45 @@ onUnmounted(() => {
 </style>
 
 <style>
-/* Sprint 3 T1: 区域 marker 全局样式 (AMap marker content 不受 scoped 限制) */
+/* Sprint 3 T1 + T4d: 区域 marker 立体效果 (胶囊 + 针 + 落地光晕) */
+.area-pin-stack {
+  display: flex; flex-direction: column; align-items: center;
+  width: 120px;
+}
 .area-label {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 10px; background: rgba(15, 20, 36, 0.9);
-  border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 16px;
+  padding: 4px 10px; background: rgba(15, 20, 36, 0.92);
+  border: 1px solid rgba(6, 182, 212, 0.5); border-radius: 16px;
   color: #e5e7eb; font-size: 12px; font-weight: 500;
   white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.6), 0 0 12px rgba(6,182,212,0.25);
 }
 .area-label .name { color: #e5e7eb; }
 .area-label .sev-dot {
   width: 7px; height: 7px; border-radius: 50%;
   animation: sev-pulse 1.5s ease-in-out infinite;
 }
+/* T4d: 从胶囊垂直伸下的细针 (顶部 cyan → 底部透明渐变) */
+.area-pin-stick {
+  width: 1.5px; height: 56px;
+  background: linear-gradient(to bottom,
+    rgba(6,182,212,0.85) 0%,
+    rgba(6,182,212,0.55) 60%,
+    rgba(6,182,212,0) 100%);
+}
+/* T4d: 落地光晕 (脉冲动画) */
+.area-pin-base {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(6,182,212,0.9) 0%, rgba(6,182,212,0.4) 50%, rgba(6,182,212,0) 100%);
+  animation: pin-base-pulse 1.8s ease-in-out infinite;
+}
 .sev-dot.critical { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
 .sev-dot.high { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
 .sev-dot.medium { background: #eab308; box-shadow: 0 0 6px #eab308; }
 .sev-dot.low { background: #06b6d4; }
 @keyframes sev-pulse { 50% { opacity: 0.5; } }
+@keyframes pin-base-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.6); opacity: 0.5; }
+}
 </style>
