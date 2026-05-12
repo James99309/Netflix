@@ -12,6 +12,45 @@
 
 ---
 
+## 2026-05-12 0b4941b Sprint 5 室内楼层模式 + 区域横向比较 + 拓扑交互修复
+
+**抓手**: 给项目大屏接入室内楼层模式 (新 1100 行单页), 把"区域横向比较"占位换 ECharts 实图, 同时彻底修拓扑长按/双击/聚合成员进二级三大交互坑.
+
+### Sprint 5 室内楼层模式 (新建 IndoorView.vue + 路由)
+| 模块 | 内容 |
+|------|------|
+| 入口 | 大屏顶栏"室内"按钮 → 镜头推进当前视口中心 + 渐黑; 大屏双击区域 polygon → polygon 高亮 + 同样镜头 + 渐黑 |
+| 布局 | 100vw/100vh 全屏 (无 1920×1080 死框); 室外 AMap staticmap PNG blur 作背景; 左/中/右 三栏玻璃态 |
+| 左栏 | 搜索+退出 (移左) / 区域 / 业态 / 楼层 三段可折叠 + 各段独立玻璃滚动条 |
+| 楼层列 | 5 列 grid (楼层号/基准/业态首字色块/设备数/人员数), 0 也显示, 各列右对齐 |
+| 业态 | 8 色板 chip 网格 (商业/办公/停车场/机房/公寓/大堂/餐饮/其他), hover 联动 + click 过滤 |
+| 中央地图 | `.floor-orbit` (rotation, 轴心=视口中心) + `.floor-board` (pan/zoom) 双层 transform |
+| 交互 | 左键 pan, 滚轮 zoom 0.3~5×, 中键 yaw+pitch (8px 主轴锁防上下抖); 复位 + zoom% |
+| 模式 | 平面 / 透视 (二选一, 默认透视 30°); 图纸按 `floor.crop_polygon` CSS clip-path 裁切 |
+| Marker | cap 悬空 + 立线 + 落地光晕; cap 加反向 transform billboard 永远面相机; preserve-3d 链路完整 |
+| 搜索 | 顶栏 → 左栏顶部, `/api/devices/positionable?keyword=`, 点结果跳楼层+marker 5s 金色高亮 |
+| 右栏 | Tabs 人员/设备列表, 表头 sticky, 点行 5s 高亮联动地图 marker |
+| 角标 | 楼层右侧双胶囊 (设备 cyan / 告警 red 脉冲), 30s polling 刷新 |
+
+### Overview 区域横向比较 (replace placeholder)
+- **后端** 新端点 `GET /api/overview/area-compare/<pid>`: 每区域 `device_total / online_rate(%) / alarm_critical/high/medium/low/total / health_score / personnel_count`
+- 健康度公式: `max(0, min(100, online_rate - critical*15 - high*8 - medium*3 - low*1))`
+- **前端** ECharts 5 维度并排柱图 (设备/在线率/告警/健康度/人员), 动态适配区域数, 量纲归一化 + tooltip 显原值
+
+### TopologyView 三大交互修复
+| 问题 | 修复 |
+|------|------|
+| 双击近端机进二级被长按 timer 视觉污染 | 长按改两阶段: 400ms 豁免期 + 700ms 触发; 双击两次 mousedown 都在豁免期内, 无任何状态变化 |
+| 聚合成员双击进不去二级 | 后端 `parent_node_id < 0` → `abs()` 作 device_id; 前端聚合成员 `parentNodeId = -dev.id`; 正负 namespace 隔离 |
+| drillDown typeName 死匹配 "近端机" | 兼容多种命名: 近端机/近端/FRP/JFRP/回拉, console.warn 输出失配原因便排查 |
+
+### 验证
+- 室内: 大屏双击区域 → 进室内 → 查看楼层 → marker 立直面相机 → 双击设备/人员行 → marker 金色高亮 5s
+- 区域横向比较: 大屏侧栏滚到底, 看到 5 色多柱并排, hover 显原值
+- 拓扑: 双击普通近端机进二级; 长按 1.1s 聚合展开; 双击聚合成员进二级 (后端 autoLayout 自动建二级 canvas)
+
+---
+
 ## 2026-05-01 0735bed Sprint H.7+ 设备管理迭代 — 别名身份 + 多 sheet IO + 操作记录
 
 **抓手**: 把"设备身份"从 IP 单维升级为「项目内 (alias, IP) 双维」, 拉通产品库与白名单的 spec/description, 给白名单建立完整的导入/导出/操作记录闭环.
