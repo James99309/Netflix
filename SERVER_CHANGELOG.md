@@ -310,3 +310,16 @@
 **待补**:
 - 设备 alarm_value=0 恢复时 publish 'alarm.cleared' (现仅 inserted 触点)
 - 后续 SSE 也用于人员位置实时推送 (待定位引擎落地)
+
+## 2026-05-12 14:50 — Sprint 3 E: 1920×1080 自适应
+
+**改动**: frontend/src/views/OverviewScreen.vue
+- 整体 transform: scale 方案 (代码改动最小)
+- 设计基准: 1920×1080, scale = Math.min(W/1920, H/1080) 等比不变形
+- root 容器固定 1920×1080 + JS 算 top/left 居中
+- transform-origin: 0 0 让 top/left 像素值跟 scale 解耦
+- body/html 黑色背景兜底, 缩放留边不漏
+
+**代价**: 地图也跟随 GPU scale, 非 1:1 时有插值模糊 (4K 多见). 后续可分离地图全屏 + UI 单独 scale.
+
+**部署**: md5 8c64d9d5

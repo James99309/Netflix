@@ -3,7 +3,7 @@
   顶部 60px bar + 主体区 (S3 地图 / S4 拓扑 占位).
 -->
 <template>
-  <div class="overview-screen">
+  <div class="overview-screen" :style="screenStyle">
     <main class="content">
       <!-- 模式切换 (左侧纵向, 按用户截图调子) -->
       <div class="mode-side-switch">
@@ -314,6 +314,27 @@ function connectSSE() {
 function disconnectSSE() {
   if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null }
   if (sse) { try { sse.close() } catch (_) {}; sse = null }
+}
+
+// Sprint 3 E (2026-05-12): 1920×1080 自适应 - 整体 transform: scale + 居中
+const viewW = ref(typeof window !== 'undefined' ? window.innerWidth : 1920)
+const viewH = ref(typeof window !== 'undefined' ? window.innerHeight : 1080)
+const screenScale = computed(() => Math.min(viewW.value / 1920, viewH.value / 1080))
+const screenStyle = computed(() => {
+  const s = screenScale.value
+  return {
+    width: '1920px',
+    height: '1080px',
+    transform: `scale(${s})`,
+    transformOrigin: '0 0',
+    position: 'fixed',
+    top: `${(viewH.value - 1080 * s) / 2}px`,
+    left: `${(viewW.value - 1920 * s) / 2}px`,
+  }
+})
+function updateViewport() {
+  viewW.value = window.innerWidth
+  viewH.value = window.innerHeight
 }
 const areas = ref([])
 const mapLoading = ref(false)
@@ -922,6 +943,8 @@ onMounted(() => {
   // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())
   window.addEventListener('resize', fitMapToAreas)
+  // Sprint 3 E: 视口变化时更新 scale
+  window.addEventListener('resize', updateViewport)
   // T3e: 启动分屏轮播 (12s 一次, hover 暂停)
   startPageRotation()
   // T4a: 启动 10s 持续刷新 (首次 fetch 由 onMounted 内各 load 函数处理)
@@ -936,6 +959,7 @@ onUnmounted(() => {
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('resize', fitMapToAreas)
+  window.removeEventListener('resize', updateViewport)
   stopPageRotation()
   if (nowTimer) clearInterval(nowTimer)
   if (refreshTimer) clearInterval(refreshTimer)  // T4a
@@ -952,11 +976,13 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Sprint 3 E: 1920×1080 设计基准 + JS 算 transform: scale, 周边背景由 body 兜底 */
+body, html { background: #0a0e1a; margin: 0; padding: 0; }
 .overview-screen {
-  position: fixed; inset: 0;
   background: #0a0e1a; color: #e5e7eb;
   display: flex; flex-direction: column;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  overflow: hidden;
 }
 
 /* 左侧纵向模式切换 (浮在地图左缘, 用户截图调子) */
