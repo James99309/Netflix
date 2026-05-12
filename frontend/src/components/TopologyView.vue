@@ -72,6 +72,10 @@ const level = ref(1)
 const parentNodeId = ref(null)
 const parentDeviceName = ref('')  // 二级页面顶部显示来源近端机名
 
+// T4.1 设备告警 level 映射: device_id → 'critical'|'high'|'medium'|'low'
+const deviceAlarmLevel = ref({})
+const LEVEL_RANK = { critical: 4, high: 3, major: 3, medium: 2, minor: 2, low: 1, warning: 1 }
+
 // 设备类型 → 节点配色 / 简称
 const TYPE_STYLE = {
   '信道机':   { color: '#06b6d4', label: '信道' },
@@ -171,6 +175,26 @@ async function loadDevices() {
   }
 }
 
+// T4.1 拉活跃告警 → device_id → 最高 level
+async function loadActiveAlarms() {
+  if (!props.projectId) return
+  try {
+    const data = await api.get(`/api/alarms?project_id=${props.projectId}&real_time=1&page_size=200`)
+    const items = data?.items || []
+    const m = {}
+    for (const a of items) {
+      const lvl = (a.level || 'medium').toLowerCase()
+      const prev = m[a.device_id]
+      if (!prev || (LEVEL_RANK[lvl] || 0) > (LEVEL_RANK[prev] || 0)) {
+        m[a.device_id] = lvl
+      }
+    }
+    deviceAlarmLevel.value = m
+  } catch (e) {
+    deviceAlarmLevel.value = {}
+  }
+}
+
 function deviceTypeName(device) {
   // /api/devices 返回的字段: product_type (从 ProductType.product_type) + type (legacy)
   return device?.product_type || device?.type || '设备'
@@ -178,18 +202,33 @@ function deviceTypeName(device) {
 
 function nodeStatusKey(device) {
   if (!device) return 'offline'
-  if (device.has_active_alarm) return 'alarm'
+  const lvl = deviceAlarmLevel.value[device.id]
+  if (lvl === 'critical') return 'critical'
+  if (lvl) return 'alarm'  // high/medium/low 统称 alarm (节点环用同色)
   if (device.is_online || device.status === 'online') return 'online'
   return 'offline'
 }
 
-// T4: 链路状态推断 — 任一端离线→offline / 任一端告警→alarm / 否则 online
+// T4.1 链路状态: 4 档 (plan §6.5)
+//   - critical: 任一端 critical 级告警 → 红色 2x 速度
+//   - link_alarm: 任一端有告警但非 critical (黄色 0.5x), 模拟驻波比/链路异常
+//   - offline: 任一端离线 (灰色虚线静止)
+//   - normal: 都在线无告警 (蓝/青双向流光)
 function linkStatusKey(fromDev, toDev) {
-  const f = nodeStatusKey(fromDev)
-  const t = nodeStatusKey(toDev)
-  if (f === 'alarm' || t === 'alarm') return 'alarm'
-  if (f === 'offline' || t === 'offline') return 'offline'
-  return 'online'
+  const ranks = []
+  for (const d of [fromDev, toDev]) {
+    if (!d) { ranks.push({ kind: 'offline' }); continue }
+    const lvl = deviceAlarmLevel.value[d.id]
+    if (lvl === 'critical') { ranks.push({ kind: 'critical' }); continue }
+    if (lvl) { ranks.push({ kind: 'alarm' }); continue }
+    if (!(d.is_online || d.status === 'online')) { ranks.push({ kind: 'offline' }); continue }
+    ranks.push({ kind: 'normal' })
+  }
+  const kinds = ranks.map(r => r.kind)
+  if (kinds.includes('critical')) return 'critical'
+  if (kinds.includes('offline')) return 'offline'
+  if (kinds.includes('alarm')) return 'link_alarm'
+  return 'normal'
 }
 
 // 把 nodes + links 同步到 X6
@@ -230,31 +269,56 @@ function renderToGraph() {
       data: { dbId: n.id, deviceId: n.device_id, typeName, statusKey },
     })
   }
-  // 连线 (T4: 加流光线 + 状态色)
-  // 先建 node_id → device_id 索引, 用于查端点状态
+  // 连线 (T4.1: 上下行双向流光 + 4 级状态色)
   const nodeDevMap = {}
   for (const n of nodes.value) nodeDevMap[n.id] = deviceMap.value[n.device_id]
   for (const lk of links.value) {
     const fromDev = nodeDevMap[lk.from_node_id]
     const toDev = nodeDevMap[lk.to_node_id]
     const linkStatus = linkStatusKey(fromDev, toDev)
-    const lineColor = linkStatus === 'alarm' ? '#ef4444'
-                    : linkStatus === 'offline' ? '#64748b'
-                    : '#06b6d4'
+    // 状态 → 配色: 下行 / 上行 (plan §6.5)
+    // normal: 蓝 + 青; link_alarm: 双向黄; critical: 双向红; offline: 双向灰
+    const palette = {
+      normal:     { down: '#3b82f6', up: '#06b6d4', dasharray: '6 4', width: 1.5 },
+      link_alarm: { down: '#fbbf24', up: '#f59e0b', dasharray: '6 4', width: 2 },
+      critical:   { down: '#ef4444', up: '#dc2626', dasharray: '6 4', width: 2.5 },
+      offline:    { down: '#64748b', up: '#64748b', dasharray: '4 4', width: 1.5 },
+    }[linkStatus] || { down: '#06b6d4', up: '#06b6d4', dasharray: '6 4', width: 1.5 }
+
+    // 下行: from → to
     graph.addEdge({
-      id: `edge-${lk.id}`,
+      id: `edge-${lk.id}-down`,
       source: { cell: `node-${lk.from_node_id}` },
       target: { cell: `node-${lk.to_node_id}` },
+      router: { name: 'normal' },
       attrs: {
         line: {
-          stroke: lineColor,
-          strokeWidth: linkStatus === 'alarm' ? 2 : 1.5,
-          strokeDasharray: linkStatus === 'offline' ? '4 4' : '6 4',
-          targetMarker: { name: 'classic', size: 8 },
-          class: `topo-link topo-link-${linkStatus}`,  // T4: 流光 CSS 类
+          stroke: palette.down,
+          strokeWidth: palette.width,
+          strokeDasharray: palette.dasharray,
+          targetMarker: { name: 'classic', size: 7 },
+          class: `topo-link topo-link-${linkStatus} topo-link-down`,
         },
       },
-      data: { dbId: lk.id, linkStatus },
+      data: { dbId: lk.id, direction: 'down', linkStatus },
+    })
+    // 上行: to → from (反向)
+    graph.addEdge({
+      id: `edge-${lk.id}-up`,
+      source: { cell: `node-${lk.to_node_id}` },
+      target: { cell: `node-${lk.from_node_id}` },
+      router: { name: 'normal' },
+      attrs: {
+        line: {
+          stroke: palette.up,
+          strokeWidth: palette.width,
+          strokeDasharray: palette.dasharray,
+          targetMarker: { name: 'classic', size: 7 },
+          class: `topo-link topo-link-${linkStatus} topo-link-up`,
+        },
+      },
+      zIndex: -1,  // 上行边压在下行边后面, 视觉上稍错开
+      data: { dbId: lk.id, direction: 'up', linkStatus },
     })
   }
   // 适配视野
@@ -331,7 +395,7 @@ async function backToLevel1() {
 onMounted(async () => {
   await nextTick()
   initGraph()
-  await loadDevices()
+  await Promise.all([loadDevices(), loadActiveAlarms()])
   await loadCanvas()
 })
 
@@ -411,34 +475,60 @@ onUnmounted(() => {
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>
 
-<!-- T4: X6 SVG 元素的全局 class (scoped 选不到 X6 内部 path/rect) -->
+<!-- T4.1: X6 SVG 元素的全局 class (scoped 选不到 X6 内部 path/rect) -->
 <style>
-/* 节点状态环动画 — 告警时呼吸闪 */
+/* === 节点状态环 === */
 .topo-node-body.topo-status-alarm {
   animation: topo-pulse-alarm 1.2s ease-in-out infinite;
 }
+.topo-node-body.topo-status-critical {
+  animation: topo-pulse-critical 0.5s ease-in-out infinite;
+}
 @keyframes topo-pulse-alarm {
   0%, 100% { stroke-width: 1.5; stroke-opacity: 1; }
-  50%      { stroke-width: 3.5; stroke-opacity: 0.7; }
+  50%      { stroke-width: 3.5; stroke-opacity: 0.6; }
 }
-.topo-node-body.topo-status-offline { opacity: 0.65; }
+@keyframes topo-pulse-critical {
+  0%, 100% { stroke-width: 1.5; stroke: #ef4444; stroke-opacity: 1; }
+  50%      { stroke-width: 4;   stroke: #fb7185; stroke-opacity: 0.5; }
+}
+.topo-node-body.topo-status-offline { opacity: 0.6; }
 
-/* 连线流光: 用 stroke-dashoffset 动画 */
-.topo-link.topo-link-online {
-  animation: topo-flow-online 1.4s linear infinite;
-}
-.topo-link.topo-link-alarm {
-  animation: topo-flow-alarm 0.6s linear infinite;
-}
-.topo-link.topo-link-offline {
-  /* 离线: 虚线静止, 不动画 */
-}
-@keyframes topo-flow-online {
-  from { stroke-dashoffset: 0; }
-  to   { stroke-dashoffset: -20; }   /* dasharray 6 4 → 周期 10, 移 -20 = 2 周期 */
-}
-@keyframes topo-flow-alarm {
+/* === 链路流光 ===
+   下行 (down): dashoffset 0 → -20 (正向流动)
+   上行 (up):   dashoffset 0 → +20 (反向流动)
+*/
+@keyframes topo-flow-down {
   from { stroke-dashoffset: 0; }
   to   { stroke-dashoffset: -20; }
+}
+@keyframes topo-flow-up {
+  from { stroke-dashoffset: 0; }
+  to   { stroke-dashoffset: 20; }
+}
+
+/* 正常: 1.4s 周期 (plan §6.5 1.0x) */
+.topo-link.topo-link-normal.topo-link-down { animation: topo-flow-down 1.4s linear infinite; }
+.topo-link.topo-link-normal.topo-link-up   { animation: topo-flow-up   1.4s linear infinite; }
+
+/* 链路告警 (驻波比/链路异常): 2.8s 周期 (plan §6.5 0.5x, 慢) */
+.topo-link.topo-link-link_alarm.topo-link-down { animation: topo-flow-down 2.8s linear infinite; }
+.topo-link.topo-link-link_alarm.topo-link-up   { animation: topo-flow-up   2.8s linear infinite; }
+
+/* 严重告警: 0.7s 周期 (plan §6.5 2.0x, 快) + stroke 抖动 */
+.topo-link.topo-link-critical.topo-link-down {
+  animation: topo-flow-down 0.7s linear infinite, topo-shake-stroke 0.4s ease-in-out infinite;
+}
+.topo-link.topo-link-critical.topo-link-up {
+  animation: topo-flow-up   0.7s linear infinite, topo-shake-stroke 0.4s ease-in-out infinite;
+}
+@keyframes topo-shake-stroke {
+  0%, 100% { stroke-width: 2.5; }
+  50%      { stroke-width: 3.5; }
+}
+
+/* 离线: 虚线静止, 不动画 */
+.topo-link.topo-link-offline {
+  stroke-opacity: 0.5;
 }
 </style>
