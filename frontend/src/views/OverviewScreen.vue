@@ -460,13 +460,14 @@ const healthScoreDisplay = computed(() => {
 })
 
 // 告警严重度 → polygon 配色
-// T4b: Loca PolygonLayer 颜色 - top(顶面亮) / sideTop(侧顶亮) / sideBottom(侧底暗) 三色渐变出光幕感
+// T4b: Loca PolygonLayer 光幕配色
+// top + sideTop 完全透明, sideBottom 实色 → 拔地而起逐渐渐隐的围墙效果
 const SEVERITY_STYLE = {
-  critical: { top: '#ef4444', sideTop: '#ef4444', sideBottom: '#7f1d1d', alpha: 0.85 },
-  high:     { top: '#f59e0b', sideTop: '#f59e0b', sideBottom: '#7c2d12', alpha: 0.80 },
-  medium:   { top: '#eab308', sideTop: '#eab308', sideBottom: '#713f12', alpha: 0.75 },
-  low:      { top: '#06b6d4', sideTop: '#06b6d4', sideBottom: '#164e63', alpha: 0.70 },
-  normal:   { top: '#06b6d4', sideTop: '#06b6d4', sideBottom: '#0c4a6e', alpha: 0.55 },
+  critical: { top: 'rgba(0,0,0,0)', sideTop: 'rgba(239,68,68,0)',  sideBottom: 'rgba(239,68,68,0.95)' },
+  high:     { top: 'rgba(0,0,0,0)', sideTop: 'rgba(245,158,11,0)', sideBottom: 'rgba(245,158,11,0.90)' },
+  medium:   { top: 'rgba(0,0,0,0)', sideTop: 'rgba(234,179,8,0)',  sideBottom: 'rgba(234,179,8,0.85)' },
+  low:      { top: 'rgba(0,0,0,0)', sideTop: 'rgba(6,182,212,0)',  sideBottom: 'rgba(6,182,212,0.85)' },
+  normal:   { top: 'rgba(0,0,0,0)', sideTop: 'rgba(6,182,212,0)',  sideBottom: 'rgba(6,182,212,0.80)' },
 }
 const projectName = ref('')
 const mode = ref('map')
@@ -608,9 +609,12 @@ function initMap() {
   if (!mapEl.value || map) return
   map = new window.AMap.Map(mapEl.value, {
     viewMode: '3D',
-    pitch: 35,           // T4b: 拉到 35° 让 3D 拔起墙更明显 (原 20°)
-    pitchEnable: true,
-    rotateEnable: true,
+    pitch: 50,            // T4b 修正: 拉到 50° 让光幕墙竖立感更强
+    pitchEnable: true,    // 鼠标右键拖拽 / Ctrl+左键拖拽 改 pitch
+    rotateEnable: true,   // 鼠标右键拖拽 / Ctrl+左键拖拽 改旋转
+    dragEnable: true,
+    zoomEnable: true,
+    keyboardEnable: true, // 键盘方向键 pan, +/- 缩放, A/D 旋转, W/S pitch
     zoom: 16,
     center: [121.473701, 31.230416],
     mapStyle: 'amap://styles/dark',
@@ -619,6 +623,19 @@ function initMap() {
   // T4b: 创建 Loca 容器 (在 map 之后)
   if (window.Loca && window.Loca.Container) {
     loca = new window.Loca.Container({ map })
+  }
+  // T4b 修正: 加 ControlBar (3D 旋转/俯仰盘) 让用户能直观控制视角
+  // 加载 ControlBar 插件后挂到右上角
+  if (window.AMap?.plugin) {
+    window.AMap.plugin(['AMap.ControlBar'], () => {
+      try {
+        map.addControl(new window.AMap.ControlBar({
+          position: { left: '90px', top: '90px' },  // 避开顶部 brand header + 左侧模式切换栏
+          showZoomBar: false,
+          showControlButton: true,
+        }))
+      } catch (_) {}
+    })
   }
 }
 
@@ -687,22 +704,31 @@ function drawAreas() {
     })
     polygonLayer = new window.Loca.PolygonLayer({
       zIndex: 110,
-      shininess: 10,
-      hasSide: true,
       cullface: 'back',
-      acceptLight: true,
+      acceptLight: false,
     })
     polygonLayer.setSource(geoSource)
+    // T4b 终版: 光幕墙 - 顶+侧顶透明, 侧底实色 → 拔地而起逐渐渐隐
     polygonLayer.setStyle({
+      hasSide: true,
       topColor: (_, f) => f.properties.top,
       sideTopColor: (_, f) => f.properties.sideTop,
       sideBottomColor: (_, f) => f.properties.sideBottom,
       altitude: (_, f) => {
         const sev = f.properties.severity
-        if (sev === 'critical') return 80
-        if (sev === 'high') return 60
-        if (sev === 'medium') return 45
-        return 30
+        if (sev === 'critical') return 130
+        if (sev === 'high') return 110
+        if (sev === 'medium') return 95
+        if (sev === 'low') return 85
+        return 75  // normal
+      },
+      height: (_, f) => {
+        const sev = f.properties.severity
+        if (sev === 'critical') return 130
+        if (sev === 'high') return 110
+        if (sev === 'medium') return 95
+        if (sev === 'low') return 85
+        return 75
       },
     })
     loca.add(polygonLayer)

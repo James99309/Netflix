@@ -233,3 +233,30 @@
 - Playwright 截图: 3D 拔起墙体明显, 顶亮底暗渐变, normal severity 全 cyan
 
 **回退**: index.html 删 loca script + OverviewScreen.vue git revert
+
+## 2026-05-12 12:32 — Sprint 3 C 修正: 光幕墙正确实现 + 3D ControlBar
+
+**问题反馈** (用户): 第一版 Loca PolygonLayer 看起来像盖子盖在区域上, 而光幕应是围墙从地面向上延伸逐渐透明, 还有无法操作转换视角
+
+**诊断**:
+- 用 RGB 三色 (top:红/sideTop:绿/sideBottom:蓝) 部署测试, 发现**只有顶面红色渲染**, 侧墙绿/蓝完全不出现
+- 根因: `hasSide:true` 放在 PolygonLayer constructor 不生效, 必须放在 setStyle() 里才激活侧墙渲染
+- 视角不能转: 用户不知 AMap 默认是右键拖拽/Ctrl+左键拖拽旋转俯仰
+
+**修复**:
+- OverviewScreen.vue:
+  - `hasSide: true` 从 constructor 移到 setStyle 里 → 侧墙正常拔起渲染
+  - SEVERITY_STYLE 改为 top=完全透明 + sideTop=完全透明 + sideBottom=实色 → 拔地而起逐渐渐隐效果
+  - altitude 按 severity 75-130m (`critical 130/high 110/medium 95/low 85/normal 75`)
+  - 加 dragEnable/zoomEnable/keyboardEnable 显式启用所有交互
+  - 加 AMap.ControlBar 插件 (3D 罗盘控件), 位置 left:90/top:90 避开顶部 brand header + 左侧模式栏
+    - 含 pitchUp/pitchDown/rotateLeft/rotateRight/罗盘 6 个交互按钮
+
+**部署**: 多轮 scp + build + docker cp
+
+**验证**:
+- Playwright 截图: 拔地而起 cyan 光幕墙清晰可见, 底实色顶完全消散
+- ControlBar DOM 验证: 6 按钮全部存在 (pitchUp/pitchDown/rotateLeft/rotateRight + 2 pointers)
+- setPitch/setRotation API 调用生效, pitch 50→40, rotation 0→21
+
+**踩坑沉淀**: `Loca.PolygonLayer` 选项分两层 - constructor (cullface/acceptLight/zIndex), setStyle (colors/altitude/hasSide). hasSide 必须 setStyle 才生效, 这是反直觉的设计
