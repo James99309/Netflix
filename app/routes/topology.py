@@ -120,13 +120,13 @@ def auto_layout(project_id):
     # None 代表无 system 归属, 让历史/测试设备也能上画布
     system_lanes = list(systems) + [None]
 
-    sys_count = 0  # 用于跨频合路器 y 基线
+    sys_count = 0
     summary = {'systems': 0, 'nodes': 0, 'links': 0, 'cross_band': 0}
 
-    # S5.B: 记录每个系统泳道的末端节点 (近端机列的 first_node), 跨频合路器要从这里汇入
-    # key: system.id 或 None (未分配桶), value: TopologyNode
-    system_end_node = {}
-
+    # 5.13 设计变更 (用户确认): 跨频合路器从一级移到二级 (作为远端机的子节点, 走 devices.parent_id)
+    #   原 plan §6.1 决策 16 "固定一级右下角 + 各系统末端汇入" 弃用
+    #   理由: 跨频合路器的实际上级是某个远端机, 应在二级拓扑显示为远端机子节点
+    # 一级缩略图的"⚡跨频"统计桶仍保留 (项目级总数视觉提示, 不影响布局)
     for sys_idx, system in enumerate(system_lanes):
         lane_y_base = START_Y + sys_idx * LANE_HEIGHT
         prev_col_first_node = None
@@ -205,60 +205,20 @@ def auto_layout(project_id):
             if first_node:
                 prev_col_first_node = first_node
 
-        # S5.B: 系统泳道末端 = 最后一列 (近端机列) 的 first_node, 留给跨频合路器汇入
-        if prev_col_first_node:
-            system_end_node[system.id if system else None] = prev_col_first_node
-
         summary['systems'] += 1
         sys_count = sys_idx + 1
 
-    # 跨频合路器 (项目级, 右下角)
-    cross_band_devices = (db.session.query(Device)
-                          .join(ProductType, ProductType.id == Device.device_type_id)
-                          .filter(
-                              Device.project_id == project_id,
-                              Device.deleted_at.is_(None),
-                              ProductType.product_type == '合路器',
-                              ProductType.sub_type == 'cross_band',
-                          )
-                          .order_by(Device.sort_order, Device.id)
-                          .all())
-    if cross_band_devices:
-        cb_x = START_X + len(LAYOUT_COLS) * COL_WIDTH + 80
-        cb_y_base = START_Y + max(sys_count, 1) * LANE_HEIGHT
-        for d_idx, dev in enumerate(cross_band_devices):
-            node = TopologyNode(
-                canvas_id=canvas.id,
-                device_id=dev.id,
-                grid_x=cb_x,
-                grid_y=cb_y_base + d_idx * ROW_SPACING,
-                is_aggregate=False,
-                collapsed=False,
-            )
-            db.session.add(node)
-            db.session.flush()  # 拿 node.id 给后续连线
-            summary['nodes'] += 1
-            summary['cross_band'] += 1
-
-            # S5.B: 跨频合路器从各系统末端汇入 (决策 16)
-            # 优先按 dev.cross_system_ids 决定汇入哪些 system; 缺失则连所有系统末端
-            target_sys_ids = list(dev.cross_system_ids or [])
-            if not target_sys_ids:
-                # 兜底: 连所有有末端节点的系统 (跳过 None 桶)
-                target_sys_ids = [sid for sid in system_end_node.keys() if sid is not None]
-            for sid in target_sys_ids:
-                end_node = system_end_node.get(sid)
-                if end_node is None:
-                    continue
-                link = TopologyLink(
-                    canvas_id=canvas.id,
-                    from_node_id=end_node.id,
-                    to_node_id=node.id,
-                    link_kind='fiber',
-                    bidirectional=True,
-                )
-                db.session.add(link)
-                summary['links'] += 1
+    # 跨频合路器: 不在一级显示, 移到二级 (走 parent_id 关联远端机)
+    # 仅统计计数给 summary 用 (前端缩略图可参考)
+    summary['cross_band'] = (db.session.query(Device)
+                             .join(ProductType, ProductType.id == Device.device_type_id)
+                             .filter(
+                                 Device.project_id == project_id,
+                                 Device.deleted_at.is_(None),
+                                 Device.is_cross_system.is_(True),
+                                 ProductType.product_type == '合路器',
+                                 ProductType.sub_type == 'cross_band',
+                             ).count())
 
     db.session.commit()
 
@@ -355,6 +315,7 @@ def _auto_layout_level2(project_id, parent_node_id):
         q = q.filter(Device.system_id == parent_device.system_id)
     far_ends = q.order_by(Device.sort_order, Device.id).all()
 
+    remote_pairs = []  # 收集 (rnode, dev) 给跨频处理用
     for i, dev in enumerate(far_ends):
         row = i // REMOTE_COLS_PER_ROW
         col = i % REMOTE_COLS_PER_ROW
@@ -378,6 +339,45 @@ def _auto_layout_level2(project_id, parent_node_id):
         db.session.add(link)
         summary['nodes'] += 1
         summary['links'] += 1
+        remote_pairs.append((rnode, dev))
+
+    # 5.13 设计变更: 跨频合路器作为远端机的子节点 (devices.parent_id 关联)
+    # 每个远端机查 parent_id == r.id 的 cross_band 设备, 放在远端机正下方 + 连线
+    CB_Y_OFFSET = 96  # 远端机下方 96px
+    CB_Y_STEP = 64    # 多个跨频合路器纵向间距
+    summary['cross_band'] = 0
+    for rnode, rdev in remote_pairs:
+        cross_devs = (db.session.query(Device)
+                      .join(ProductType, ProductType.id == Device.device_type_id)
+                      .filter(
+                          Device.parent_id == rdev.id,
+                          Device.deleted_at.is_(None),
+                          Device.is_cross_system.is_(True),
+                          ProductType.product_type == '合路器',
+                          ProductType.sub_type == 'cross_band',
+                      )
+                      .order_by(Device.sort_order, Device.id)
+                      .all())
+        for cb_idx, cb_dev in enumerate(cross_devs):
+            cb_node = TopologyNode(
+                canvas_id=canvas.id,
+                device_id=cb_dev.id,
+                grid_x=rnode.grid_x,
+                grid_y=rnode.grid_y + CB_Y_OFFSET + cb_idx * CB_Y_STEP,
+                is_aggregate=False, collapsed=False,
+            )
+            db.session.add(cb_node)
+            db.session.flush()
+            db.session.add(TopologyLink(
+                canvas_id=canvas.id,
+                from_node_id=rnode.id,
+                to_node_id=cb_node.id,
+                link_kind='fiber',
+                bidirectional=True,
+            ))
+            summary['nodes'] += 1
+            summary['links'] += 1
+            summary['cross_band'] += 1
 
     db.session.commit()
 

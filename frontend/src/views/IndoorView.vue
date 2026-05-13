@@ -121,6 +121,7 @@
             <div v-if="!floors.length" class="placeholder-hint">该区域无楼层</div>
           </div>
         </div>
+
       </aside>
 
       <!-- T4_FLOORPLAN_3D: 楼层平面图 + CSS 3D 透视 -->
@@ -162,6 +163,17 @@
                     <span class="dev-pin-label">{{ devShort(d) }}</span>
                   </div>
                   <div class="dev-pin-glow"></div>
+                  <!-- S6.B 跨层关联角标 — 提到 cap 外 (绕开 capBillboard 3D transform 影响命中区域)
+                       button + 全套 pointer/mouse stop + onMouseDown 兜底 (.cf-badge target return) -->
+                  <button v-if="crossFloorMap[d.id]"
+                          type="button"
+                          class="cf-badge"
+                          :title="`${crossFloorMap[d.id].cross_count} 个跨层关联设备 · 点击查看`"
+                          @pointerdown.stop
+                          @pointerup.stop
+                          @mousedown.stop
+                          @mouseup.stop
+                          @click.stop.prevent="openCrossPopover(d)">↕{{ crossFloorMap[d.id].cross_count }}</button>
                 </div>
                 <!-- P4B_PERSON_MARKER: 人员 marker (amber) -->
                 <div v-for="p in floorPersons" :key="`p${p.id}`"
@@ -179,6 +191,61 @@
             </div>
             </div>
           </div>
+          <!-- S6.A 楼栋迷你视图 (plan §8.3) — 中央左下角浮起, 整栋楼缩略
+               阈值 ≥6 层启用; 超高层 (>30) 拉满中央高度, 普通建筑紧凑显示
+               @mousedown.stop 同样阻止 pan 拖拽吸走 click -->
+          <div v-if="floors.length >= 6" class="building-mini-floating"
+               @mousedown.stop @mouseup.stop>
+            <div class="bm-head">
+              <span class="bm-head-title">楼栋视图</span>
+              <span class="bm-head-count">{{ floors.length }} 层</span>
+              <button class="bm-head-toggle" @click="sectionOpen.building = !sectionOpen.building"
+                      :title="sectionOpen.building ? '收起' : '展开'">
+                <ChevronDown :size="14" :class="{ rotated: !sectionOpen.building }" />
+              </button>
+            </div>
+            <div class="bm-stack" v-show="sectionOpen.building"
+                 :title="`整栋楼缩略 (${floors.length} 层) · 点击任一层跳转`">
+              <div v-for="f in buildingMiniFloors" :key="`bm-${f.id}`"
+                   class="bm-floor"
+                   :class="[`bm-status-${f._status}`, { active: currentFloor?.id === f.id }]"
+                   :style="{ flex: bmFloorFlex }"
+                   :title="`${f._label} · ${f._statusText}`"
+                   @click.stop="selectFloor(f)">
+                <span class="bm-floor-num" v-if="bmShowLabel">{{ f._label }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- S6.B 跨层关联 popover (plan §8.5)
+               @mousedown.stop: 同样防止冒泡触发 pan (避免在 popover 内点击启动 pan) -->
+          <transition name="cf-pop">
+            <div v-if="crossPopoverData" class="cf-popover"
+                 @click.stop @mousedown.stop @mouseup.stop>
+              <div class="cf-pop-head">
+                <span class="cf-pop-title">{{ crossPopoverDeviceName }} · 跨层关联</span>
+                <span class="cf-pop-count">{{ crossPopoverData.cross_count }}</span>
+                <button class="cf-pop-close" @click="closeCrossPopover" title="关闭">×</button>
+              </div>
+              <div class="cf-pop-list">
+                <div v-for="r in crossPopoverData.related"
+                     :key="`${r.relation}-${r.device_id}`"
+                     class="cf-pop-item"
+                     :class="`cf-dir-${r.direction}`"
+                     @click="jumpToCrossFloor(r)"
+                     :title="`跳转到 ${r.floor_label}`">
+                  <span class="cf-pop-arrow">{{ r.direction === 'up' ? '↑' : r.direction === 'down' ? '↓' : '·' }}</span>
+                  <span class="cf-pop-name">{{ r.device_name }}</span>
+                  <span class="cf-pop-floor">{{ r.floor_label }}</span>
+                  <span class="cf-pop-rel" :class="`rel-${r.relation}`">{{ r.relation === 'parent' ? '父' : '子' }}</span>
+                </div>
+              </div>
+            </div>
+          </transition>
+
+          <!-- popover 打开时的全屏 click-away 兜底 -->
+          <div v-if="crossPopoverData" class="cf-overlay" @click="closeCrossPopover"></div>
+
           <div class="floor-meta" :class="{ 'meta-faded': searchOpen && searchKw }">
             <span class="floor-meta-name">{{ currentFloor.name || ('F' + currentFloor.floor_num) }}</span>
             <span class="floor-meta-sep">·</span>
@@ -290,7 +357,7 @@ const USE_TYPE_COLORS = {
 const activeUseType = ref(null)
 const hoverUseType = ref(null)
 // P1_COLLAPSE_SCROLL: 左栏 section 折叠状态
-const sectionOpen = ref({ areas: true, useType: true, floors: true })
+const sectionOpen = ref({ areas: true, useType: true, floors: true, building: true })
 function toggleSection(k) { sectionOpen.value[k] = !sectionOpen.value[k] }
 const areas = ref([])
 const currentArea = ref(null)
@@ -305,6 +372,32 @@ const floors = computed(() => {
   }
   return arr
 })
+// S6.A 楼栋迷你视图 (plan §8.3): 整栋楼缩略, 每层一条, 状态色 + 当前层高亮
+//   状态: alarm > 0 → 红 / device > 0 → 绿 / 否则灰; 高度按楼层数自适应
+const buildingMiniFloors = computed(() => {
+  // 与 floors 顺序一致 (从顶层到底层), 直接复用排序
+  return floors.value.map(f => {
+    const b = floorBadges.value[f.id] || {}
+    let status = 'empty'
+    if (b.alarm_count > 0) status = 'alarm'
+    else if (b.device_count > 0) status = 'normal'
+    return {
+      ...f,
+      _status: status,
+      _label: f.floor_num != null ? `${f.floor_num}F` : (f.name || ''),
+      _statusText: status === 'alarm' ? `${b.alarm_count} 告警 · ${b.device_count || 0} 设备`
+                  : status === 'normal' ? `${b.device_count} 设备`
+                  : '无设备',
+    }
+  })
+})
+// 浮动楼栋视图: 用 flex 让色块条按容器高度拉伸
+//  - <=10 层: 每条较高 + 显示楼层号
+//  - 10~30 层: 中等
+//  - >30 层: 紧凑, 不显示楼层号
+const bmFloorFlex = computed(() => '1 1 0')  // 平均填满
+const bmShowLabel = computed(() => (floors.value.length || 0) <= 12)
+
 // T3_USETYPE_GRID: 当前区域业态分布 (按楼层数降序)
 const useTypeChips = computed(() => {
   if (!currentArea.value?.floors) return []
@@ -486,6 +579,10 @@ function _bindWheel() {
 }
 const AXIS_LOCK_THRESHOLD = 8  // px
 function onMouseDown(e) {
+  // S6.B 兜底: 跨层角标 / popover 内的点击不应触发 pan 拖拽 (即使 stopPropagation 因某种原因失效)
+  if (e.target && e.target.closest && (e.target.closest('.cf-badge') || e.target.closest('.cf-popover'))) {
+    return
+  }
   if (e.button === 0) {
     _drag = { mode: 'pan', x: e.clientX, y: e.clientY, panX: panX.value, panY: panY.value }
     isInteracting.value = true
@@ -748,10 +845,54 @@ const bgMapUrl = computed(() => {
   return `https://restapi.amap.com/v3/staticmap?key=${AMAP_KEY}&location=${a.center_lng},${a.center_lat}&zoom=17&size=${w}*${h}&style=8&traffic=0`
 })
 
+// S6.B 跨层关联设备 (plan §8.5): map of device_id → { cross_count, related[] }
+const crossFloorMap = ref({})
+const crossPopoverDeviceId = ref(null)
+async function loadCrossFloorDevices() {
+  if (!currentFloor.value?.id) { crossFloorMap.value = {}; return }
+  try {
+    const res = await api.get(`/api/floors/${currentFloor.value.id}/cross-floor-devices`)
+    const map = {}
+    for (const item of res?.items || []) map[item.device_id] = item
+    crossFloorMap.value = map
+  } catch (e) {
+    console.warn('[Indoor] cross-floor-devices error', e)
+    crossFloorMap.value = {}
+  }
+}
+function openCrossPopover(d) { crossPopoverDeviceId.value = d.id }
+function closeCrossPopover() { crossPopoverDeviceId.value = null }
+const crossPopoverData = computed(() =>
+  crossPopoverDeviceId.value ? crossFloorMap.value[crossPopoverDeviceId.value] : null
+)
+const crossPopoverDeviceName = computed(() => {
+  const id = crossPopoverDeviceId.value
+  if (!id) return ''
+  const dev = floorDevices.value.find(d => d.id === id)
+  return dev?.name || `设备 #${id}`
+})
+async function jumpToCrossFloor(item) {
+  const targetArea = areas.value.find(a => (a.floors || []).some(f => f.id === item.floor_id))
+  if (!targetArea) {
+    console.warn('[Indoor] jumpToCrossFloor: area not found for floor', item.floor_id)
+    return
+  }
+  const targetFloor = (targetArea.floors || []).find(f => f.id === item.floor_id)
+  if (!targetFloor) return
+  if (targetArea.id !== currentArea.value?.id) currentArea.value = targetArea
+  selectFloor(targetFloor)
+  await new Promise(r => setTimeout(r, 300))
+  highlightedDeviceId.value = item.device_id
+  setTimeout(() => {
+    if (highlightedDeviceId.value === item.device_id) highlightedDeviceId.value = null
+  }, 5000)
+  closeCrossPopover()
+}
+
 // T4B_DEVICES_LAYER: 楼层切换时拉得 floor 图内设备
 watch(() => currentFloor.value?.id, (id) => {
-  if (id) { loadFloorDevices(); loadFloorPersons() }
-  else { floorDevices.value = []; floorPersons.value = [] }
+  if (id) { loadFloorDevices(); loadFloorPersons(); loadCrossFloorDevices() }
+  else { floorDevices.value = []; floorPersons.value = []; crossFloorMap.value = {} }
 })
 onMounted(() => {
   document.title = '室内楼层模式 — NETFLEX'
@@ -1064,6 +1205,106 @@ onUnmounted(() => {
   background: rgba(6,182,212,0.2); color: #06b6d4;
 }
 .placeholder-hint, .placeholder { color: #64748b; font-size: 12px; padding: 12px; }
+
+/* === S6.A 楼栋迷你视图 (plan §8.3) — 中央左下角浮起版 ===
+   普通建筑 (6~30 层): 100×400px 紧凑显示, 显示楼层号
+   超高层 (>30 层): 拉满中央高度 (max 70vh), 不显示楼层号 */
+.building-mini-floating {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  width: 96px;
+  max-height: 70vh;
+  display: flex; flex-direction: column;
+  background: rgba(15, 20, 36, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(6,182,212,0.20);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+  z-index: 30;
+  overflow: hidden;
+  pointer-events: auto;
+}
+.bm-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 10px;
+  background: rgba(6, 182, 212, 0.08);
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.bm-head-title { flex: 1; color: #cbd5e1; font-weight: 600; letter-spacing: 1px; }
+.bm-head-count {
+  font-size: 10px; color: #94a3b8;
+  padding: 1px 5px;
+  background: rgba(255,255,255,0.05);
+  border-radius: 3px;
+}
+.bm-head-toggle {
+  background: none; border: none; color: #94a3b8;
+  cursor: pointer; padding: 0; line-height: 1;
+  transition: color 0.15s;
+}
+.bm-head-toggle:hover { color: #67e8f9; }
+.bm-head-toggle .rotated { transform: rotate(-90deg); transition: transform 0.2s; }
+
+.bm-stack {
+  flex: 1 1 auto;
+  display: flex; flex-direction: column;
+  gap: 1px;
+  padding: 6px 6px;
+  min-height: 200px;
+  overflow: hidden;
+}
+.bm-floor {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  min-height: 6px;
+  background: rgba(148,163,184,0.16);
+  cursor: pointer;
+  border-radius: 2px;
+  transition: filter 0.15s, transform 0.15s;
+  overflow: hidden;
+}
+.bm-floor:hover {
+  filter: brightness(1.4);
+  transform: scaleX(1.06);
+  z-index: 2;
+}
+.bm-floor-num {
+  font-size: 10px;
+  color: rgba(255,255,255,0.92);
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  letter-spacing: 0.3px;
+  pointer-events: none;
+}
+.bm-floor.bm-status-alarm {
+  background: #ef4444;
+  animation: bm-pulse 1.4s ease-in-out infinite;
+}
+.bm-floor.bm-status-normal { background: #22c55e; }
+.bm-floor.bm-status-empty  { background: rgba(148,163,184,0.18); }
+.bm-floor.bm-status-empty .bm-floor-num { color: rgba(203,213,225,0.7); text-shadow: none; }
+.bm-floor.active {
+  box-shadow: inset 0 0 0 1.5px #06b6d4, 0 0 10px rgba(6,182,212,0.55);
+  z-index: 3;
+}
+.bm-floor.active::after {
+  content: '';
+  position: absolute;
+  right: -8px;
+  top: 50%;
+  width: 0; height: 0;
+  transform: translateY(-50%);
+  border: 5px solid transparent;
+  border-right-color: #06b6d4;
+}
+@keyframes bm-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.55; }
+}
+
 /* T3_USETYPE_GRID: 业态 chip 网格 */
 .use-type-grid {
   display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
@@ -1299,6 +1540,123 @@ onUnmounted(() => {
   50%      { box-shadow: 0 4px 12px rgba(0,0,0,.6), 0 0 30px #ef4444,
                          0 0 10px #fca5a5; }
 }
+/* === S6.B 跨层关联 ↕N 角标 + popover (plan §8.5) ===
+   cf-badge 是 dev-marker 直接子元素 (绕开 cap 的 3D billboard transform)
+   marker 自身 0×0, cap 在 (-16, -94)..(16,-62) → cf-badge 落在 cap 右上方凸起 */
+.cf-badge {
+  position: absolute;
+  /* marker (0,0) 为锚点; cap 顶 = bottom:94, 右边 = left:16; 角标 cap 右上方 */
+  bottom: 86px;
+  left: 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px;
+  padding: 2px 7px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #06b6d4, #a855f7);
+  color: #fff;
+  font-size: 11px; font-weight: 800; line-height: 1.2;
+  letter-spacing: 0.4px;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 3px 10px rgba(0,0,0,0.55), 0 0 12px rgba(168,85,247,0.5);
+  z-index: 100;
+  border: 1px solid rgba(255,255,255,0.22);
+  font-family: inherit;
+  outline: none;
+  /* 永远面对相机 (与 capBillboard 同公式), 防 3D 旋转后变窄/反面 */
+  transform-origin: center bottom;
+}
+.cf-badge:hover {
+  filter: brightness(1.15);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.65), 0 0 18px rgba(168,85,247,0.75);
+}
+.cf-badge:active { filter: brightness(0.92); }
+.cf-overlay {
+  position: fixed; inset: 0;
+  z-index: 999;
+  background: rgba(0,0,0,0.35);
+  backdrop-filter: blur(2px);
+  cursor: default;
+}
+.cf-popover {
+  /* fixed 居中: 彻底绕开 .center-floor / .floor-stage 嵌套 + 3D transform 影响 */
+  position: fixed;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: 320px;
+  max-height: 60vh;
+  background: rgba(15, 20, 36, 0.97);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(168, 85, 247, 0.55);
+  border-radius: 12px;
+  box-shadow: 0 16px 60px rgba(0,0,0,0.75), 0 0 32px rgba(168,85,247,0.28);
+  z-index: 1000;
+  pointer-events: auto;
+  overflow: hidden;
+}
+.cf-pop-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 12px;
+  background: linear-gradient(90deg, rgba(168,85,247,0.18), rgba(6,182,212,0.10));
+  border-bottom: 1px solid rgba(255,255,255,0.08);
+  font-size: 12px;
+}
+.cf-pop-title {
+  flex: 1;
+  color: #e5e7eb; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cf-pop-count {
+  padding: 1px 7px; border-radius: 9px;
+  background: rgba(168,85,247,0.25);
+  color: #c084fc;
+  font-size: 11px; font-weight: 700;
+}
+.cf-pop-close {
+  background: none; border: none; color: #94a3b8;
+  font-size: 20px; line-height: 1; cursor: pointer;
+  padding: 0 2px;
+  transition: color 0.15s;
+}
+.cf-pop-close:hover { color: #e5e7eb; }
+.cf-pop-list {
+  max-height: 280px; overflow-y: auto;
+}
+.cf-pop-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px;
+  font-size: 12px; color: #cbd5e1;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(255,255,255,0.04);
+  transition: background 0.15s, color 0.15s;
+}
+.cf-pop-item:last-child { border-bottom: none; }
+.cf-pop-item:hover {
+  background: rgba(6,182,212,0.12);
+  color: #e5e7eb;
+}
+.cf-pop-arrow {
+  font-size: 16px; min-width: 14px; text-align: center;
+  font-weight: 700;
+}
+.cf-dir-up    .cf-pop-arrow { color: #22c55e; }
+.cf-dir-down  .cf-pop-arrow { color: #f59e0b; }
+.cf-dir-same  .cf-pop-arrow { color: #94a3b8; }
+.cf-pop-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cf-pop-floor {
+  font-family: monospace;
+  font-size: 11px; color: #94a3b8;
+}
+.cf-pop-rel {
+  font-size: 9px; padding: 1px 5px; border-radius: 3px;
+}
+.cf-pop-rel.rel-parent { background: rgba(168,85,247,0.18); color: #c084fc; }
+.cf-pop-rel.rel-child  { background: rgba(6,182,212,0.18); color: #06b6d4; }
+.cf-pop-enter-active, .cf-pop-leave-active { transition: opacity 0.18s, transform 0.18s; }
+.cf-pop-enter-from, .cf-pop-leave-to {
+  opacity: 0; transform: translateY(-50%) translateX(8px);
+}
+
 /* 图纸顶部 meta: 楼层名 + 尺寸 + 业态 */
 .floor-meta {
   position: absolute; top: 18px; left: 50%; transform: translateX(-50%);

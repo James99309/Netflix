@@ -90,6 +90,12 @@
               <NfSelect v-model="form.parent_id" :options="parentNearEndOptions" placeholder="— 请选择上级近端机 —" />
             </div>
 
+            <!-- 跨频合路器: 选择上级远端机 (parent_id) — 5.13 加 -->
+            <div class="form-row" v-if="isCrossBandCombiner">
+              <label>上级远端机 <span class="required">*</span> <span class="hint">（跨频合路器关联到具体远端机, 在二级拓扑显示）</span></label>
+              <NfSelect v-model="form.parent_id" :options="parentRemoteOptions" placeholder="— 请选择上级远端机 —" />
+            </div>
+
             <!-- 设备 IP — 天线/信标 不显示 (业务规范) -->
             <div class="form-row" v-if="form.type !== '天线' && form.type !== '信标'">
               <label>
@@ -442,6 +448,22 @@ const selectedProductType = computed(() => {
   return (props.productTypes || []).find(p => p.id === form.value.product_type_id) || null
 })
 
+// 5.13 跨频合路器: 合路器 + sub_type='cross_band'
+const isCrossBandCombiner = computed(() =>
+  form.value.type === '合路器' && selectedProductType.value?.sub_type === 'cross_band'
+)
+// 跨频合路器选择上级远端机 — 来源 allDevices type='远端机'
+const parentRemoteOptions = computed(() => {
+  const all = props.allDevices || []
+  const editingId = props.editing ? props.editing.id : null
+  return all
+    .filter(d => d.type === '远端机' && d.id !== editingId)
+    .map(r => ({
+      value: r.id,
+      label: r.system_id ? r.name : `${r.name} [无系统]`,
+    }))
+})
+
 const caps = computed(() => {
   if (!form.value.product_type_id) return []
   const pt = (props.productTypes || []).find(p => p.id === form.value.product_type_id)
@@ -505,6 +527,10 @@ async function handleSave() {
   // 远端机必填上级近端机 (业务约束: 远端机挂载在某台近端机下)
   if (form.value.type === '远端机' && !form.value.parent_id) {
     formError.value = '请选择上级近端机'; return
+  }
+  // 5.13 跨频合路器必填上级远端机 (二级拓扑显示用)
+  if (isCrossBandCombiner.value && !form.value.parent_id) {
+    formError.value = '请为跨频合路器选择上级远端机'; return
   }
   // 对讲机必填 talkie_id, 范围 1~65535, 项目内查重
   if (form.value.type === '对讲机') {
@@ -586,6 +612,10 @@ async function handleSave() {
     }
     // H.7+: 远端机父级关联
     if (form.value.type === '远端机') {
+      payload.parent_id = form.value.parent_id || null
+    }
+    // 5.13: 跨频合路器父级关联 (远端机)
+    if (isCrossBandCombiner.value) {
       payload.parent_id = form.value.parent_id || null
     }
     // 对讲机 Radio ID

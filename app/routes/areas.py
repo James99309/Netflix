@@ -373,6 +373,111 @@ def delete_floor(floor_id):
     return jsonify({'ok': True})
 
 
+@bp.route('/api/floors/<int:floor_id>/cross-floor-devices', methods=['GET'])
+@login_required
+def get_cross_floor_devices(floor_id):
+    """S6.B (plan §8.5) — 当前楼层上"跨层关联"设备列表.
+
+    定义: 本楼层的设备 D, 通过 devices.parent_id 关系链, 与其他楼层的设备相连.
+      - D 的子设备 (反查 parent_id=D.id) 在其他楼层 → 角标 ↑/↓
+      - D 的父设备 (D.parent_id) 在其他楼层 → 角标 ↑/↓
+    direction: 'up' if other_floor.floor_num > current.floor_num else 'down'
+
+    返回: { floor_id, items: [{device_id, device_name, indoor_pos_x, indoor_pos_y,
+            cross_count, related: [{device_id, device_name, floor_id, floor_num,
+            floor_label, direction, relation: 'parent'|'child'}]}] }
+    cross_count = 0 的本层设备不返回 (仅给前端做 ↕N 角标用).
+    """
+    floor = Floor.query.filter_by(id=floor_id).filter(Floor.deleted_at.is_(None)).first()
+    if not floor:
+        return jsonify({'error': 'floor not found'}), 404
+
+    # 1) 本楼层所有有 indoor_pos 的设备 (没坐标的不画 marker, 也无角标)
+    on_floor = (Device.query
+                .filter(Device.floor_id == floor_id, Device.deleted_at.is_(None),
+                        Device.indoor_pos_x.isnot(None), Device.indoor_pos_y.isnot(None))
+                .all())
+    if not on_floor:
+        return jsonify({'floor_id': floor_id, 'items': []})
+
+    # 2) 一次性把可能涉及的"父" / "子"设备全部预拉, 减少 N+1
+    on_floor_ids = [d.id for d in on_floor]
+    # 子设备: parent_id IN on_floor_ids
+    children = (Device.query
+                .filter(Device.parent_id.in_(on_floor_ids), Device.deleted_at.is_(None))
+                .all())
+    # 父设备: id IN { d.parent_id for d in on_floor if d.parent_id }
+    parent_ids = {d.parent_id for d in on_floor if d.parent_id}
+    parents = []
+    if parent_ids:
+        parents = (Device.query
+                   .filter(Device.id.in_(parent_ids), Device.deleted_at.is_(None))
+                   .all())
+    parent_by_id = {d.id: d for d in parents}
+
+    # 3) 涉及到的 floor_id 集合, 一次性查 floor 信息 (label / floor_num)
+    other_floor_ids = set()
+    for d in children + parents:
+        if d.floor_id and d.floor_id != floor_id:
+            other_floor_ids.add(d.floor_id)
+    other_floors = {}
+    if other_floor_ids:
+        for f in Floor.query.filter(Floor.id.in_(other_floor_ids), Floor.deleted_at.is_(None)).all():
+            other_floors[f.id] = f
+    cur_num = floor.floor_num
+
+    def _floor_brief(f):
+        return {
+            'floor_id': f.id,
+            'floor_num': f.floor_num,
+            'floor_label': f.name or (f'F{f.floor_num}' if f.floor_num is not None else f'#{f.id}'),
+            'direction': 'up' if (cur_num is not None and f.floor_num is not None and f.floor_num > cur_num)
+                          else 'down' if (cur_num is not None and f.floor_num is not None and f.floor_num < cur_num)
+                          else 'same',
+        }
+
+    # 4) 按本层设备聚合
+    children_by_parent = {}
+    for c in children:
+        children_by_parent.setdefault(c.parent_id, []).append(c)
+
+    items = []
+    for d in on_floor:
+        related = []
+        # 子设备 (跨层的)
+        for c in children_by_parent.get(d.id, []):
+            if c.floor_id and c.floor_id != floor_id and c.floor_id in other_floors:
+                fb = _floor_brief(other_floors[c.floor_id])
+                related.append({
+                    'device_id': c.id,
+                    'device_name': c.name,
+                    'relation': 'child',
+                    **fb,
+                })
+        # 父设备 (跨层的)
+        if d.parent_id and d.parent_id in parent_by_id:
+            p = parent_by_id[d.parent_id]
+            if p.floor_id and p.floor_id != floor_id and p.floor_id in other_floors:
+                fb = _floor_brief(other_floors[p.floor_id])
+                related.append({
+                    'device_id': p.id,
+                    'device_name': p.name,
+                    'relation': 'parent',
+                    **fb,
+                })
+        if related:
+            items.append({
+                'device_id': d.id,
+                'device_name': d.name,
+                'indoor_pos_x': d.indoor_pos_x,
+                'indoor_pos_y': d.indoor_pos_y,
+                'cross_count': len(related),
+                'related': related,
+            })
+
+    return jsonify({'floor_id': floor_id, 'items': items})
+
+
 @bp.route('/api/floors/reorder', methods=['PUT'])
 @login_required
 def reorder_floors():

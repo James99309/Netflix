@@ -7,7 +7,7 @@
 -->
 <template>
   <div class="topology-view">
-    <div ref="graphEl" class="topology-graph"></div>
+    <div ref="graphEl" class="topology-graph" :style="graphInlineStyle"></div>
 
     <!-- 顶部工具栏 -->
     <div class="topo-toolbar">
@@ -39,8 +39,9 @@
       </div>
     </div>
 
-    <!-- S5.A 二级拓扑: 一级缩略图 + 当前位置回溯 (plan §6.2) -->
-    <div v-if="level === 2" class="topo-minimap" title="一级拓扑总览, ▲ 标当前位置">
+    <!-- S5.A 二级拓扑: 一级缩略图 + 当前位置回溯 (plan §6.2)
+         详情面板打开时让位 (避免与 panel 重叠) -->
+    <div v-if="level === 2 && !selectedDeviceId" class="topo-minimap" title="一级拓扑总览, ▲ 标当前位置">
       <div class="minimap-title">一级总览</div>
       <div class="minimap-row">
         <div v-for="s in level1Snapshot" :key="s.key" class="minimap-cell"
@@ -69,14 +70,26 @@
 
     <!-- 加载态 -->
     <div v-if="!loaded" class="topo-loading">画布加载中…</div>
+
+    <!-- S7.C 单击节点弹出设备详情面板 (右侧浮起) -->
+    <transition name="topo-ddp-slide">
+      <div v-if="selectedDeviceId" class="topo-ddp-wrap">
+        <DeviceDetailPanel
+          :device-id="selectedDeviceId"
+          :device="selectedDeviceData"
+          @close="closeDetailPanel"
+        />
+      </div>
+    </transition>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { Graph } from '@antv/x6'
 import { Network, Wand2, Plus, Maximize2, ChevronLeft, Sparkles } from 'lucide-vue-next'
 import { api } from '../api'
+import DeviceDetailPanel from './DeviceDetailPanel.vue'
 
 const props = defineProps({
   projectId: { type: Number, required: true },
@@ -99,6 +112,67 @@ const parentDeviceId = ref(null)  // S5.A 用来在缩略图标记当前 system
 
 // S5.A 一级缩略图: 项目 systems 列表 (id+name+spectrum_type), 拉一次缓存
 const projectSystems = ref([])
+
+// S7.C 设备详情面板: 单击节点弹出
+const selectedDeviceId = ref(null)
+const selectedDeviceData = computed(() =>
+  selectedDeviceId.value ? deviceMap.value[selectedDeviceId.value] || null : null
+)
+function closeDetailPanel() { selectedDeviceId.value = null; clearNodeSelection() }
+
+// S7.C inline style 强制 width, panel 宽 480 + 间距 20 = 500 (graph 紧贴 panel 左缘)
+const graphInlineStyle = computed(() => ({
+  width: selectedDeviceId.value ? 'calc(100% - 500px)' : '100%',
+  transition: 'width 0.28s cubic-bezier(0.4, 0, 0.2, 1)',
+}))
+
+// S7.C panel 弹出/关闭 → 画布让位 + 自适应; padding 收紧到 12 让节点贴近 panel
+watch(selectedDeviceId, async (id) => {
+  if (!graph) return
+  await new Promise(r => setTimeout(r, 320))
+  if (!graph) return
+  const rect = graphEl.value?.getBoundingClientRect()
+  try {
+    graph.resize(rect?.width, rect?.height)
+    if (nodes.value.length > 0) {
+      graph.zoomToFit({ padding: 12 })
+    }
+  } catch (e) {
+    console.error('[topo] resize/fit error:', e)
+  }
+})
+
+// S7.C 选中节点视觉标识 (青色高亮 + 描边发光)
+let lastSelectedNodeKey = null
+function _restoreNodeStyle(cell) {
+  if (!cell) return
+  const data = cell.getData() || {}
+  const baseClass = data.isAggregate
+    ? `topo-node-body topo-node-aggregate topo-status-${data.statusKey || 'online'}`
+    : data.isCrossBand
+      ? `topo-node-body topo-node-crossband topo-status-${data.statusKey || 'online'}`
+      : `topo-node-body topo-status-${data.statusKey || 'online'}`
+  cell.attr('body/class', baseClass)
+  cell.attr('body/strokeWidth', data.isAggregate ? 2.5 : (data.isCrossBand ? 2 : 1.5))
+}
+function clearNodeSelection() {
+  if (!graph || !lastSelectedNodeKey) { lastSelectedNodeKey = null; return }
+  _restoreNodeStyle(graph.getCellById(lastSelectedNodeKey))
+  lastSelectedNodeKey = null
+}
+function markNodeSelected(node) {
+  clearNodeSelection()
+  if (!node) return
+  const data = node.getData() || {}
+  const baseClass = data.isAggregate
+    ? `topo-node-body topo-node-aggregate topo-status-${data.statusKey || 'online'}`
+    : data.isCrossBand
+      ? `topo-node-body topo-node-crossband topo-status-${data.statusKey || 'online'}`
+      : `topo-node-body topo-status-${data.statusKey || 'online'}`
+  node.attr('body/class', `${baseClass} topo-node-selected`)
+  node.attr('body/strokeWidth', 3.5)
+  lastSelectedNodeKey = node.id
+}
 
 // T4.1 设备告警 level 映射: device_id → 'critical'|'high'|'medium'|'low'
 const deviceAlarmLevel = ref({})
@@ -195,6 +269,20 @@ function initGraph() {
       return
     }
     drillDown(data)
+  })
+
+  // S7.C 单击节点 → 弹设备详情面板 + 选中视觉 (聚合节点不响应)
+  graph.on('node:click', ({ node }) => {
+    const data = node.getData() || {}
+    if (data.isAggregate) return  // 聚合节点单击不弹 panel (要先展开)
+    if (!data.deviceId) return
+    selectedDeviceId.value = data.deviceId
+    markNodeSelected(node)
+  })
+  // 点画布空白处关闭面板 + 清选中
+  graph.on('blank:click', () => {
+    selectedDeviceId.value = null
+    clearNodeSelection()
   })
 }
 
@@ -708,8 +796,10 @@ onUnmounted(() => {
   background: #0a1228;
   overflow: hidden;
 }
+/* S7.C width 由 :style 内联控制 (避开 PostCSS shorthand 合并 + class binding 问题) */
 .topology-graph {
-  position: absolute; inset: 0;
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
   background: #0a1228;
 }
 
@@ -823,6 +913,24 @@ onUnmounted(() => {
   color: #06b6d4;
 }
 
+/* === S7.C 设备详情面板 浮动右侧 (5.13 加宽到 480) === */
+.topo-ddp-wrap {
+  position: absolute;
+  top: 92px; right: 20px;
+  bottom: 20px;
+  width: 480px;
+  z-index: 20;
+}
+.topo-ddp-wrap > * { height: 100%; max-height: 100%; }
+
+.topo-ddp-slide-enter-active, .topo-ddp-slide-leave-active {
+  transition: opacity 0.25s, transform 0.25s;
+}
+.topo-ddp-slide-enter-from, .topo-ddp-slide-leave-to {
+  opacity: 0;
+  transform: translateX(20px);
+}
+
 .topo-btn {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 12px; border-radius: 6px;
@@ -885,6 +993,15 @@ onUnmounted(() => {
 /* T5 聚合节点: stroke 加粗 + 实线 (区别于单设备) */
 .topo-node-body.topo-node-aggregate {
   stroke-width: 2.5 !important;
+}
+
+/* S7.C 单击选中节点视觉 — 青色描边 + 双层光晕 (覆盖告警呼吸动画) */
+.topo-node-body.topo-node-selected {
+  stroke: #06b6d4 !important;
+  stroke-width: 3.5 !important;
+  filter: drop-shadow(0 0 14px rgba(6, 182, 212, 0.85))
+          drop-shadow(0 0 4px rgba(6, 182, 212, 1));
+  animation: none !important;  /* 选中时停告警呼吸 */
 }
 
 /* S5.B 跨频合路器: 紫色脉冲 + 状态独立 (决策 13: 不参与算分) */
