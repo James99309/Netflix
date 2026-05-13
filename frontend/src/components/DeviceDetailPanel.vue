@@ -20,6 +20,9 @@
       </div>
       <div class="ddp-head-right">
         <span v-if="lastUpdatedText" class="ddp-update">{{ lastUpdatedText }}</span>
+        <button class="ddp-link" @click="copyShareLink" :title="copyTip">
+          <Link2 :size="13" />
+        </button>
         <button v-if="canClose" class="ddp-close" @click="$emit('close')" title="关闭">
           <X :size="14" />
         </button>
@@ -59,12 +62,13 @@
       </template>
     </section>
 
-    <!-- TAB: 历史 -->
-    <section v-show="activeTab === 'history'" class="ddp-body">
+    <!-- TAB: 历史 (v-if 而非 v-show: 切过来才挂 N 张 ECharts, marker 点击瞬间不付出该开销) -->
+    <section v-if="activeTab === 'history'" class="ddp-body">
       <div v-if="!metrics.length" class="ddp-state">暂无可用参数</div>
       <template v-else>
         <div class="ddp-history-toolbar">
-          <div class="ddp-history-metrics">
+          <!-- 单图模式: 显示 metric 选择 chips; 堆叠模式下隐藏 (每个指标都画一张) -->
+          <div v-if="!stackedHistory" class="ddp-history-metrics">
             <button v-for="m in metrics" :key="m.param_code"
                     class="ddp-mchip" :class="{ active: selectedMetric === m.param_code }"
                     @click="selectedMetric = m.param_code">
@@ -77,7 +81,22 @@
                     @click="historyHours = r.h">{{ r.label }}</button>
           </div>
         </div>
-        <div class="ddp-chart-wrap">
+        <!-- 堆叠模式: 每个指标一张图 (室内楼层右栏用), 共享上方时间范围 -->
+        <template v-if="stackedHistory">
+          <div v-for="m in metrics" :key="m.param_code" class="ddp-stack-item">
+            <div class="ddp-stack-head">
+              <span class="ddp-stack-name">{{ m.param_name }}</span>
+              <span v-if="m.unit" class="ddp-stack-unit">{{ m.unit }}</span>
+            </div>
+            <div class="ddp-chart-wrap ddp-chart-wrap-stack">
+              <VChart v-if="historyOptionMap[m.param_code]"
+                      :option="historyOptionMap[m.param_code]" :autoresize="true" class="ddp-chart" />
+              <div v-else class="ddp-state">{{ historyLoadingMap[m.param_code] ? '加载中…' : '无数据' }}</div>
+            </div>
+          </div>
+        </template>
+        <!-- 单图模式 (现有行为: 拓扑 / 跨视图浮层用) -->
+        <div v-else class="ddp-chart-wrap">
           <VChart v-if="historyOption" :option="historyOption" :autoresize="true" class="ddp-chart" />
           <div v-else-if="historyLoading" class="ddp-state">加载中…</div>
           <div v-else class="ddp-state">无数据</div>
@@ -85,8 +104,8 @@
       </template>
     </section>
 
-    <!-- TAB: 告警 -->
-    <section v-show="activeTab === 'alarms'" class="ddp-body">
+    <!-- TAB: 告警 (v-if 同理, 减少首屏 DOM) -->
+    <section v-if="activeTab === 'alarms'" class="ddp-body">
       <div v-if="alarmsLoading" class="ddp-state">加载中…</div>
       <div v-else-if="!alarms.length" class="ddp-state ddp-state-ok">该设备无活跃告警 ✓</div>
       <ul v-else class="ddp-alarm-list">
@@ -117,7 +136,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import { X } from 'lucide-vue-next'
+import { X, Link2 } from 'lucide-vue-next'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { LineChart } from 'echarts/charts'
@@ -133,6 +152,8 @@ const props = defineProps({
   compact: { type: Boolean, default: false },
   canClose: { type: Boolean, default: true },
   showJump: { type: Boolean, default: false },  // 5.13 用户撤销跨视图跳转 tab, 默认关
+  // 5.13 室内楼层右栏专用: 历史 tab 不再选单个指标, 把所有指标各自画一张图, 共用上方时间范围
+  stackedHistory: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close', 'jump'])
 
@@ -159,6 +180,9 @@ const selectedMetric = ref('')
 const historyHours = ref(24)
 const historyData = ref(null)
 const historyLoading = ref(false)
+// 5.13 堆叠模式数据: { param_code -> history } / { param_code -> bool loading }
+const historyMap = ref({})
+const historyLoadingMap = ref({})
 const alarms = ref([])
 const alarmsLoading = ref(false)
 
@@ -207,6 +231,36 @@ async function loadHistory() {
   }
 }
 
+// 5.13 堆叠模式: 并发拉所有 metric 历史; 时间范围切换时整体重拉
+// 数据收齐后一次性 commit 到 ref, 避免 N 次增量赋值触发 N 次 ECharts setOption
+async function loadHistoryAll() {
+  if (!props.deviceId || !metrics.value.length) return
+  const agg = historyHours.value > 24 ? '1h' : '1m'
+  const hours = historyHours.value
+  const devId = props.deviceId
+  const loadingInit = {}
+  for (const m of metrics.value) loadingInit[m.param_code] = true
+  historyLoadingMap.value = loadingInit
+  const results = await Promise.all(metrics.value.map(async (m) => {
+    try {
+      const res = await api.get(`/api/devices/${devId}/telemetry/history?metric=${m.param_code}&hours=${hours}&agg=${agg}`)
+      return [m.param_code, res]
+    } catch (_) {
+      return [m.param_code, null]
+    }
+  }))
+  // 设备已切走 → 丢弃结果
+  if (devId !== props.deviceId) return
+  const newMap = { ...historyMap.value }
+  const newLoading = {}
+  for (const [code, res] of results) {
+    newMap[code] = res
+    newLoading[code] = false
+  }
+  historyMap.value = newMap
+  historyLoadingMap.value = newLoading
+}
+
 async function loadAlarms() {
   if (!props.deviceId) return
   alarmsLoading.value = true
@@ -249,8 +303,33 @@ function handleAlarm(a) {
   alert(`处置占位: 告警 #${a.id} (${a.alarm_type})\n等大屏处置 API 落地后接入二次确认弹窗 + 操作审计.`)
 }
 
-const historyOption = computed(() => {
-  const d = historyData.value
+// S7.D 复制可分享 URL: 当前页面 URL 加 / 替换 ?device_id=X
+const copyTip = ref('复制可分享链接')
+function _buildShareUrl() {
+  const u = new URL(window.location.href)
+  u.searchParams.set('device_id', String(props.deviceId))
+  return u.toString()
+}
+async function copyShareLink() {
+  const url = _buildShareUrl()
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(url)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0'
+      document.body.appendChild(ta); ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    copyTip.value = '✓ 已复制'
+    setTimeout(() => { copyTip.value = '复制可分享链接' }, 2000)
+  } catch (e) {
+    copyTip.value = '复制失败 — 请手动: ' + url
+  }
+}
+
+function _buildHistoryOption(d) {
   if (!d || !d.series || !d.series.length) return null
   const th = d.thresholds || {}
   const markAreas = []
@@ -273,16 +352,14 @@ const historyOption = computed(() => {
     ])
   }
   return {
-    grid: { top: 24, right: 16, bottom: 32, left: 56 },
+    grid: { top: 18, right: 14, bottom: 28, left: 46 },
     xAxis: {
       type: 'time',
-      axisLabel: { color: '#94a3b8', fontSize: 10 },
+      axisLabel: { color: '#94a3b8', fontSize: 10, hideOverlap: true },
       axisLine: { lineStyle: { color: 'rgba(255,255,255,0.1)' } },
     },
     yAxis: {
       type: 'value',
-      name: d.unit || '',
-      nameTextStyle: { color: '#94a3b8', fontSize: 10 },
       axisLabel: { color: '#94a3b8', fontSize: 10 },
       splitLine: { lineStyle: { color: 'rgba(255,255,255,0.05)' } },
     },
@@ -306,6 +383,20 @@ const historyOption = computed(() => {
       markArea: markAreas.length ? { data: markAreas, silent: true } : undefined,
     }],
   }
+}
+
+const historyOption = computed(() => _buildHistoryOption(historyData.value))
+
+// 5.13 堆叠模式: 每个 metric 一份 option (key 是 param_code)
+const historyOptionMap = computed(() => {
+  const out = {}
+  for (const m of metrics.value) {
+    const d = historyMap.value[m.param_code]
+    if (!d) continue
+    const opt = _buildHistoryOption(d)
+    if (opt) out[m.param_code] = opt
+  }
+  return out
 })
 
 watch(() => props.deviceId, async (id) => {
@@ -313,17 +404,35 @@ watch(() => props.deviceId, async (id) => {
   metrics.value = []
   alarms.value = []
   historyData.value = null
+  historyMap.value = {}
+  historyLoadingMap.value = {}
   selectedMetric.value = ''
   activeTab.value = 'realtime'
   deviceInfo.value = props.device
   if (!id) return
   await loadMetrics()
-  await Promise.all([loadLatest(), loadAlarms()])
-  if (selectedMetric.value) loadHistory()
+  // 5.13: marker 点击只拉 realtime 用的 latest + 告警 count 用的 alarms; history 留到用户切 tab 才拉
+  // 避免 marker 点击瞬间触发 N 路并发 history + N 个 ECharts mount, 卡顿肉眼可见
+  Promise.all([loadLatest(), loadAlarms()])
+  // 单图模式 (非室内右栏) 仍保留首次预拉, 因为只 1 张图代价不大
+  if (!props.stackedHistory && selectedMetric.value) loadHistory()
 }, { immediate: true })
 
 watch([selectedMetric, historyHours], () => {
-  if (activeTab.value === 'history' || selectedMetric.value) loadHistory()
+  if (props.stackedHistory) {
+    // 堆叠模式忽略 selectedMetric 变化 (UI 不显示 chip), 仅时间范围触发全量重拉
+    if (activeTab.value === 'history') loadHistoryAll()
+  } else if (activeTab.value === 'history' || selectedMetric.value) {
+    loadHistory()
+  }
+})
+
+// 切到历史 tab 时, 若堆叠模式且尚未加载, 触发一次
+watch(activeTab, (t) => {
+  if (t !== 'history') return
+  if (props.stackedHistory && Object.keys(historyMap.value).length === 0 && metrics.value.length) {
+    loadHistoryAll()
+  }
 })
 
 onMounted(() => {
@@ -371,12 +480,12 @@ onUnmounted(() => {
 .ddp-status-dot.dot-offline { background: #94a3b8; }
 .ddp-head-right { display: flex; align-items: center; gap: 6px; }
 .ddp-update { font-size: 10px; color: #64748b; }
-.ddp-close {
+.ddp-close, .ddp-link {
   background: none; border: none; color: #94a3b8;
   cursor: pointer; padding: 2px; line-height: 1;
   transition: color 0.15s;
 }
-.ddp-close:hover { color: #e5e7eb; }
+.ddp-close:hover, .ddp-link:hover { color: #06b6d4; }
 
 .ddp-tabs {
   display: flex; gap: 0;
@@ -514,6 +623,28 @@ onUnmounted(() => {
 }
 .ddp-chart {
   width: 100%; height: 100%;
+}
+
+/* 5.13 堆叠模式: 每个 metric 一个 item, 共享上方时间范围 toolbar */
+.ddp-stack-item {
+  margin-top: 10px;
+  background: rgba(255,255,255,0.025);
+  border: 1px solid rgba(255,255,255,0.06);
+  border-radius: 6px;
+  padding: 8px 10px 4px;
+}
+.ddp-stack-head {
+  display: flex; align-items: baseline; gap: 6px;
+  margin-bottom: 2px;
+}
+.ddp-stack-name {
+  font-size: 12px; font-weight: 600; color: #cbd5e1;
+}
+.ddp-stack-unit {
+  font-size: 10px; color: #64748b;
+}
+.ddp-chart-wrap-stack {
+  height: 160px;
 }
 
 /* === 告警列表 === */

@@ -275,7 +275,8 @@
       </main>
 
       <!-- 右栏: 面包屑+退出 + 搜索 + 信息面板 -->
-      <aside class="indoor-right">
+      <!-- 5.13 详情态右栏加宽 (with-detail), 给堆叠时序图留出可读宽度 -->
+      <aside class="indoor-right" :class="{ 'with-detail': !!selectedDeviceId }">
         <!-- S7.C 室内集成: 选中设备时切换到详情面板 -->
         <template v-if="selectedDeviceId">
           <div class="ddp-back-bar">
@@ -289,6 +290,7 @@
             :device="selectedDeviceData"
             :compact="true"
             :can-close="false"
+            :stacked-history="true"
           />
         </template>
         <template v-else>
@@ -353,16 +355,19 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, watchEffect } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, watchEffect, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, ChevronLeft, Cpu, Users, RotateCcw } from 'lucide-vue-next'
-import DeviceDetailPanel from '../components/DeviceDetailPanel.vue'
+// S8 perf: DeviceDetailPanel 只在选中第一台 marker 时才下载 (跟 TopologyView 共享同一份 chunk)
+const DeviceDetailPanel = defineAsyncComponent(() => import('../components/DeviceDetailPanel.vue'))
 import { api } from '../api'
 
 const route = useRoute()
 const router = useRouter()
 
 const projectId = computed(() => Number(route.query.project_id) || null)
+// S7.D 跨视图聚焦: URL ?device_id=X 自动反查 area + floor + 选中 marker
+const focusDeviceId = computed(() => Number(route.query.device_id) || null)
 const projectName = ref('项目')
 // T3_USETYPE_GRID: 8 种业态 映射 8 色板
 const USE_TYPE_COLORS = {
@@ -884,6 +889,34 @@ function onMarkerClick(d) {
     if (highlightedDeviceId.value === d.id) highlightedDeviceId.value = null
   }, 5000)
 }
+
+// S7.D: URL ?device_id 反查 area+floor 自动切并选中 marker
+async function tryFocusDeviceFromQuery() {
+  if (!focusDeviceId.value) return
+  try {
+    const dev = await api.get(`/api/devices/${focusDeviceId.value}`)
+    if (dev?.area_id) {
+      const area = areas.value.find(a => a.id === dev.area_id)
+      if (area && area.id !== currentArea.value?.id) currentArea.value = area
+    }
+    if (dev?.floor_id) {
+      const floor = (currentArea.value?.floors || []).find(f => f.id === dev.floor_id)
+      if (floor && floor.id !== currentFloor.value?.id) selectFloor(floor)
+    }
+    // 等 floorDevices 加载完 (watch currentFloor.id 异步触发 loadFloorDevices)
+    for (let i = 0; i < 40; i++) {
+      const found = floorDevices.value.find(d => d.id === focusDeviceId.value)
+      if (found) {
+        onMarkerClick(found)
+        return
+      }
+      await new Promise(r => setTimeout(r, 200))
+    }
+    console.warn('[Indoor] focus device: device not on any loaded floor', focusDeviceId.value)
+  } catch (e) {
+    console.warn('[Indoor] focus device failed:', e)
+  }
+}
 function closeDetail() { selectedDeviceId.value = null }
 
 // S6.B 跨层关联设备 (plan §8.5): map of device_id → { cross_count, related[] }
@@ -942,7 +975,10 @@ onMounted(() => {
   document.addEventListener('mouseup', onMouseUpGlobal)
   watchEffect(_bindWheel)
   loadProject()
-  loadAreas()
+  loadAreas().then(() => {
+    // S7.D: areas 加载完才反查 device.area_id 选 area+floor
+    if (focusDeviceId.value) tryFocusDeviceFromQuery()
+  })
   // T6_FLOOR_BADGES: 拉楼层角标 + 30s polling
   loadFloorBadges()
   _badgeTimer = setInterval(loadFloorBadges, 30000)
@@ -1148,6 +1184,12 @@ onUnmounted(() => {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 12px 36px rgba(0, 0, 0, 0.35);
+  transition: width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+/* 5.13: 选中设备进详情态时, 右栏加宽 (20% -> 36%), 给堆叠时序图足够宽度 */
+.indoor-right.with-detail {
+  width: calc(36% - 7px);
+  min-width: 460px;
 }
 
 /* S7.C 室内集成 — 详情面板填满右栏 + 顶部返回按钮 */
