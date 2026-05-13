@@ -157,7 +157,11 @@
                      class="dev-marker"
                      :class="[`mk-${devKind(d)}`, { highlighted: d.id === highlightedDeviceId }]"
                      :style="markerStyle(d)"
-                     :title="`${d.name || d.device_type} (${devKind(d)})`">
+                     :title="`${d.name || d.device_type} (${devKind(d)}) · 单击查看详情`"
+                     @pointerdown.stop
+                     @mousedown.stop
+                     @mouseup.stop
+                     @click.stop="onMarkerClick(d)">
                   <div class="dev-pin-line"></div>
                   <div class="dev-pin-cap" :style="capBillboard">
                     <span class="dev-pin-label">{{ devShort(d) }}</span>
@@ -272,6 +276,22 @@
 
       <!-- 右栏: 面包屑+退出 + 搜索 + 信息面板 -->
       <aside class="indoor-right">
+        <!-- S7.C 室内集成: 选中设备时切换到详情面板 -->
+        <template v-if="selectedDeviceId">
+          <div class="ddp-back-bar">
+            <button class="ddp-back-btn" @click="closeDetail" title="返回列表">
+              <ChevronLeft :size="14" /> 返回列表
+            </button>
+          </div>
+          <DeviceDetailPanel
+            class="ddp-in-right"
+            :device-id="selectedDeviceId"
+            :device="selectedDeviceData"
+            :compact="true"
+            :can-close="false"
+          />
+        </template>
+        <template v-else>
         <!-- P4_RIGHT_TABS: 人员/设备 Tabs -->
         <div class="right-tabs">
           <button class="right-tab" :class="{ active: rightTab === 'person' }"
@@ -326,6 +346,7 @@
             </tbody>
           </table>
         </div>
+        </template>
       </aside>
     </div>
   </div>
@@ -334,7 +355,8 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, Cpu, Users, RotateCcw } from 'lucide-vue-next'
+import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, ChevronLeft, Cpu, Users, RotateCcw } from 'lucide-vue-next'
+import DeviceDetailPanel from '../components/DeviceDetailPanel.vue'
 import { api } from '../api'
 
 const route = useRoute()
@@ -579,8 +601,13 @@ function _bindWheel() {
 }
 const AXIS_LOCK_THRESHOLD = 8  // px
 function onMouseDown(e) {
-  // S6.B 兜底: 跨层角标 / popover 内的点击不应触发 pan 拖拽 (即使 stopPropagation 因某种原因失效)
-  if (e.target && e.target.closest && (e.target.closest('.cf-badge') || e.target.closest('.cf-popover'))) {
+  // S6.B + S7.C 兜底: 跨层角标 / popover / marker 上的点击不应触发 pan 拖拽
+  // (3D transform + preserve-3d 下 stopPropagation 偶尔不可靠, 此处 target 自检兜底)
+  if (e.target && e.target.closest && (
+    e.target.closest('.cf-badge') ||
+    e.target.closest('.cf-popover') ||
+    e.target.closest('.dev-marker')
+  )) {
     return
   }
   if (e.button === 0) {
@@ -845,6 +872,20 @@ const bgMapUrl = computed(() => {
   return `https://restapi.amap.com/v3/staticmap?key=${AMAP_KEY}&location=${a.center_lng},${a.center_lat}&zoom=17&size=${w}*${h}&style=8&traffic=0`
 })
 
+// S7.C 室内集成: 单击 marker 弹设备详情面板 (右栏内容切换)
+const selectedDeviceId = ref(null)
+const selectedDeviceData = computed(() =>
+  selectedDeviceId.value ? floorDevices.value.find(d => d.id === selectedDeviceId.value) || null : null
+)
+function onMarkerClick(d) {
+  selectedDeviceId.value = d.id
+  highlightedDeviceId.value = d.id  // 顺便高亮 marker 5s 视觉反馈
+  setTimeout(() => {
+    if (highlightedDeviceId.value === d.id) highlightedDeviceId.value = null
+  }, 5000)
+}
+function closeDetail() { selectedDeviceId.value = null }
+
 // S6.B 跨层关联设备 (plan §8.5): map of device_id → { cross_count, related[] }
 const crossFloorMap = ref({})
 const crossPopoverDeviceId = ref(null)
@@ -1107,6 +1148,32 @@ onUnmounted(() => {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 12px 36px rgba(0, 0, 0, 0.35);
+}
+
+/* S7.C 室内集成 — 详情面板填满右栏 + 顶部返回按钮 */
+.ddp-back-bar {
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+.ddp-back-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px;
+  background: rgba(255,255,255,0.05);
+  border: 1px solid rgba(255,255,255,0.10);
+  color: #94a3b8;
+  font-size: 12px; cursor: pointer;
+  border-radius: 6px;
+  font-family: inherit;
+  transition: all 0.15s;
+}
+.ddp-back-btn:hover {
+  background: rgba(6,182,212,0.12);
+  color: #06b6d4;
+  border-color: rgba(6,182,212,0.3);
+}
+.ddp-in-right {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 /* P1_COLLAPSE_SCROLL: section 标题折叠指示 + 内容区独立滚 */
 .left-section {
@@ -1425,7 +1492,8 @@ onUnmounted(() => {
   transform-origin: center center;
   transform-style: preserve-3d;
   transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-  pointer-events: none;
+  /* pointer-events: auto (5.13 修): 透视模式下 3D + preserve-3d hit-test 看到祖先 none 会跳过整个 subtree, 导致 marker / cf-badge click 失效 */
+  pointer-events: auto;
   will-change: transform;
 }
 .floor-orbit.interacting { transition: none; }
