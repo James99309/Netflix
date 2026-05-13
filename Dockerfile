@@ -15,4 +15,8 @@ COPY . .
 COPY --from=frontend /build/dist ./frontend/dist
 RUN mkdir -p uploads/floor_plans
 EXPOSE 5001
-CMD ["python", "run.py"]
+# S8: gunicorn gthread (1 worker × 16 threads) — 同进程多线程绕开 Werkzeug 单连接限制,
+#   保留 SSE Hub 内存共享 (多 worker 会让事件跨进程丢, sse_hub.py 注释里明确). 单进程 16 线程对当前规模够用.
+#   --timeout 120: SSE long poll 期间 worker 不会被误判 timeout.
+#   --access/--error logfile -: stdout 收日志.
+CMD ["gunicorn", "--workers", "1", "--threads", "16", "--worker-class", "gthread", "--timeout", "120", "--bind", "0.0.0.0:5001", "--access-logfile", "-", "--error-logfile", "-", "run:app"]
