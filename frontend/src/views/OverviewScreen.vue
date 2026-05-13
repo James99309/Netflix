@@ -63,7 +63,12 @@
             <div class="panel-body-v2">
               <div class="panel-top">
                 <div class="panel-top-left">
-                  <h2>项目总览</h2>
+                  <h2>{{ selectedArea ? `区域：${selectedArea.name}` : '项目总览' }}</h2>
+                  <button v-if="selectedArea" class="area-clear-badge"
+                          @click="clearAreaSelection"
+                          title="取消区域筛选, 回到项目总览">
+                    <X :size="12" /> 全项目
+                  </button>
                   <button class="title-toggle" @click="panelOpen = false" title="收起面板">
                     <ChevronRight :size="16" />
                   </button>
@@ -355,6 +360,58 @@ function updateViewport() {
 const areas = ref([])
 const mapLoading = ref(false)
 
+// 5.13 区域筛选: 单击 polygon 时把右侧总览数据缩到该区域; 再次单击 / 点空白处取消
+const selectedAreaId = ref(null)
+const selectedArea = computed(() =>
+  selectedAreaId.value ? areas.value.find(a => a.id === selectedAreaId.value) || null : null
+)
+function _withArea(url) {
+  if (!selectedAreaId.value) return url
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}area_id=${selectedAreaId.value}`
+}
+function selectArea(a) {
+  if (!a || !a.id) return
+  if (selectedAreaId.value === a.id) {
+    clearAreaSelection()
+    return
+  }
+  selectedAreaId.value = a.id
+  refreshAreaScopedData()
+  _refreshAreaHighlight()
+}
+function clearAreaSelection() {
+  if (!selectedAreaId.value) return
+  selectedAreaId.value = null
+  refreshAreaScopedData()
+  _refreshAreaHighlight()
+}
+function _refreshAreaHighlight() {
+  for (const p of polygons) {
+    if (!p?._areaRef) continue
+    if (p._areaRef.id === selectedAreaId.value) {
+      try {
+        p.setOptions({
+          strokeColor: '#06b6d4',
+          strokeWeight: 5,
+          strokeOpacity: 1,
+          fillOpacity: Math.min(0.75, (p._origStyle.fillOpacity || 0.3) + 0.35),
+        })
+      } catch (_) {}
+    } else {
+      try { p.setOptions(p._origStyle) } catch (_) {}
+    }
+  }
+}
+function refreshAreaScopedData() {
+  // 重新拉受 area_id 影响的 5 个 API
+  loadKpiCards()
+  loadTopAlarms()
+  loadActiveAlarms()
+  loadAlarmStats()
+  loadProjectHealth()
+}
+
 // T3c: 右侧平铺面板状态 (Dec 25 修正版, Q1B 默认展开可手动收 40px 把手)
 const panelOpen = ref(true)
 const alarmStats = ref(null)
@@ -612,7 +669,7 @@ function scrollToOps() {
 async function loadAlarmStats() {
   if (!projectId.value) return
   try {
-    alarmStats.value = await api.get(`/api/alarms/stats?project_id=${projectId.value}`)
+    alarmStats.value = await api.get(_withArea(`/api/alarms/stats?project_id=${projectId.value}`))
   } catch (e) {
     if (e?.status === 401) locked.value = true
     else alarmStats.value = { status_counts: {}, trend_24h: [], dev_healthy: 0, dev_offline: 0, dev_alarm: 0 }
@@ -737,7 +794,7 @@ async function loadAreaOverlays() {
 async function loadKpiCards() {
   if (!projectId.value) return
   try {
-    bizCards.value = await api.get(`/api/overview/kpi-cards/${projectId.value}`)
+    bizCards.value = await api.get(_withArea(`/api/overview/kpi-cards/${projectId.value}`))
     bizCardsLoaded.value = true
   } catch (e) {
     if (e?.status === 401) locked.value = true
@@ -749,7 +806,7 @@ async function loadKpiCards() {
 async function loadTopAlarms() {
   if (!projectId.value) return
   try {
-    topAlarmsList.value = await api.get(`/api/overview/top-alarms/${projectId.value}?limit=10&hours=24`)
+    topAlarmsList.value = await api.get(_withArea(`/api/overview/top-alarms/${projectId.value}?limit=10&hours=24`))
   } catch (e) {
     if (e?.status === 401) locked.value = true
     else topAlarmsList.value = []
@@ -760,7 +817,7 @@ async function loadTopAlarms() {
 async function loadActiveAlarms() {
   if (!projectId.value) return
   try {
-    const data = await api.get(`/api/alarms?project_id=${projectId.value}&real_time=1&page_size=15`)
+    const data = await api.get(_withArea(`/api/alarms?project_id=${projectId.value}&real_time=1&page_size=15`))
     activeAlarms.value = data.items || []
   } catch (e) {
     if (e?.status === 401) locked.value = true
@@ -842,7 +899,7 @@ const compareChartOption = computed(() => {
 async function loadProjectHealth() {
   if (!projectId.value) return
   try {
-    projectHealth.value = await api.get(`/api/overview/health/${projectId.value}`)
+    projectHealth.value = await api.get(_withArea(`/api/overview/health/${projectId.value}`))
     updatedAt.value = Date.now()  // T4a
   } catch (e) {
     if (e?.status === 401) locked.value = true
@@ -922,11 +979,25 @@ function drawAreas(fit = false) {
       fillColor: style.fillColor,
       fillOpacity: style.opacity,
     }
+    poly._areaRef = a   // 5.13 selectedAreaId 高亮反查用
     map.add(poly)
     // T1.1 entry C: 双击 polygon 入室内 (不挑层级)
-    poly.on('dblclick', () => { enterIndoorViaPolygon(a, poly) })
-    // HOVER_HIT_V1: hover 描边高亮提示可点击
+    poly.on('dblclick', () => {
+      // 双击时清掉单击 timer 防止误触发区域筛选
+      if (poly._clickTimer) { clearTimeout(poly._clickTimer); poly._clickTimer = null }
+      enterIndoorViaPolygon(a, poly)
+    })
+    // 5.13 单击切换右侧总览数据范畴; 250ms debounce 区分双击
+    poly.on('click', () => {
+      if (poly._clickTimer) clearTimeout(poly._clickTimer)
+      poly._clickTimer = setTimeout(() => {
+        poly._clickTimer = null
+        selectArea(a)
+      }, 250)
+    })
+    // HOVER_HIT_V1: hover 描边高亮提示可点击 (5.13 选中态时跳过 hover, 维持选中视觉)
     poly.on('mouseover', () => {
+      if (selectedAreaId.value === a.id) return
       try {
         poly.setOptions({
           strokeColor: '#67e8f9',
@@ -937,6 +1008,7 @@ function drawAreas(fit = false) {
       } catch (_) {}
     })
     poly.on('mouseout', () => {
+      if (selectedAreaId.value === a.id) return
       try { poly.setOptions(poly._origStyle) } catch (_) {}
     })
     polygons.push(poly)
@@ -961,6 +1033,8 @@ function drawAreas(fit = false) {
 
   // 仅初始/panel toggle 时 fit, refreshAll 不动视角
   if (fit) fitMapToAreas()
+  // 5.13 重绘后保持当前选中区域高亮
+  if (selectedAreaId.value) _refreshAreaHighlight()
 }
 
 function fitMapToAreas() {
@@ -1368,6 +1442,24 @@ body, html { background: #0a0e1a; margin: 0; padding: 0; }
   transition: all 0.2s;
 }
 .title-toggle:hover { background: rgba(6,182,212,0.15); color: #06b6d4; }
+/* 5.13 区域筛选 badge — 显示当前 scope 是某区域, 点击回到全项目 */
+.area-clear-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin-left: 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(6,182,212,0.45);
+  background: rgba(6,182,212,0.12);
+  color: #06b6d4;
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.15s;
+  font-family: inherit;
+}
+.area-clear-badge:hover {
+  background: rgba(6,182,212,0.22);
+  border-color: rgba(6,182,212,0.7);
+}
 .indoor-btn {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 14px; border-radius: 6px;

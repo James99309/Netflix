@@ -257,8 +257,52 @@ def preview_rule():
 @bp.route('/api/overview/health/<int:project_id>', methods=['GET'])
 @login_required
 def project_health(project_id: int):
-    """plan 4.1: 项目健康度. 各系统按 scope_type=system 规则分层查 (反馈 1)."""
-    return jsonify(compute_project_score(project_id, rule_set=None))
+    """plan 4.1: 项目健康度. 各系统按 scope_type=system 规则分层查 (反馈 1).
+    5.13: ?area_id=X 时返回该区域设备的算术平均健康度 (简化版, 不走系统聚合)."""
+    area_id = request.args.get('area_id', type=int)
+    if area_id is None:
+        return jsonify(compute_project_score(project_id, rule_set=None))
+
+    # 区域级: 拉 area 内所有非跨频设备, 算各自分数, 算术平均
+    from app.models.device import Device
+    from app.services.health_calculator import compute_device_score, grade as grade_fn
+    devices = (db.session.query(Device)
+        .filter(Device.project_id == project_id,
+                Device.area_id == area_id,
+                Device.deleted_at.is_(None),
+                Device.is_cross_system.is_(False))
+        .all())
+    scored = []
+    for d in devices:
+        ds = compute_device_score(d, rule_set=None)
+        s = ds.get('score')
+        if s is not None:
+            scored.append({'device_id': d.id, 'score': s})
+    if not scored:
+        return jsonify({
+            'project_id': project_id,
+            'area_id': area_id,
+            'score': None,
+            'grade': '—',
+            'grade_color': '#9CA3AF',
+            'systems': [],
+            'device_count': len(devices),
+            'scored_count': 0,
+            'scope': 'area',
+        })
+    avg = round(sum(x['score'] for x in scored) / len(scored), 2)
+    g_name, g_color = grade_fn(avg)
+    return jsonify({
+        'project_id': project_id,
+        'area_id': area_id,
+        'score': avg,
+        'grade': g_name,
+        'grade_color': g_color,
+        'systems': [],  # area 级不按系统聚合
+        'device_count': len(devices),
+        'scored_count': len(scored),
+        'scope': 'area',
+    })
 
 
 # ── 4. 历史 ──
@@ -469,6 +513,8 @@ def overview_top_alarms(project_id):
         hours = int(request.args.get('hours', 24))
     except (TypeError, ValueError):
         hours = 24
+    # 5.13 area_id 过滤 (大屏地图模式选区域时缩小数据范围)
+    area_id = request.args.get('area_id', type=int)
 
     q = (
         db.session.query(
@@ -483,6 +529,8 @@ def overview_top_alarms(project_id):
             Device.project_id == project_id,
         )
     )
+    if area_id is not None:
+        q = q.filter(Device.area_id == area_id)
     if hours > 0:
         from datetime import datetime, timedelta
         from_ts = datetime.utcnow() - timedelta(hours=hours)
@@ -546,6 +594,16 @@ def overview_kpi_cards(project_id):
 
     today = datetime.utcnow().date()
     seven_start = today - timedelta(days=6)
+    # 5.13 area_id 过滤 (大屏地图模式选区域时缩小数据范围)
+    # Personnel/Device 直接 area_id 过滤; PatrolTask/WorkOrder 暂保持项目级 (业务表无 area_id)
+    # Recording 通过 device_id → device.area_id 间接过滤
+    area_id = request.args.get('area_id', type=int)
+    area_device_ids = None
+    if area_id is not None:
+        area_device_ids = [d.id for d in Device.query
+                           .filter(Device.project_id == project_id,
+                                   Device.area_id == area_id,
+                                   Device.deleted_at.is_(None)).all()]
 
     def _trend(rows_by_date):
         out = []
@@ -555,24 +613,24 @@ def overview_kpi_cards(project_id):
         return out
 
     # ─── 1. 在岗人员 ───
-    p_total = (Personnel.query
-        .filter(Personnel.project_id == project_id,
-                Personnel.deleted_at.is_(None),
-                Personnel.status == 'active')
-        .count())
-    p_online = (Personnel.query
-        .filter(Personnel.project_id == project_id,
-                Personnel.deleted_at.is_(None),
-                Personnel.status == 'active',
-                Personnel.is_online.is_(True))
-        .count())
-    p_trend_rows = (db.session.query(
+    p_q_base = Personnel.query.filter(
+        Personnel.project_id == project_id,
+        Personnel.deleted_at.is_(None),
+        Personnel.status == 'active',
+    )
+    if area_id is not None:
+        p_q_base = p_q_base.filter(Personnel.area_id == area_id)
+    p_total = p_q_base.count()
+    p_online = p_q_base.filter(Personnel.is_online.is_(True)).count()
+    p_trend_q = (db.session.query(
             cast(Personnel.last_active_at, Date).label('d'),
             func.count(Personnel.id).label('c'))
         .filter(Personnel.project_id == project_id,
                 Personnel.deleted_at.is_(None),
-                Personnel.last_active_at >= seven_start)
-        .group_by('d').all())
+                Personnel.last_active_at >= seven_start))
+    if area_id is not None:
+        p_trend_q = p_trend_q.filter(Personnel.area_id == area_id)
+    p_trend_rows = p_trend_q.group_by('d').all()
     p_trend_map = {r.d: r.c for r in p_trend_rows}
 
     # ─── 2. 今日巡更 ───
@@ -612,38 +670,43 @@ def overview_kpi_cards(project_id):
     wo_trend_map = {r.d: r.c for r in wo_trend_rows}
 
     # ─── 4. 设备利用 (健康度 % = 健康设备 / 总设备 × 100) ───
-    dev_total = (Device.query
-        .filter(Device.project_id == project_id,
-                Device.deleted_at.is_(None))
-        .count())
-    dev_with_alarm_ids = set(
-        r[0] for r in db.session.query(Alarm.device_id)
+    dev_q_base = Device.query.filter(
+        Device.project_id == project_id,
+        Device.deleted_at.is_(None),
+    )
+    if area_id is not None:
+        dev_q_base = dev_q_base.filter(Device.area_id == area_id)
+    dev_total = dev_q_base.count()
+    dev_with_alarm_q = (db.session.query(Alarm.device_id)
         .join(Device, Device.id == Alarm.device_id)
         .filter(Device.project_id == project_id,
                 Device.deleted_at.is_(None),
-                Alarm.status.in_(('pending', 'processing')))
-        .distinct().all()
-    )
-    dev_healthy_q = (Device.query
-        .filter(Device.project_id == project_id,
-                Device.deleted_at.is_(None),
-                Device.status == 'online'))
+                Alarm.status.in_(('pending', 'processing'))))
+    if area_id is not None:
+        dev_with_alarm_q = dev_with_alarm_q.filter(Device.area_id == area_id)
+    dev_with_alarm_ids = set(r[0] for r in dev_with_alarm_q.distinct().all())
+    dev_healthy_q = dev_q_base.filter(Device.status == 'online')
     if dev_with_alarm_ids:
         dev_healthy_q = dev_healthy_q.filter(~Device.id.in_(dev_with_alarm_ids))
     dev_healthy = dev_healthy_q.count()
     util_ratio = round(dev_healthy / dev_total * 100) if dev_total > 0 else 0
 
     # ─── 5. 通话统计 (今日录音条数) ───
-    rec_today = (Recording.query
-        .filter(Recording.project_id == project_id,
-                cast(Recording.start_time, Date) == today)
-        .count())
-    rec_trend_rows = (db.session.query(
+    rec_q_today = Recording.query.filter(
+        Recording.project_id == project_id,
+        cast(Recording.start_time, Date) == today,
+    )
+    if area_device_ids is not None:
+        rec_q_today = rec_q_today.filter(Recording.device_id.in_(area_device_ids)) if area_device_ids else rec_q_today.filter(db.false())
+    rec_today = rec_q_today.count()
+    rec_trend_q = (db.session.query(
             cast(Recording.start_time, Date).label('d'),
             func.count(Recording.id).label('c'))
         .filter(Recording.project_id == project_id,
-                Recording.start_time >= seven_start)
-        .group_by('d').all())
+                Recording.start_time >= seven_start))
+    if area_device_ids is not None:
+        rec_trend_q = rec_trend_q.filter(Recording.device_id.in_(area_device_ids)) if area_device_ids else rec_trend_q.filter(db.false())
+    rec_trend_rows = rec_trend_q.group_by('d').all()
     rec_trend_map = {r.d: r.c for r in rec_trend_rows}
 
     def _ratio(a, b):

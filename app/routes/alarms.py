@@ -50,6 +50,11 @@ def list_alarms():
         q = q.filter(Alarm.alarm_type == request.args['alarm_type'])
     if request.args.get('device_id'):
         q = q.filter(Alarm.device_id == int(request.args['device_id']))
+
+    # 5.13 area_id 过滤 (大屏地图模式选区域时缩小数据范围)
+    area_id = request.args.get('area_id', type=int)
+    if area_id is not None:
+        q = q.filter(Alarm.area_id == area_id)
     if request.args.get('system_id'):
         q = q.filter(Alarm.system_id == int(request.args['system_id']))
 
@@ -112,15 +117,21 @@ def get_alarm(aid):
 def alarm_stats():
     now = datetime.now(timezone.utc)
     project_id = request.args.get('project_id', type=int)
+    # 5.13 area_id 过滤 (大屏地图模式选区域时缩小数据范围)
+    area_id = request.args.get('area_id', type=int)
 
     base_q = Alarm.query
     if project_id is not None:
         base_q = base_q.filter(Alarm.project_id == project_id)
+    if area_id is not None:
+        base_q = base_q.filter(Alarm.area_id == area_id)
     base_q = apply_project_scope(base_q, Alarm.project_id)
 
     rows = db.session.query(Alarm.status, db.func.count(Alarm.id))
     if project_id is not None:
         rows = rows.filter(Alarm.project_id == project_id)
+    if area_id is not None:
+        rows = rows.filter(Alarm.area_id == area_id)
     rows = apply_project_scope(rows, Alarm.project_id)
     rows = rows.group_by(Alarm.status).all()
     status_counts = {s: n for s, n in rows}
@@ -132,6 +143,8 @@ def alarm_stats():
     dev_q = Device.query.filter(Device.deleted_at.is_(None))
     if project_id is not None:
         dev_q = dev_q.filter(Device.project_id == project_id)
+    if area_id is not None:
+        dev_q = dev_q.filter(Device.area_id == area_id)
     dev_q = apply_project_scope(dev_q, Device.project_id)
     devices_all = dev_q.all()
     pending_device_ids = {
