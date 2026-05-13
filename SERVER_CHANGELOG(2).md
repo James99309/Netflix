@@ -14,7 +14,104 @@
 
 ---
 
-## 2026-05-13 <pending> Sprint 5 残留收尾 — 二级缩略图回溯 + 跨频合路器特殊节点
+## 2026-05-13 (2553f91 → abbfe03) 黄昏收尾 — 大屏 stretch 修复 + 拓扑历史叠图 + Werkzeug→gunicorn (3 commits)
+
+**抓手**: 5.13 全天后续 (上一条) 之后还有 3 处遗留打磨, 一锅落地.
+
+| commit | 一句话 |
+|--------|--------|
+| 2553f91 | fix(overview): 全屏不再纵向拉伸 — 之前 transform: scale(scaleX, scaleY) 独立两轴, 视口非 16:9 时 ECharts 圆环/数字/文字纵向变扁; 改为 Math.min 统一缩放 (圆=圆, 字=字) + 设计画布尺寸反推为 视口/scale, 内层 inset:0/right:X/50vw 自动吃多出来的空间, 既不变形也不留黑边 |
+| 8274010 | feat(topology): 详情面板历史 tab 改堆叠模式 — TopologyView 挂 DeviceDetailPanel 时传 stacked-history=true, 历史 tab 不再 chip 切单指标, 每指标一张 160px 小图垂直堆叠, 共用顶部 1h/6h/24h/7d 时间范围. 与室内楼层右栏行为对齐 |
+| abbfe03 | perf(infra): Werkzeug → gunicorn gthread + DB 连接池扩容 — requirements.txt 加 gunicorn==21.2.0; Dockerfile CMD 改 gunicorn 1 worker × 16 threads gthread (1 worker 是因 sse_hub.py 单进程内存 pub-sub 多 worker 会丢事件); config.py 加 SQLALCHEMY_ENGINE_OPTIONS pool_size=20/max_overflow=30/pool_pre_ping; docker-compose.dev.yml 加 command: python run.py 让 dev 保留热重启 |
+
+### 跑分对比 (gunicorn 切换前后, 项目 1 / 42 设备)
+
+```
+                   C=5    C=10           C=20           C=50
+Werkzeug (改前)    149    305 ms         622 ms         —
+gunicorn 1×16      —      288 ms (P95)   594 ms (P95)   1354 ms (P95)
+KPI 卡 C=20 P95: 227ms (kpi-cards 是 I/O bound, 多线程明显受益)
+```
+
+健康度本身是 **CPU-bound** (compute_device_score 算分), GIL 限制下多线程对它帮助有限; 但 kpi-cards / areas / alarms 等 I/O 主导的接口受益显著. 大致能撑 **50-100 同时在线 / 5-10 瞬时并发** 流畅, 真要再翻倍要 sse_hub 改 Redis pub-sub 才能开多 worker.
+
+### 部署
+- `make deploy` (rebuild image + recreate container, smoke 自动跑)
+- 验证: `curl -sI http://localhost:5003/api/realtime/_stats | head -1` 看 `Server: gunicorn` (之前是 `Werkzeug/3.1.8`)
+
+### 回滚
+- `git revert abbfe03` + `make deploy` 即可回到 Werkzeug
+- dev 用户不受影响 (dev compose `command: python run.py` 覆盖了 gunicorn CMD)
+
+---
+
+## 2026-05-13 (322507c → b461d5f) 全天后续 — S6/S7/S8 + 地图打磨 + 历史叠图 (10 commits)
+
+**抓手**: 在早上的 Sprint 5 残留 (896f04c) 之后, 接着推 plan 主线 S6/S7/S8 + 用户反馈打磨. 一天落地 10 commit 涵盖大屏 scale / 二级楼栋视图 / 跨层关联 / 室内透视点击 / 区域筛选 / 实时遥测面板 / 拓扑编辑 + 聚合展开框 + member 持久化 / 地图模式 3 项 / S8 bundle 拆分 / 室内历史叠图.
+
+### 一句话概览
+| commit | 一句话 |
+|--------|--------|
+| 322507c | fix(overview): 大屏 scale 由 contain (Math.min) 改 stretch (独立 X/Y), 占满浏览器窗口无黑边 |
+| 18561fb | feat(overview): S6 楼栋迷你视图 (≥6 层楼定位中心下角) + S6.B 跨层关联 ↕N 角标 / popover + S7.A/B/C 详情面板接入拓扑 + 跨频合路器架构反转 (一级右下角 → 二级 parent_id 子节点) |
+| 2488ead | fix(indoor): 透视模式下 marker 与 ↕N 角标 click 失效根因 `.floor-orbit { pointer-events: none }` 破坏 3D hit-test, 改 auto + 白名单 mousedown 守卫; 加 DeviceDetailPanel 右栏集成 |
+| 978cbd3 | feat(overview): S7.E 地图区域筛选 — 单击 polygon 把右侧总览 5 个 API 加 `area_id` 缩范畴, 再点取消; 选中态高亮区分 hover |
+| 6d2ee39 | feat(overview): 实时遥测面板 — 多选设备 (max 4) + 2x2 widget grid + 每 widget 当前值/状态色/mini sparkline/指标 chip 切换 + localStorage 持久化 (key: `overview-realtime:${projectId}:${areaId\|'global'}` 全局/各区域分开) + 5s latest / 60s history 双轮询 |
+| aeb6c2f | feat(topology): 画布让位 (右侧面板宽 480px, 拓扑 inline style + ResizeObserver 触发 zoomToFit) + 编辑模式 / 保存位置 / 撤销 + 聚合展开框 (frame zIndex -1 + bbox 包围 + 连接线 anchor topLeft dy=38) + 每系统泳道 + system 标签 + 聚合展开/收起改右键长按 (DOM 级 capture mousedown + elementFromPoint 反查 cellId) |
+| 1574409 | feat(topology): 聚合 member 位置持久化 — TopologyNode 加 `member_layout` JSON 字段 + auto-migrate; 后端 save-positions 接受 `[{m_idx, dx, dy}, ...]`; 前端 renderToGraph 读 member_layout 摆 member, mouseup 重算 dx/dy 写 dirtyMap, 保存后刷新仍停在拖动位置, frame 包围盒按实际位置算自动适应 |
+| 437a4d0 | fix(overview): 地图模式 3 项打磨 — ①biz 卡 .biz-card-body min-height 36px 让无环卡 (通话统计) 与有环卡 (设备利用) 数字同基线; ②3D 透视下区域命中精确, 抛弃 AMap 内置 cursor:'pointer' + poly.on(click/hover) 走 ground-plane 反投影 (边界宽几像素), 改 map.on + lngLatToContainer 投到屏幕像素做 2D ray-casting, hover/click/dblclick 严格贴边; ③视角操作 pitchEnable/rotateEnable false + 自定义中键拖动 setRotation/setPitch (水平方向反向: 左拖 = 地图向左转), 右键禁浏览器菜单 |
+| c02f492 | perf(s8): vite manualChunks 拆 echarts (626K) / x6 (443K) / lucide (28K) 三个 vendor chunk + OverviewScreen 的 TopologyView 改 defineAsyncComponent (切 topo 才拉 X6, 不进 topo 省 443K) + TopologyView 的 DeviceDetailPanel 改异步. 结果: OverviewScreen chunk 539K → 35K, DeviceDetailPanel chunk 523K → 11K |
+| b461d5f | feat(indoor): 历史叠图 + 详情面板交互优化 — DeviceDetailPanel 加 stackedHistory prop, 历史 tab 不再选单指标而是每指标各画一张 160px 小图垂直堆叠, 共用上方 1h/6h/24h/7d 时间范围; IndoorView 详情态右栏 20% → 36% (min 460px) + 0.3s 过渡; marker 点击卡顿优化: history/告警 tab 改 v-if + eager loadHistoryAll 推迟到切 tab 才触发 + loadHistoryAll 收齐后一次 commit 避免 N 次 setOption; DeviceDetailPanel 改 defineAsyncComponent (S8 perf, 11K chunk); S7.D URL `?device_id=X` focus 落地 |
+
+### S8 跑分 baseline (健康度 / 总览 API)
+
+项目 1 (42 设备), 容器内 curl localhost:5003 → Werkzeug 单线程 Flask:
+
+```
+endpoint               C   N    P50    P95    P99    max     SLO(P95≤500ms)
+overview/health/1      5   100  106    149    184    184 ms  ✅
+overview/health/1     10   200  223    305    363    378 ms  ✅
+overview/health/1     20   200  486    622    777    790 ms  ⚠ (单线程瓶颈, 生产换 gunicorn 解)
+overview/kpi-cards/1   5   100   37     48     58     58 ms  ✅
+overview/areas/1       5   100   12     20     34     34 ms  ✅
+```
+
+### Bundle 阶梯对照
+
+```
+                    BEFORE              AFTER
+index entry         61K                 58K
+OverviewScreen      539K (含 X6+echarts) 35K  ← -93%
+DeviceDetailPanel   523K (echarts 重打) 11K  ← -98%
+IndoorView          25K                  25K
+vendor-echarts      —                   626K (shared, 跨路由缓存)
+vendor-x6           —                   443K (shared, lazy 切 topo 才拉)
+vendor-lucide       —                   28K  (shared)
+```
+
+### 部署链 (每次)
+1. scp .vue / .py → `/root/Netflex_claude/Netflex/...`
+2. `cd /root/Netflex_claude/Netflex && make build-fe` (host docker run node:20-slim)
+3. `docker exec netflex-app rm -rf /app/frontend/dist/assets && docker cp dist/. netflex-app:/app/frontend/dist/`
+4. .py 改动: `docker cp app/... netflex-app:/app/app/...` (image baked-in, restart 无效)
+5. 容器内 `grep` 关键标识确认上线 + 用户视觉反馈
+
+### 测试数据
+跨频合路器 device 10885 (project=1 system=null parent_id=10859 cross_system_ids=[2,3]) + product_type 9991, 留作功能演示, 由用户决定何时删.
+
+### 回滚
+任一 commit 单独 `git revert <sha>` 都安全:
+- 前端: revert + build-fe + docker cp dist + grep 验证
+- 后端: `1574409` 加了 `topology_nodes.member_layout` 列, 数据安全 (NULL 不影响); 物理 drop 需手 SQL.
+
+### 后续
+- S8 待做: 拓扑 200 节点 FPS 实测 / SSE 重连模拟 / 24h 内存长跑 (需手动 / DevTools)
+- 生产部署前考虑: gunicorn 替换 Werkzeug + nginx 启用 gzip (现转 ~1.2MB 原始, 启 gzip 后 ~280KB)
+- IndoorView 详情面板首次切到「历史」tab 仍有 ~1 round-trip 延迟 (并发 N metric history) — 如反馈仍卡可考虑骨架占位
+
+---
+
+## 2026-05-13 896f04c Sprint 5 残留收尾 — 二级缩略图回溯 + 跨频合路器特殊节点
 
 **抓手**: plan §6 拓扑模式 Sprint 5 残留两块: ①二级拓扑顶部加一级缩略图 + 当前位置回溯 (plan §6.2), ②跨频合路器节点固定一级右下角 + 连线从各系统末端汇入 + 独立显示状态不参与算分 (plan §6.1 决策 13/16).
 
