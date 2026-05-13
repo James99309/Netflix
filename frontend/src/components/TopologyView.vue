@@ -97,11 +97,12 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from 'vue'
 import { Graph } from '@antv/x6'
 import { Network, Wand2, Plus, Maximize2, ChevronLeft, Sparkles, Edit2, Save, Undo2 } from 'lucide-vue-next'
 import { api } from '../api'
-import DeviceDetailPanel from './DeviceDetailPanel.vue'
+// S8 perf: DeviceDetailPanel 只在选中第一台设备时才下载 (~500KB ECharts deps 推迟)
+const DeviceDetailPanel = defineAsyncComponent(() => import('./DeviceDetailPanel.vue'))
 
 const props = defineProps({
   projectId: { type: Number, required: true },

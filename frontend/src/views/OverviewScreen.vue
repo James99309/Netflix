@@ -267,11 +267,12 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { Map, Network, Maximize2, Minimize2, X, Lock, ChevronLeft, ChevronRight, Building2 } from 'lucide-vue-next'
-import TopologyView from '../components/TopologyView.vue'
+// S8 perf: TopologyView 只在切到 topo 模式时加载, 默认 map 模式不下载 X6 + 拓扑代码 (~250KB 推迟)
+const TopologyView = defineAsyncComponent(() => import('../components/TopologyView.vue'))
 import OverviewRealtimePanel from '../components/OverviewRealtimePanel.vue'
 
 // T3d: ECharts 按需引入 (vue-echarts 8 + echarts 6)
