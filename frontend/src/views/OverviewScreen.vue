@@ -290,6 +290,9 @@ const mapEl = ref(null)
 let map = null
 const polygons = []
 const markers = []
+// 5.13 screen-space hit-test: hover 状态由手算 point-in-polygon (屏幕像素) 维护, 严格匹配 3D 透视下的视觉边界
+let hoveredPoly = null
+let mapHandlersInstalled = false
 
 // T4c v2: 区域基准层图纸叠加 - 用 AMap.GroundImage 原生图层 (3D 视角下自动透视)
 //   存放: { areaId → { layer: AMap.GroundImage, imgUrl: blob URL } } 用于增量/清理
@@ -922,13 +925,157 @@ async function initMapWhenReady() {
   drawAreas(true)  // 初始进入页面 fit 一次
 }
 
+// 5.13 screen-space helpers ────────────────────────────────────────
+// 把 polygon 的地理边界点用 map.lngLatToContainer 投影到屏幕像素, 然后 2D point-in-polygon 测试
+// 这样 hover/click 命中区域 = 视觉上画出来的多边形, 跟 3D 透视下的镜头姿态完全一致
+//
+// 重要: AMap.Map.lngLatToContainer 在不同版本对 [lng, lat] 数组兼容不一致
+//   (2.0 部分子版本静默退化为 null) → 这里把每个点强转成 AMap.LngLat 实例
+//   并在 drawAreas 后预投影一次缓存到 poly._screenPath, 鼠标移动时不需要每像素 reproject
+function _projectPath(lnglatPath) {
+  if (!map || !window.AMap || !Array.isArray(lnglatPath)) return null
+  const out = []
+  for (const pt of lnglatPath) {
+    const lng = Array.isArray(pt) ? pt[0] : pt?.lng ?? pt?.[0]
+    const lat = Array.isArray(pt) ? pt[1] : pt?.lat ?? pt?.[1]
+    if (typeof lng !== 'number' || typeof lat !== 'number') return null
+    let pix
+    try { pix = map.lngLatToContainer(new window.AMap.LngLat(lng, lat)) } catch (_) { return null }
+    if (!pix || typeof pix.x !== 'number' || typeof pix.y !== 'number') return null
+    out.push({ x: pix.x, y: pix.y })
+  }
+  return out.length >= 3 ? out : null
+}
+
+function _pixInScreenPath(px, py, path) {
+  if (!Array.isArray(path) || path.length < 3) return false
+  let inside = false
+  const n = path.length
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = path[i].x, yi = path[i].y, xj = path[j].x, yj = path[j].y
+    const intersect = ((yi > py) !== (yj > py)) &&
+                      (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+
+// 每次 mousemove 投影一遍 (视角可能在移动, 不能用 drawAreas 时缓存的)
+// 用 frame-local cache 避免同 tick 多次 reproject 同一 poly
+function _findPolyAtPixel(px, py) {
+  const cache = new globalThis.Map()
+  for (const p of polygons) {
+    const lnglatPath = p?._areaRef?.boundary_polygon
+    if (!lnglatPath) continue
+    let screenPath = cache.get(p)
+    if (!screenPath) {
+      screenPath = _projectPath(lnglatPath)
+      if (screenPath) cache.set(p, screenPath)
+    }
+    if (screenPath && _pixInScreenPath(px, py, screenPath)) return p
+  }
+  return null
+}
+
+function _applyHoverStyle(poly) {
+  if (!poly || !poly._origStyle) return
+  if (selectedAreaId.value === poly._areaRef?.id) return
+  try {
+    poly.setOptions({
+      strokeColor: '#67e8f9',
+      strokeWeight: 4,
+      strokeOpacity: 1,
+      fillOpacity: Math.min(0.65, (poly._origStyle.fillOpacity || 0.3) + 0.2),
+    })
+  } catch (_) {}
+}
+
+function _restorePolyStyle(poly) {
+  if (!poly || !poly._origStyle) return
+  if (selectedAreaId.value === poly._areaRef?.id) return
+  try { poly.setOptions(poly._origStyle) } catch (_) {}
+}
+
+// 5.13 中键拖动 = 旋转 + 俯仰 (替代 AMap 默认右键旋转)
+function _setupMiddleMouseRotate() {
+  if (!mapEl.value || !map) return
+  let dragging = false
+  let sX = 0, sY = 0, sRot = 0, sPitch = 50
+
+  mapEl.value.addEventListener('mousedown', (e) => {
+    if (e.button !== 1) return   // 仅响应中键
+    e.preventDefault()
+    dragging = true
+    sX = e.clientX; sY = e.clientY
+    try { sRot = map.getRotation ? map.getRotation() : 0 } catch (_) { sRot = 0 }
+    try { sPitch = map.getPitch ? map.getPitch() : 50 } catch (_) { sPitch = 50 }
+  })
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return
+    e.preventDefault()
+    const dx = e.clientX - sX
+    const dy = e.clientY - sY
+    // x → 偏航 (yaw); y → 俯仰 (pitch), AMap pitch 范围 [0, 83]
+    // 5.13: 水平方向反向 — 拖动方向 = 地图旋转方向 (左拖 = 地图向左转)
+    try { map.setRotation && map.setRotation(sRot - dx * 0.5) } catch (_) {}
+    try { map.setPitch && map.setPitch(Math.max(0, Math.min(83, sPitch - dy * 0.3))) } catch (_) {}
+  })
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 1) dragging = false
+  })
+  // 用户改用中键后, 右键点空白处会冒出浏览器原生菜单 → 屏蔽掉
+  mapEl.value.addEventListener('contextmenu', (e) => e.preventDefault())
+}
+
+function _installMapHandlers() {
+  if (!map || mapHandlersInstalled) return
+  mapHandlersInstalled = true
+
+  map.on('mousemove', (e) => {
+    if (!mapEl.value) return
+    const px = e?.pixel?.x, py = e?.pixel?.y
+    if (px == null) return
+    const poly = _findPolyAtPixel(px, py)
+    if (poly === hoveredPoly) return
+    if (hoveredPoly) _restorePolyStyle(hoveredPoly)
+    if (poly) _applyHoverStyle(poly)
+    hoveredPoly = poly
+    mapEl.value.style.cursor = poly ? 'pointer' : ''
+  })
+
+  map.on('click', (e) => {
+    const px = e?.pixel?.x, py = e?.pixel?.y
+    if (px == null) return
+    const poly = _findPolyAtPixel(px, py)
+    if (!poly) return
+    const a = poly._areaRef
+    if (poly._clickTimer) clearTimeout(poly._clickTimer)
+    poly._clickTimer = setTimeout(() => {
+      poly._clickTimer = null
+      selectArea(a)
+    }, 250)
+  })
+
+  map.on('dblclick', (e) => {
+    const px = e?.pixel?.x, py = e?.pixel?.y
+    if (px == null) return
+    const poly = _findPolyAtPixel(px, py)
+    if (!poly) return
+    if (poly._clickTimer) { clearTimeout(poly._clickTimer); poly._clickTimer = null }
+    enterIndoorViaPolygon(poly._areaRef, poly)
+  })
+
+  _setupMiddleMouseRotate()
+}
+
 function initMap() {
   if (!mapEl.value || map) return
   map = new window.AMap.Map(mapEl.value, {
     viewMode: '3D',         // 保留 3D 地图视角
     pitch: 50,              // 俯视 50°
-    pitchEnable: true,
-    rotateEnable: true,
+    // 5.13: 关掉默认右键旋转 / 俯仰手势, 改用自定义中键拖动 (见 _setupMiddleMouseRotate)
+    pitchEnable: false,
+    rotateEnable: false,
     dragEnable: true,
     zoomEnable: true,
     keyboardEnable: true,
@@ -938,6 +1085,7 @@ function initMap() {
     mapStyle: 'amap://styles/dark',
     skyColor: '#0a0e1a',
   })
+  _installMapHandlers()
 }
 
 async function loadAreas() {
@@ -960,6 +1108,7 @@ function drawAreas(fit = false) {
   for (const p of polygons) map.remove(p)
   for (const m of markers) map.remove(m)
   polygons.length = 0; markers.length = 0
+  hoveredPoly = null   // 5.13 重绘后旧 poly 对象作废, 清掉 hover 引用避免 stale
 
   for (const a of areas.value) {
     if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
@@ -971,7 +1120,9 @@ function drawAreas(fit = false) {
       strokeOpacity: 0.9,
       fillColor: style.fillColor,
       fillOpacity: style.opacity,
-      cursor: 'pointer',
+      // 5.13: 不再用 AMap 内置 cursor:'pointer' (它走自带 ground-plane hit-test, 3D 透视下命中区比视觉边界宽几像素)
+      //       cursor 由 _installMapHandlers 里 mousemove + 屏幕空间命中测试统一控制
+      bubble: true,   // 让 mousemove / click 冒泡到 map, 我们的 screen-space handler 才能拿到事件
     })
     // HOVER_HIT_V1: 存原始 style 给 mouseout 恢复
     poly._origStyle = {
@@ -983,36 +1134,8 @@ function drawAreas(fit = false) {
     }
     poly._areaRef = a   // 5.13 selectedAreaId 高亮反查用
     map.add(poly)
-    // T1.1 entry C: 双击 polygon 入室内 (不挑层级)
-    poly.on('dblclick', () => {
-      // 双击时清掉单击 timer 防止误触发区域筛选
-      if (poly._clickTimer) { clearTimeout(poly._clickTimer); poly._clickTimer = null }
-      enterIndoorViaPolygon(a, poly)
-    })
-    // 5.13 单击切换右侧总览数据范畴; 250ms debounce 区分双击
-    poly.on('click', () => {
-      if (poly._clickTimer) clearTimeout(poly._clickTimer)
-      poly._clickTimer = setTimeout(() => {
-        poly._clickTimer = null
-        selectArea(a)
-      }, 250)
-    })
-    // HOVER_HIT_V1: hover 描边高亮提示可点击 (5.13 选中态时跳过 hover, 维持选中视觉)
-    poly.on('mouseover', () => {
-      if (selectedAreaId.value === a.id) return
-      try {
-        poly.setOptions({
-          strokeColor: '#67e8f9',
-          strokeWeight: 4,
-          strokeOpacity: 1,
-          fillOpacity: Math.min(0.65, (poly._origStyle.fillOpacity || 0.3) + 0.2),
-        })
-      } catch (_) {}
-    })
-    poly.on('mouseout', () => {
-      if (selectedAreaId.value === a.id) return
-      try { poly.setOptions(poly._origStyle) } catch (_) {}
-    })
+    // 5.13: 不再绑定 poly.on(click/dblclick/mouseover/mouseout) — 全部由 map 级 mousemove/click/dblclick
+    //   + 屏幕空间 point-in-polygon 命中测试统一处理 (_installMapHandlers), 严格匹配视觉边界
     polygons.push(poly)
 
     // 区域名 marker (T4d: 立体效果 - 胶囊 + 针 + 落地光晕)
@@ -1523,6 +1646,7 @@ body, html { background: #0a0e1a; margin: 0; padding: 0; }
 .biz-card-body {
   display: flex; justify-content: space-between; align-items: flex-end;
   gap: 4px;
+  min-height: 36px;  /* 5.13 卡片对齐: 与 .biz-card-ratio (36x36) 等高, 让无环卡 (通话统计) 数字与有环卡 (设备利用) 数字同基线 */
 }
 .biz-card-num {
   font-size: 24px; font-weight: 700; line-height: 1; color: #e5e7eb;
