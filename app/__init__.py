@@ -1142,6 +1142,17 @@ def _auto_migrate():
     # Sprint 4 T1: 拓扑画布/节点/连线表已通过 SQL 直接建 (避免 startup DDL 死锁),
     # 模型已在 app/models/topology.py 注册到 metadata, 此处不再走 startup migration
 
+    # 5.13: topology_nodes 加 member_layout JSON (聚合展开后 member 自定义偏移持久化)
+    try:
+        topo_node_cols = {c['name'] for c in inspect(db.engine).get_columns('topology_nodes')}
+        if 'member_layout' not in topo_node_cols:
+            db.session.execute(text('ALTER TABLE topology_nodes ADD COLUMN member_layout JSON'))
+            db.session.commit()
+            print('[migrate] topology_nodes.member_layout added')
+    except Exception as e:
+        print(f'[migrate] topology_nodes.member_layout migration skipped: {e}')
+
+
     if 'description' not in proj_cols:
         db.session.execute(text('ALTER TABLE projects ADD COLUMN description TEXT DEFAULT \'\''))
         db.session.commit()

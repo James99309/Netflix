@@ -420,6 +420,13 @@ def save_node_positions(canvas_id):
             node.grid_x = gx
             node.grid_y = gy
             updated += 1
+        # 5.13 member_layout (聚合 member 偏移持久化); 接受 list 或 None
+        if "member_layout" in it:
+            ml = it.get("member_layout")
+            if ml is None or isinstance(ml, list):
+                if node.member_layout != ml:
+                    node.member_layout = ml
+                    updated += 1
 
     if updated:
         canvas.version = (canvas.version or 1) + 1

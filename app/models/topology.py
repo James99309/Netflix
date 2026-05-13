@@ -72,6 +72,8 @@ class TopologyNode(db.Model):
     is_aggregate = db.Column(db.Boolean, default=False)
     aggregate_device_ids = db.Column(db.JSON)  # 聚合时成员 device id 数组
     collapsed = db.Column(db.Boolean, default=True)
+    # 5.13: 聚合展开后 member 自定义偏移列表 [{m_idx, dx, dy}, ...]; 缺时前端 fallback 网格排列
+    member_layout = db.Column(db.JSON, nullable=True)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     def to_dict(self):
@@ -84,6 +86,7 @@ class TopologyNode(db.Model):
             'is_aggregate': self.is_aggregate,
             'aggregate_device_ids': self.aggregate_device_ids,
             'collapsed': self.collapsed,
+            'member_layout': self.member_layout,
         }
 
 

@@ -217,6 +217,34 @@ async function cancelEditMode() {
   dirtyMap.value = {}
   await loadCanvas()  // 重新拉, 撤销未保存的拖动
 }
+// 5.13 member 拖动后: 重算 member_layout (相对 agg.grid_x/y 的 dx/dy) 写 dirtyMap, merge 原有 grid
+function _updateMemberLayoutDirty(memberNode) {
+  const m = String(memberNode.id).match(/^node-(\d+)-m(\d+)$/)
+  if (!m) return
+  const aggId = Number(m[1])
+  const agg = nodes.value.find(x => x.id === aggId)
+  if (!agg) return
+  const memberPrefix = `node-${aggId}-m`
+  const members = graph.getNodes().filter(n => /^node-\d+-m\d+$/.test(String(n.id))
+                                              && String(n.id).startsWith(memberPrefix))
+  const layout = []
+  for (const mb of members) {
+    const mt = String(mb.id).match(/^node-\d+-m(\d+)$/)
+    if (!mt) continue
+    const idx = Number(mt[1])
+    const p = mb.position()
+    layout.push({ m_idx: idx, dx: p.x - agg.grid_x, dy: p.y - agg.grid_y })
+  }
+  layout.sort((a, b) => a.m_idx - b.m_idx)
+  // merge 原有 dirty (保留可能存在的 grid_x/y 改动, 比如同时拖了 frame)
+  const cur = dirtyMap.value[aggId] || { id: aggId, grid_x: agg.grid_x, grid_y: agg.grid_y }
+  cur.member_layout = layout
+  dirtyMap.value = { ...dirtyMap.value, [aggId]: cur }
+  // 同步本地 nodes
+  agg.member_layout = layout
+  console.log('[topo] member_layout dirty', { aggId, layout })
+}
+
 // 5.13 member 拖动后: 重算 frame 包围所有 member 的 bbox + label 区高度
 function _resizeFrameFromMembers(memberNode) {
   const m = String(memberNode.id).match(/^node-(\d+)-m\d+$/)
@@ -388,9 +416,10 @@ function initGraph() {
     if (sx !== pos.x || sy !== pos.y) {
       node.position(sx, sy)
     }
-    // 5.13 member 拖动后 → 重算 frame bbox 自适应 (member 自身位置不持久化, frame 跟着撑大)
+    // 5.13 member 拖动后 → 重算 frame bbox + 写 member_layout 到 dirtyMap
     if (data.isAggregateMember && editMode.value) {
       _resizeFrameFromMembers(node)
+      _updateMemberLayoutDirty(node)
       return
     }
     // 编辑模式: 记录 dirty (用 db node id)
@@ -670,16 +699,40 @@ function renderToGraph() {
       const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
 
       if (expandedAggregates.value.has(n.id)) {
-        // 5.13 展开时先 add 一个虚线 frame 包围所有 member, 连线连 frame 而不是 m0
+        // 5.13 member 位置: 优先用 n.member_layout (持久化的自定义偏移), 缺则默认 grid
+        const layoutMap = {}
+        if (Array.isArray(n.member_layout)) {
+          for (const lo of n.member_layout) {
+            if (Number.isInteger(lo?.m_idx)) layoutMap[lo.m_idx] = lo
+          }
+        }
         const PAD = 10
         const MEMBER_GAP = 56
-        const frameW = 96 + PAD * 2
-        const frameH = Math.max(1, memberDevs.length) * MEMBER_GAP - 8 + PAD * 2
+        const memberPositions = memberDevs.map((dev, i) => {
+          const off = layoutMap[i]
+          return {
+            x: n.grid_x + (off ? off.dx : 0),
+            y: n.grid_y + (off ? off.dy : i * MEMBER_GAP),
+          }
+        })
+        // 算 frame bbox 包围所有 member (96x48 + PAD + label 区)
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+        for (const p of memberPositions) {
+          if (p.x < minX) minX = p.x
+          if (p.y < minY) minY = p.y
+          if (p.x + 96 > maxX) maxX = p.x + 96
+          if (p.y + 48 > maxY) maxY = p.y + 48
+        }
+        const LABEL_TOP = 14
+        const frameX = minX - PAD
+        const frameY = minY - PAD - LABEL_TOP
+        const frameW = (maxX - minX) + PAD * 2
+        const frameH = (maxY - minY) + PAD * 2 + LABEL_TOP
         graph.addNode({
           id: `node-${n.id}-frame`,
           shape: 'rect',
-          x: n.grid_x - PAD, y: n.grid_y - PAD - 4,
-          width: frameW, height: frameH + 4,
+          x: frameX, y: frameY,
+          width: frameW, height: frameH,
           attrs: {
             body: {
               fill: 'rgba(6, 182, 212, 0.04)',
@@ -700,10 +753,9 @@ function renderToGraph() {
           zIndex: -1,
           data: { dbId: null, isFrame: true, members: memberIds, frameOf: n.id },
         })
-        // 展开: N 个 device 节点纵向排; m0 占聚合节点原位置, 保证第一行不变
-        // 不同列展开数量可能不同, 但各列互不影响, 永远向下延伸
+        // 展开 member: 用 memberPositions 数组里的位置
         memberDevs.forEach((dev, i) => {
-          addDeviceNode(`node-${n.id}-m${i}`, dev, n.grid_x, n.grid_y + i * MEMBER_GAP)
+          addDeviceNode(`node-${n.id}-m${i}`, dev, memberPositions[i].x, memberPositions[i].y)
         })
       } else {
         // 折叠: 1 个聚合节点 + ×N 角标
