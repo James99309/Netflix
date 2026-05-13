@@ -328,19 +328,24 @@ function disconnectSSE() {
 }
 
 // Sprint 3 E (2026-05-12): 1920×1080 自适应 - 整体 transform: scale + 居中
+// 5.13 改: 由 contain (Math.min, 留白) 改为 stretch (独立 scaleX/Y, 占满窗口)
+//   trade-off: 浏览器宽高比 ≠ 16:9 时圆环/ECharts/地图视觉上会按比例拉伸,
+//   换取无任何留白. 用户偏好确认后执行 (2026-05-13).
 const viewW = ref(typeof window !== 'undefined' ? window.innerWidth : 1920)
 const viewH = ref(typeof window !== 'undefined' ? window.innerHeight : 1080)
-const screenScale = computed(() => Math.min(viewW.value / 1920, viewH.value / 1080))
+const screenScaleX = computed(() => viewW.value / 1920)
+const screenScaleY = computed(() => viewH.value / 1080)
+// 兼容旧引用 (若有), 取较小值 (即 contain 比例)
+const screenScale = computed(() => Math.min(screenScaleX.value, screenScaleY.value))
 const screenStyle = computed(() => {
-  const s = screenScale.value
   return {
     width: '1920px',
     height: '1080px',
-    transform: `scale(${s})`,
+    transform: `scale(${screenScaleX.value}, ${screenScaleY.value})`,
     transformOrigin: '0 0',
     position: 'fixed',
-    top: `${(viewH.value - 1080 * s) / 2}px`,
-    left: `${(viewW.value - 1920 * s) / 2}px`,
+    top: '0',
+    left: '0',
   }
 })
 function updateViewport() {
