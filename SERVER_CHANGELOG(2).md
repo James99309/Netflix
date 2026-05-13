@@ -14,6 +14,59 @@
 
 ---
 
+## 2026-05-13 <pending> Sprint 5 残留收尾 — 二级缩略图回溯 + 跨频合路器特殊节点
+
+**抓手**: plan §6 拓扑模式 Sprint 5 残留两块: ①二级拓扑顶部加一级缩略图 + 当前位置回溯 (plan §6.2), ②跨频合路器节点固定一级右下角 + 连线从各系统末端汇入 + 独立显示状态不参与算分 (plan §6.1 决策 13/16).
+
+### S5.A 二级拓扑顶部一级缩略图 (TopologyView.vue)
+| 项 | 实现 |
+|----|------|
+| 入口 | level === 2 时右上角浮 absolute 面板 (top:92, right:20) |
+| 数据 | onMounted 拉一次 `/api/systems?project_id=` 缓存; 复用已有 deviceMap 聚合 |
+| 内容 | 行式 minimap-cell: 每个 system 一格 (色点 + 名 + 设备数 + ▲) + 跨频合路器单独一格 (紫色边框) |
+| 状态色 | critical→红, alarm→黄, online→绿, offline→灰, empty→灰透明 |
+| 当前位置 | parentDeviceId → deviceMap 反查 system_id → 高亮该 cell + ▲ 弹跳动画 + 底部 "📍 系统名 / 当前近端机" |
+| computed | `level1Snapshot` (聚合) / `currentSystemLabel` (反查) |
+
+### S5.B 跨频合路器特殊节点
+**后端** `app/routes/topology.py`:
+- `auto_layout()` 加 `system_end_node` dict, 每个 system 循环结束记录"最后一列 first_node" (近端机列)
+- 跨频合路器节点建好 + db.flush 拿 id 后, 按 `dev.cross_system_ids` (空则兜底所有系统) 给每个目标 system 末端建一条 fiber TopologyLink 汇入
+- `summary['links']` 计入
+
+**前端** `frontend/src/components/TopologyView.vue`:
+- `addDeviceNode()` 检测 `dev.is_cross_system`: 紫色 stroke (#a855f7) + 紫色背景 (rgba(76,29,149,0.65)) + label 改 `⚡跨频 · ${name}` + bodyClass 加 `topo-node-crossband`
+- CSS 加 `@keyframes topo-crossband-glow` 紫色呼吸动画 (alarm/critical 提速, offline 暂停)
+- 状态环色不主导节点配色 (status 独立显示)
+
+**健康度算分**: 后端之前已过滤 (compute_device_score 222 / compute_system_score 320 / compute_project_score 398), 本次无改动.
+
+### 验证
+1. ✅ vite build (docker `node:20-slim`) → `OverviewScreen-Bxktacuk.js` 1035 KB
+2. ✅ docker cp dist + 容器内 md5 一致 (ff07c8...)
+3. ✅ bundle grep `topo-minimap` / `isCrossBand` / `跨频` 都在
+4. ✅ python ast.parse(topology.py) OK
+5. ✅ docker restart netflex-app + healthz 200
+6. ✅ 用户视觉确认 ⚡跨频 + 紫色 stroke 生效 (二级缩略图与连线汇入用户后续反馈)
+
+### 测试数据 (待清理)
+为视觉验证临时建, 等用户后续指示再删:
+```sql
+DELETE FROM devices WHERE id=10884;          -- 'TEST 跨频合路-1'
+DELETE FROM product_types WHERE id=9991;     -- 'TEST 跨频合路器' sub_type=cross_band
+```
+
+### 回滚
+- 前端 / 后端: `git revert <this commit>` + 重 build/cp + restart
+- DB: 清测试数据即可, 无 schema 变更
+
+### 后续
+- S6 残留: 楼栋迷你视图 + 跨楼层关联 API + 角标
+- S7 详情面板 (实时遥测 + 时序图 + 告警面板 + 跨视图联动)
+- S8 验收 + SLO
+
+---
+
 ## 2026-05-11 项目总览模块 Sprint -1/0/1 + 2+3 架构重构 — 31 commits 一锅 (a82cb6d → 29d8fd1)
 
 **抓手**: 用户 5/10 晚一锅 Survey 签字的 32 条产品决策 (plan `~/.claude/plans/2026-05-10-overview-module-design.md`), 5/11 一日完成数据底盘 + 三级算分引擎 + 健康度规则 UI + 告警规则模板架构重构. 单 repo (Netflex), `feature/overview-module` 分支.

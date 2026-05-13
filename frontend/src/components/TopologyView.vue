@@ -20,6 +20,7 @@
         </span>
         <span v-if="canvas" class="topo-meta">v{{ canvas.version }} · {{ nodes.length }} 节点 · {{ links.length }} 连线</span>
       </div>
+
       <div class="topo-actions">
         <button class="topo-btn primary" @click="autoLayout" :disabled="layouting"
                 :title="'根据系统/产品库自动生成节点 + 连线'">
@@ -38,6 +39,25 @@
       </div>
     </div>
 
+    <!-- S5.A 二级拓扑: 一级缩略图 + 当前位置回溯 (plan §6.2) -->
+    <div v-if="level === 2" class="topo-minimap" title="一级拓扑总览, ▲ 标当前位置">
+      <div class="minimap-title">一级总览</div>
+      <div class="minimap-row">
+        <div v-for="s in level1Snapshot" :key="s.key" class="minimap-cell"
+             :class="{ 'minimap-current': s.isCurrent, 'minimap-crossband': s.isCrossBand }"
+             :title="s.tooltip">
+          <span class="minimap-dot" :style="{ background: s.statusColor }"></span>
+          <span class="minimap-label">{{ s.label }}</span>
+          <span class="minimap-count">{{ s.deviceCount }}</span>
+          <span v-if="s.isCurrent" class="minimap-arrow">▲</span>
+        </div>
+        <div v-if="level1Snapshot.length === 0" class="minimap-empty">无一级数据</div>
+      </div>
+      <div class="minimap-current-line" v-if="currentSystemLabel">
+        📍 {{ currentSystemLabel }} / {{ parentDeviceName }}
+      </div>
+    </div>
+
     <!-- 空画布提示 -->
     <transition name="fade">
       <div v-if="loaded && nodes.length === 0" class="topo-empty">
@@ -53,7 +73,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { Graph } from '@antv/x6'
 import { Network, Wand2, Plus, Maximize2, ChevronLeft, Sparkles } from 'lucide-vue-next'
 import { api } from '../api'
@@ -75,6 +95,10 @@ const deviceMap = ref({})  // device_id → device info (拉一次 /api/devices 
 const level = ref(1)
 const parentNodeId = ref(null)
 const parentDeviceName = ref('')  // 二级页面顶部显示来源近端机名
+const parentDeviceId = ref(null)  // S5.A 用来在缩略图标记当前 system
+
+// S5.A 一级缩略图: 项目 systems 列表 (id+name+spectrum_type), 拉一次缓存
+const projectSystems = ref([])
 
 // T4.1 设备告警 level 映射: device_id → 'critical'|'high'|'medium'|'low'
 const deviceAlarmLevel = ref({})
@@ -238,6 +262,17 @@ function zoomToFit() {
   }
 }
 
+// S5.A 一级缩略图: 拉项目 systems (一级总览用), 失败容错
+async function loadSystems() {
+  if (!props.projectId) return
+  try {
+    const res = await api.get(`/api/systems?project_id=${props.projectId}`)
+    projectSystems.value = res?.items || []
+  } catch (e) {
+    projectSystems.value = []
+  }
+}
+
 // 拉项目设备列表 → 缓存为 deviceMap (node 渲染需要 device 信息: 名称 / 状态 / 类型)
 async function loadDevices() {
   if (!props.projectId) return
@@ -316,6 +351,7 @@ function renderToGraph() {
   const NODE_DEMO = ['online', 'alarm', 'critical', 'offline']
   let nIdx = 0
   // 渲染单个 device 节点的辅助函数 (聚合展开时复用)
+  // S5.B: cross_system 设备特殊样式 (紫色 stroke + ⚡ 角标), 状态独立显示, 不参与算分由后端 health 模块兜
   function addDeviceNode(nodeKey, dev, x, y, statusOverride) {
     const typeName = deviceTypeName(dev) || ''
     const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
@@ -323,28 +359,44 @@ function renderToGraph() {
       ? statusOverride
       : (demoMode.value ? NODE_DEMO[nIdx % NODE_DEMO.length] : nodeStatusKey(dev))
     nIdx++
-    const ringColor = STATUS_RING[statusKey] || '#94a3b8'
+    const isCrossBand = !!(dev && dev.is_cross_system)
+    // 跨频合路器: 紫色 stroke 覆盖状态环色 (状态独立显示, 不主导节点配色)
+    const ringColor = isCrossBand ? '#a855f7' : (STATUS_RING[statusKey] || '#94a3b8')
     const labelName = dev?.name || ''
+    const labelText = isCrossBand
+      ? `⚡跨频 · ${labelName}`
+      : `${style.label} · ${labelName}`
+    const bodyClass = isCrossBand
+      ? `topo-node-body topo-node-crossband topo-status-${statusKey}`
+      : `topo-node-body topo-status-${statusKey}`
     graph.addNode({
       id: nodeKey,
       shape: 'rect',
       x, y, width: 96, height: 48,
       attrs: {
         body: {
-          fill: 'rgba(15, 20, 36, 0.92)',
+          fill: isCrossBand ? 'rgba(76, 29, 149, 0.65)' : 'rgba(15, 20, 36, 0.92)',
           stroke: ringColor,
-          strokeWidth: 1.5,
+          strokeWidth: isCrossBand ? 2 : 1.5,
           rx: 8, ry: 8,
-          class: `topo-node-body topo-status-${statusKey}`,
+          class: bodyClass,
         },
         label: {
-          text: `${style.label} · ${labelName}`,
+          text: labelText,
           fill: '#e5e7eb',
           fontSize: 11,
+          fontWeight: isCrossBand ? 600 : 400,
           textWrap: { width: 84, height: 38, ellipsis: true, breakWord: true },
         },
       },
-      data: { dbId: null, deviceId: dev?.id, typeName, statusKey, isAggregateMember: true },
+      data: {
+        dbId: null,
+        deviceId: dev?.id,
+        typeName,
+        statusKey,
+        isAggregateMember: true,
+        isCrossBand,
+      },
     })
   }
 
@@ -505,6 +557,94 @@ async function autoLayout() {
   }
 }
 
+// S5.A 一级缩略图聚合: 按 system 桶聚合 deviceMap, 算每桶的设备数 + 状态色
+// 状态色规则: critical 任一 → 红, alarm 任一 → 黄, 全在线 → 绿, 全离线 → 灰
+const STATUS_COLOR = {
+  critical: '#ef4444',
+  alarm:    '#f59e0b',
+  online:   '#22c55e',
+  offline:  '#94a3b8',
+  empty:    'rgba(148,163,184,0.3)',
+}
+
+function _bucketStatus(devices) {
+  if (devices.length === 0) return 'empty'
+  let hasCritical = false, hasAlarm = false, hasOnline = false
+  for (const d of devices) {
+    const lvl = deviceAlarmLevel.value[d.id]
+    if (lvl === 'critical') hasCritical = true
+    else if (lvl) hasAlarm = true
+    if (d.is_online || d.status === 'online') hasOnline = true
+  }
+  if (hasCritical) return 'critical'
+  if (hasAlarm) return 'alarm'
+  if (hasOnline) return 'online'
+  return 'offline'
+}
+
+const level1Snapshot = computed(() => {
+  if (level.value !== 2) return []
+  const devices = Object.values(deviceMap.value)
+  if (devices.length === 0) return []
+  // 当前系统 id (parent 近端机所属)
+  const curDev = parentDeviceId.value ? deviceMap.value[parentDeviceId.value] : null
+  const curSysId = curDev?.system_id ?? null
+
+  const out = []
+  // 1) 各 system 桶
+  for (const sys of projectSystems.value) {
+    const sysDevs = devices.filter(d => d.system_id === sys.id && !d.is_cross_system)
+    const status = _bucketStatus(sysDevs)
+    out.push({
+      key: `sys-${sys.id}`,
+      label: sys.name || `系统 ${sys.id}`,
+      deviceCount: sysDevs.length,
+      statusColor: STATUS_COLOR[status],
+      isCurrent: sys.id === curSysId,
+      isCrossBand: false,
+      tooltip: `${sys.name || ''}: ${sysDevs.length} 设备 / 状态 ${status}`,
+    })
+  }
+  // 2) 未分配系统桶 (system_id IS NULL 的非 cross_band 设备, 非空才显)
+  const orphan = devices.filter(d => !d.system_id && !d.is_cross_system)
+  if (orphan.length > 0) {
+    const status = _bucketStatus(orphan)
+    out.push({
+      key: 'sys-none',
+      label: '未分配',
+      deviceCount: orphan.length,
+      statusColor: STATUS_COLOR[status],
+      isCurrent: curSysId === null && curDev !== null,
+      isCrossBand: false,
+      tooltip: `未分配系统: ${orphan.length} 设备`,
+    })
+  }
+  // 3) 跨频合路器桶 (项目级, 独立显示, 不参与算分 — 决策 13)
+  const crossBand = devices.filter(d => d.is_cross_system)
+  if (crossBand.length > 0) {
+    const status = _bucketStatus(crossBand)
+    out.push({
+      key: 'cross-band',
+      label: '⚡ 跨频合路',
+      deviceCount: crossBand.length,
+      statusColor: STATUS_COLOR[status],
+      isCurrent: false,  // 跨频固定不参与"当前位置"标记
+      isCrossBand: true,
+      tooltip: `跨频合路器: ${crossBand.length} 台 (独立显示, 不参与健康度算分)`,
+    })
+  }
+  return out
+})
+
+const currentSystemLabel = computed(() => {
+  if (level.value !== 2 || !parentDeviceId.value) return ''
+  const dev = deviceMap.value[parentDeviceId.value]
+  if (!dev) return ''
+  if (!dev.system_id) return '未分配系统'
+  const sys = projectSystems.value.find(s => s.id === dev.system_id)
+  return sys?.name || `系统 ${dev.system_id}`
+})
+
 // DRILL_DOWN_RELAXED: 双击近端机 → 二级, 兼容多种命名 + dbId fallback
 function _isJfrp(typeName) {
   const t = String(typeName || '').toLowerCase()
@@ -525,6 +665,7 @@ async function drillDown(nodeData) {
   // AGG_MEMBER_FRONTEND_OK: 聚合成员 dbId=null → -dev.id (负数)，后端已识别
   parentNodeId.value = nodeData.dbId ?? (-dev.id)
   parentDeviceName.value = dev.name || `近端机 #${dev.id}`
+  parentDeviceId.value = dev.id  // S5.A 缩略图当前位置标记
   level.value = 2
   loaded.value = false
   await loadCanvas()
@@ -544,6 +685,7 @@ async function backToLevel1() {
   level.value = 1
   parentNodeId.value = null
   parentDeviceName.value = ''
+  parentDeviceId.value = null
   loaded.value = false
   await loadCanvas()
 }
@@ -551,7 +693,7 @@ async function backToLevel1() {
 onMounted(async () => {
   await nextTick()
   initGraph()
-  await Promise.all([loadDevices(), loadActiveAlarms()])
+  await Promise.all([loadDevices(), loadActiveAlarms(), loadSystems()])
   await loadCanvas()
 })
 
@@ -595,6 +737,92 @@ onUnmounted(() => {
 }
 .topo-meta { font-size: 11px; color: #64748b; }
 .topo-actions { display: flex; gap: 8px; }
+
+/* === S5.A 一级缩略图 (二级拓扑顶部, plan §6.2) === */
+.topo-minimap {
+  position: absolute;
+  top: 92px;          /* 在 toolbar (top:20+~44=~64) 下方留 28px 间隔 */
+  right: 20px;
+  min-width: 220px;
+  max-width: 360px;
+  padding: 10px 12px;
+  background: rgba(15, 20, 36, 0.92);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(168, 85, 247, 0.25);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.5);
+  pointer-events: auto;
+  z-index: 9;
+}
+.minimap-title {
+  font-size: 10px;
+  color: #94a3b8;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  margin-bottom: 6px;
+}
+.minimap-row {
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
+.minimap-cell {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 8px;
+  background: rgba(255,255,255,0.04);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 6px;
+  font-size: 11px; color: #cbd5e1;
+  cursor: default;
+  transition: all 0.2s;
+}
+.minimap-cell:hover { background: rgba(255,255,255,0.08); }
+.minimap-cell.minimap-current {
+  background: rgba(6,182,212,0.18);
+  border-color: rgba(6,182,212,0.6);
+  color: #06b6d4;
+  box-shadow: 0 0 12px rgba(6,182,212,0.4);
+}
+.minimap-cell.minimap-crossband {
+  border-color: rgba(168,85,247,0.45);
+  background: rgba(168,85,247,0.10);
+}
+.minimap-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+.minimap-label { font-weight: 500; }
+.minimap-count {
+  font-size: 10px; color: #64748b;
+  padding: 1px 5px;
+  background: rgba(255,255,255,0.05);
+  border-radius: 3px;
+}
+.minimap-arrow {
+  position: absolute;
+  bottom: -10px; left: 50%;
+  transform: translateX(-50%);
+  color: #06b6d4;
+  font-size: 10px;
+  text-shadow: 0 0 4px rgba(6,182,212,0.8);
+  animation: minimap-arrow-bounce 1.4s ease-in-out infinite;
+}
+@keyframes minimap-arrow-bounce {
+  0%, 100% { transform: translateX(-50%) translateY(0); }
+  50%      { transform: translateX(-50%) translateY(-3px); }
+}
+.minimap-empty {
+  font-size: 11px; color: #64748b; padding: 4px 8px;
+  font-style: italic;
+}
+.minimap-current-line {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255,255,255,0.08);
+  font-size: 11px;
+  color: #06b6d4;
+}
+
 .topo-btn {
   display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 12px; border-radius: 6px;
@@ -658,6 +886,22 @@ onUnmounted(() => {
 .topo-node-body.topo-node-aggregate {
   stroke-width: 2.5 !important;
 }
+
+/* S5.B 跨频合路器: 紫色脉冲 + 状态独立 (决策 13: 不参与算分) */
+.topo-node-body.topo-node-crossband {
+  stroke: #a855f7 !important;
+  filter: drop-shadow(0 0 8px rgba(168,85,247,0.55));
+  animation: topo-crossband-glow 2.4s ease-in-out infinite;
+}
+@keyframes topo-crossband-glow {
+  0%, 100% { stroke-width: 2; stroke-opacity: 1; }
+  50%      { stroke-width: 3; stroke-opacity: 0.7; }
+}
+/* 跨频合路器自身的告警状态走 stroke + 内描边双层 (告警时再加 dashed 内圈) — 简化第一期就用紫色覆盖 */
+.topo-node-body.topo-node-crossband.topo-status-critical { animation-duration: 0.8s; }
+.topo-node-body.topo-node-crossband.topo-status-alarm    { animation-duration: 1.4s; }
+.topo-node-body.topo-node-crossband.topo-status-offline  { opacity: 0.55; animation: none; }
+
 
 /* T5.2 长按 1s 视觉反馈: 一段亮色沿边框走一圈 (进度条感觉)
    节点 96×48, 周长 ≈ 288, rx 8 圆角忽略;

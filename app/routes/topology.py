@@ -123,6 +123,10 @@ def auto_layout(project_id):
     sys_count = 0  # 用于跨频合路器 y 基线
     summary = {'systems': 0, 'nodes': 0, 'links': 0, 'cross_band': 0}
 
+    # S5.B: 记录每个系统泳道的末端节点 (近端机列的 first_node), 跨频合路器要从这里汇入
+    # key: system.id 或 None (未分配桶), value: TopologyNode
+    system_end_node = {}
+
     for sys_idx, system in enumerate(system_lanes):
         lane_y_base = START_Y + sys_idx * LANE_HEIGHT
         prev_col_first_node = None
@@ -201,6 +205,10 @@ def auto_layout(project_id):
             if first_node:
                 prev_col_first_node = first_node
 
+        # S5.B: 系统泳道末端 = 最后一列 (近端机列) 的 first_node, 留给跨频合路器汇入
+        if prev_col_first_node:
+            system_end_node[system.id if system else None] = prev_col_first_node
+
         summary['systems'] += 1
         sys_count = sys_idx + 1
 
@@ -228,8 +236,29 @@ def auto_layout(project_id):
                 collapsed=False,
             )
             db.session.add(node)
+            db.session.flush()  # 拿 node.id 给后续连线
             summary['nodes'] += 1
             summary['cross_band'] += 1
+
+            # S5.B: 跨频合路器从各系统末端汇入 (决策 16)
+            # 优先按 dev.cross_system_ids 决定汇入哪些 system; 缺失则连所有系统末端
+            target_sys_ids = list(dev.cross_system_ids or [])
+            if not target_sys_ids:
+                # 兜底: 连所有有末端节点的系统 (跳过 None 桶)
+                target_sys_ids = [sid for sid in system_end_node.keys() if sid is not None]
+            for sid in target_sys_ids:
+                end_node = system_end_node.get(sid)
+                if end_node is None:
+                    continue
+                link = TopologyLink(
+                    canvas_id=canvas.id,
+                    from_node_id=end_node.id,
+                    to_node_id=node.id,
+                    link_kind='fiber',
+                    bidirectional=True,
+                )
+                db.session.add(link)
+                summary['links'] += 1
 
     db.session.commit()
 
