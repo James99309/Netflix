@@ -202,10 +202,11 @@
               </div>
             </section>
 
-            <!-- 实时遥测 (placeholder) -->
+            <!-- 实时遥测 (S7 接入: 多选 + 2x2 widget + localStorage 持久化, 全局/区域分开) -->
             <section class="panel-section telemetry">
-              <h3>实时遥测</h3>
-              <p class="section-hint">驻波比 / 温度 / 发射 · 接收功率 实时数字 + 切换时序图<br/>Sprint 7 选定设备后接入</p>
+              <OverviewRealtimePanel v-if="projectId"
+                                      :project-id="projectId"
+                                      :area-id="selectedAreaId" />
             </section>
 
             <!-- 活跃告警列表 (真实) -->
@@ -271,6 +272,7 @@ import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { Map, Network, Maximize2, Minimize2, X, Lock, ChevronLeft, ChevronRight, Building2 } from 'lucide-vue-next'
 import TopologyView from '../components/TopologyView.vue'
+import OverviewRealtimePanel from '../components/OverviewRealtimePanel.vue'
 
 // T3d: ECharts 按需引入 (vue-echarts 8 + echarts 6)
 import { use } from 'echarts/core'
