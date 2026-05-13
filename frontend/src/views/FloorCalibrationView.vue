@@ -61,26 +61,6 @@
         </label>
       </div>
 
-      <!-- Layer C: 聚合开关 + 阈值 -->
-      <div class="tb-group" v-if="floor && floor.scale">
-        <label class="tb-label">
-          <input type="checkbox" v-model="clusterEnabled" />
-          聚合显示
-        </label>
-        <span v-if="clusterEnabled" class="cluster-info muted sm">
-          阈值:
-          <input type="number" v-model.number="clusterMinPxPerM" min="1" max="50" step="1" class="cluster-input" />
-          px/m,
-          范围:
-          <input type="number" v-model.number="clusterRadiusM" min="1" max="200" step="5" class="cluster-input" />
-          m,
-          当前 <span class="mono">{{ currentPxPerM.toFixed(1) }}</span> px/m
-          <span :class="['cluster-state', shouldCluster ? 'on' : 'off']">
-            {{ shouldCluster ? '聚合中' : '展开' }}
-          </span>
-        </span>
-      </div>
-
       <button v-if="floor && floor.scale" class="tb-btn" @click="resetView">复位视图</button>
 
       <button v-if="showMapModeToggle"
@@ -92,6 +72,31 @@
       </button>
 
       <div class="tb-spacer"></div>
+
+      <!-- 5.13: 聚合设置 (项目全局) — 用 tb-divider 跟前面楼层相关项明显分开, 不再受 floor 选中与否限制 -->
+      <div class="tb-divider" title="↓ 项目级全局设置"></div>
+      <div class="tb-group tb-group-global">
+        <label class="tb-label tb-label-global" title="此设置项目级全局, 同步生效到大屏室内模式">
+          <input type="checkbox" v-model="clusterEnabled" />
+          聚合显示
+        </label>
+        <template v-if="clusterEnabled">
+          <span class="cluster-info muted sm">
+            阈值:
+            <input type="number" v-model.number="clusterMinPxPerM" min="1" max="50" step="1" class="cluster-input" />
+            px/m, 范围:
+            <input type="number" v-model.number="clusterRadiusM" min="1" max="200" step="5" class="cluster-input" />
+            m
+          </span>
+          <!-- 当前 px/m + 状态 chip 跟 floor 视图有关, floor 没选时不显示 -->
+          <span v-if="floor && floor.scale" class="cluster-info muted sm">
+            , 当前 <span class="mono">{{ currentPxPerM.toFixed(1) }}</span> px/m
+            <span :class="['cluster-state', shouldCluster ? 'on' : 'off']">
+              {{ shouldCluster ? '聚合中' : '展开' }}
+            </span>
+          </span>
+        </template>
+      </div>
 
       <div class="tb-info" v-if="floor && floor.scale">
         比例尺: <span class="mono">{{ floor.scale.toFixed(2) }} px/m</span>,
@@ -281,11 +286,15 @@
                 :style="markerNoteOuterStyle(m)"
               >{{ m.location_desc }}</div>
             </template>
-            <!-- Layer C: 聚合 bubbles (点击展开) -->
+            <!-- Layer C: 聚合 bubbles (点击 = 蜘蛛式展开) -->
             <div
               v-for="(c, ci) in clustersData.clusters"
-              :key="'cluster-' + ci"
+              :key="'cluster-' + c.id"
               class="cluster-bubble"
+              :class="{
+                'cluster-expanded': expandedCluster && expandedCluster.id === c.id,
+                'cluster-pulse': pulsedClusterId === c.id,
+              }"
               :style="clusterStyle(c)"
               :title="'聚合 ' + c.count + ' 个设备 — 点击展开'"
               @click.stop="onClusterClick(c, $event)"
@@ -294,6 +303,36 @@
             >
               <div class="cluster-inner" :style="clusterInnerStyle">{{ c.count }}</div>
             </div>
+            <!-- 5.13 蜘蛛式展开层: halo 底色 + 引线 + 偏移 marker -->
+            <template v-if="expandedCluster">
+              <svg class="spider-lines" :width="floor && floor.image_width || 0"
+                   :height="floor && floor.image_height || 0">
+                <!-- halo: 整体可识别底色 (跟 IndoorView 一致) -->
+                <circle :cx="expandedCluster.cx * (floor.scale || 1)"
+                        :cy="expandedCluster.cy * (floor.scale || 1)"
+                        :r="spiderHaloR"
+                        fill="rgba(6,182,212,0.18)"
+                        stroke="rgba(6,182,212,0.6)"
+                        :stroke-width="2 / view.scale"
+                        :stroke-dasharray="`${6 / view.scale} ${4 / view.scale}`" />
+                <line v-for="(m, mi) in spiderfyMembers" :key="'sl-' + mi"
+                      v-bind="spiderLineProps(m)"
+                      stroke="rgba(6,182,212,0.85)" :stroke-width="2 / view.scale" />
+              </svg>
+              <div v-for="(m, mi) in spiderfyMembers"
+                   :key="'sm-' + m.device.id"
+                   class="marker calibrated marker-spider"
+                   :class="{ 'highlight-pulse': highlightId === m.device.id }"
+                   :style="spiderMemberStyle(m)"
+                   :title="markerTitle(m.device)"
+                   @click.stop="onMarkerClick(m.device, $event)"
+                   @contextmenu.prevent.stop="onMarkerContextMenu(m.device, $event)">
+                <div class="marker-inner" :style="markerInnerStyle">
+                  <IconAssetThumb v-if="m.device.icon_asset" :asset="m.device.icon_asset" :size="38" />
+                  <span v-else class="marker-fallback">●</span>
+                </div>
+              </div>
+            </template>
           </template>
           <!-- 建筑标识物 markers (与设备同图层) -->
           <div
@@ -504,6 +543,8 @@ import { ref, computed, reactive, onMounted, onBeforeUnmount, watch, nextTick } 
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { useProjectStore } from '../stores/project'
+import { useClusterSettings } from '../stores/clusterSettings'
+import { useDeviceClustering, spiderfyOffsets } from '../composables/useDeviceClustering'
 import IconAssetThumb from '../components/IconAssetThumb.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import NfToast from '../components/NfToast.vue'
@@ -647,11 +688,26 @@ const loading = ref(false)
 const showDevicesLayer = ref(true)
 const showBuildingMarkersLayer = ref(true)
 
-// Layer C: 聚合显示 — state + computed
-const clusterEnabled = ref(false)        // 使能开关 (默认关)
-const clusterRadiusM = ref(30)           // 聚合距离 (米), grid cell 边长
-const clusterMinPxPerM = ref(10)         // 触发聚合的 px/m 阈值 (例: 100px=10m → 10)
+// Layer C: 聚合显示
+// 5.13 改: 配置从 useClusterSettings store 读 (项目级全局 + localStorage 持久化),
+//         弃用本地 ref. 算法用 useDeviceClustering composable.
+const clusterStore = useClusterSettings()
+// 把 store 的 ref 暴露成本组件 alias, template 里 v-model 简洁 (写法跟 useProjectStore 一致)
+const clusterEnabled = computed({
+  get: () => clusterStore.enabled,
+  set: (v) => { clusterStore.enabled = v },
+})
+const clusterRadiusM = computed({
+  get: () => clusterStore.radiusM,
+  set: (v) => { clusterStore.radiusM = v },
+})
+const clusterMinPxPerM = computed({
+  get: () => clusterStore.minPxPerM,
+  set: (v) => { clusterStore.minPxPerM = v },
+})
 const canvasRef = ref(null)
+// spiderfy 展开状态: 持有当前被展开 cluster (null = 没展开)
+const expandedCluster = ref(null)
 
 // T12: 建筑标识物 + 模板池 (mode 已废, 改用 activeListTab + 图层显隐 ref)
 const iconCategories = ref([])              // 全部 IconCategory (含 device/system)
@@ -717,49 +773,21 @@ const currentPxPerM = computed(() => {
   return floor.value.scale * view.scale
 })
 
-const shouldCluster = computed(() => {
-  if (!clusterEnabled.value) return false
-  return currentPxPerM.value < clusterMinPxPerM.value
-})
-
-// 聚合结果: { singles: [marker], clusters: [{cx, cy, items, count}] }
-// cx/cy 单位米 (marker indoorPos 同空间)
-const clustersData = computed(() => {
-  if (!shouldCluster.value || !floor.value) {
-    return { singles: showDevicesLayer.value ? calibrated.value : [], clusters: [] }
-  }
-  const cellSize = clusterRadiusM.value
-  const grid = new Map()
-  for (const m of calibrated.value) {
-    const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
-    if (ip[0] == null || ip[1] == null) continue
-    const i = Math.floor(ip[0] / cellSize)
-    const j = Math.floor(ip[1] / cellSize)
-    const key = i + ',' + j
-    if (!grid.has(key)) grid.set(key, [])
-    grid.get(key).push(m)
-  }
-  const singles = []
-  const clusters = []
-  for (const list of grid.values()) {
-    if (list.length === 1) {
-      singles.push(list[0])
-    } else {
-      let sx = 0, sy = 0
-      for (const m of list) {
-        const ip = Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y]
-        sx += ip[0]; sy += ip[1]
-      }
-      clusters.push({
-        cx: sx / list.length,
-        cy: sy / list.length,
-        items: list,
-        count: list.length,
-      })
-    }
-  }
-  return { singles, clusters }
-})
+// 5.13: 用 useDeviceClustering composable 替代内嵌算法
+//   showDevicesLayer 关时, 把 items 传空数组 (composable 返回 singles=[] clusters=[])
+const _clusterItems = computed(() => showDevicesLayer.value ? calibrated.value : [])
+const { shouldCluster, singles: _clusterSingles, clusters: _clusters, itemClusterMap }
+  = useDeviceClustering({
+    items: _clusterItems,
+    pxPerM: currentPxPerM,
+    settings: clusterStore,
+    getPos: (m) => Array.isArray(m.indoorPos) ? m.indoorPos : [m.indoor_pos_x, m.indoor_pos_y],
+  })
+// 保持原 clustersData 形状供 template 不动
+const clustersData = computed(() => ({
+  singles: _clusterSingles.value,
+  clusters: _clusters.value,
+}))
 
 function clusterStyle(c) {
   // cluster bubble 用 imagePx 定位 (在 stage 内, 父级 transform 应用)
@@ -777,18 +805,85 @@ const clusterInnerStyle = computed(() => {
   }
 })
 
+// 5.13: 点击 cluster bubble → 蜘蛛式展开 (替代原来的 zoom-in 解聚合)
+//   - 设 expandedCluster 让 template 渲染成员 marker 于偏移位置 + 引线
+//   - 同一个 cluster 再点 = 收起
+//   - 切换楼层 / pan / zoom 时由 watcher 自动收起 (避免错位)
 function onClusterClick(c, e) {
   if (e) e.stopPropagation()
-  if (!floor.value || !canvasRef.value) return
-  // 调高 view.scale 让 px/m > 阈值 1.5 倍 → 解聚合
-  const targetPxPerM = clusterMinPxPerM.value * 1.5
-  const newViewScale = targetPxPerM / floor.value.scale
-  const rect = canvasRef.value.getBoundingClientRect()
-  const cxImagePx = c.cx * floor.value.scale
-  const cyImagePx = c.cy * floor.value.scale
-  view.scale = newViewScale
-  view.tx = rect.width / 2 - cxImagePx * newViewScale
-  view.ty = rect.height / 2 - cyImagePx * newViewScale
+  if (!floor.value) return
+  if (expandedCluster.value && expandedCluster.value.id === c.id) {
+    expandedCluster.value = null
+    return
+  }
+  expandedCluster.value = c
+}
+
+// 展开成员的米偏移 + 屏幕角度, 用于渲染 marker + 引线
+const spiderfyMembers = computed(() => {
+  const c = expandedCluster.value
+  if (!c || !floor.value) return []
+  const pm = currentPxPerM.value
+  const offs = spiderfyOffsets(c.items.length, pm, 70)
+  return c.items.map((m, i) => ({
+    device: m,
+    dx: offs[i]?.dx ?? 0,
+    dy: offs[i]?.dy ?? 0,
+    angle: offs[i]?.angle ?? 0,
+  }))
+})
+// halo 半径 (图纸像素): 最远成员偏移 + marker 半径 (~ 24/view.scale screen px)
+const spiderHaloR = computed(() => {
+  const c = expandedCluster.value
+  if (!c || !floor.value) return 1
+  let maxR = 0
+  for (const m of spiderfyMembers.value) {
+    const r = Math.hypot(m.dx, m.dy)
+    if (r > maxR) maxR = r
+  }
+  return maxR * floor.value.scale + 24 / Math.max(0.1, view.scale) + 8
+})
+
+// 蜘蛛展开后单个成员的样式 (cluster center + 偏移, 米单位 → px)
+function spiderMemberStyle(member) {
+  const c = expandedCluster.value
+  if (!c || !floor.value) return {}
+  const px = (c.cx + member.dx) * floor.value.scale
+  const py = (c.cy + member.dy) * floor.value.scale
+  return { left: px + 'px', top: py + 'px' }
+}
+
+// SVG 引线: cluster center → 成员
+function spiderLineProps(member) {
+  const c = expandedCluster.value
+  if (!c || !floor.value) return { x1: 0, y1: 0, x2: 0, y2: 0 }
+  return {
+    x1: c.cx * floor.value.scale,
+    y1: c.cy * floor.value.scale,
+    x2: (c.cx + member.dx) * floor.value.scale,
+    y2: (c.cy + member.dy) * floor.value.scale,
+  }
+}
+
+// pan / zoom / 楼层切换 → 自动收起 spiderfy (位置会跟随但锚点已脱离视觉)
+watch([() => view.scale, () => floor.value?.id], () => {
+  expandedCluster.value = null
+})
+
+// 列表点击设备 → 若该设备属于聚合, 触发 cluster 跳动提示 (复用 highlight-pulse 视觉)
+const pulsedClusterId = ref(null)
+let pulsedClusterTimer = null
+function triggerClusterPulse(deviceId) {
+  if (!deviceId) return false
+  const cid = itemClusterMap.value.get(deviceId)
+  if (!cid) return false
+  pulsedClusterId.value = cid
+  if (pulsedClusterTimer) clearTimeout(pulsedClusterTimer)
+  pulsedClusterTimer = setTimeout(() => {
+    pulsedClusterId.value = null
+    pulsedClusterTimer = null
+  }, 1800)
+  return true
 }
 
 // T12: 模板池分组 (镜像 IconAssetPicker.filteredGroups, 单一事实源)
@@ -1368,7 +1463,10 @@ function onListItemClick(d, e) {
     pendingClickTimer = null
     if (d._calibrated) {
       centerOnDevice(d)
-      triggerHighlight(d.id)
+      // 5.13: 该设备若属于聚合 → 让对应 cluster bubble 跳动 (用户视觉发现自己点的设备被包到哪个 cluster 里); 否则按原逻辑高亮 marker
+      if (!triggerClusterPulse(d.id)) {
+        triggerHighlight(d.id)
+      }
     } else {
       showToast('双击设备启动标定 (拖到地图位置)', 'info')
     }
@@ -1811,6 +1909,8 @@ onMounted(async () => {
   if (projectStore.projects.length === 0) {
     await projectStore.fetchProjects()
   }
+  // 5.13: 加载该项目的聚合配置 (localStorage)
+  clusterStore.load(projectStore.currentProjectId)
   await loadAreas()
   // T12: 预加载图标资源 (与 IconAssetPicker / IconResource 管理页同源)
   await loadIconResources()
@@ -1873,13 +1973,14 @@ watch(() => props.targetFloorId, applyTargetFloor, { immediate: true })
 watch(() => props.highlightDeviceId, applyTargetFloor)
 watch(() => areas.value.length, applyTargetFloor)
 
-// 项目切换 → 重新拉 areas, 清空当前楼层
-watch(() => projectStore.currentProjectId, async () => {
+// 项目切换 → 重新拉 areas, 清空当前楼层, 重新加载聚合配置
+watch(() => projectStore.currentProjectId, async (pid) => {
   selectedFloorId.value = null
   floor.value = null
   releaseImageUrl()
   pending.value = []
   calibrated.value = []
+  clusterStore.load(pid)
   await loadAreas()
 })
 </script>
@@ -1917,6 +2018,15 @@ watch(() => projectStore.currentProjectId, async () => {
 .map-mode-btn.mode-vector { background: #d1fae5; border-color: #16a34a; color: #14532d; }
 .tb-btn:hover { background: var(--bg-3, #eef2f7); }
 .tb-spacer { flex: 1; }
+/* 5.13: 全局设置组的视觉分隔条 — 把聚合配置跟前面楼层相关项明显分开 */
+.tb-divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 4px;
+  background: linear-gradient(to bottom, transparent, var(--border, #ccd) 25%, var(--border, #ccd) 75%, transparent);
+}
+.tb-group-global { padding: 2px 8px; background: rgba(168, 85, 247, 0.06); border-radius: 6px; }
+.tb-label-global { color: #7c3aed; font-weight: 500; }
 .tb-info { color: var(--text-3, #888); font-size: 12px; }
 .tb-info .mono { font-family: ui-monospace, Menlo, monospace; }
 .badge-svg, .badge-png {
@@ -2240,6 +2350,32 @@ body.dragging-floor-cal { cursor: grabbing !important; }
   background: #1565C0;
   transform: scale(1.05);
   transition: transform 0.15s, background 0.15s;
+}
+
+/* 5.13: 蜘蛛展开时让 cluster bubble 稍微淡一下, 作为锚点提示 */
+.cluster-bubble.cluster-expanded .cluster-inner {
+  background: rgba(6,182,212,0.85);
+  border-color: rgba(255,255,255,0.6);
+  box-shadow: 0 0 20px rgba(6,182,212,0.55);
+}
+/* 5.13: 列表点击设备 → 跳动提示 (复用 highlight-pulse-anim 节奏) */
+.cluster-bubble.cluster-pulse .cluster-inner {
+  animation: cluster-pulse-anim 0.5s ease-out 3;
+}
+@keyframes cluster-pulse-anim {
+  0%   { transform: scale(1); box-shadow: 0 2px 8px rgba(25,118,210,0.4); }
+  50%  { transform: scale(1.35); box-shadow: 0 0 28px rgba(251,191,36,0.95); }
+  100% { transform: scale(1); box-shadow: 0 2px 8px rgba(25,118,210,0.4); }
+}
+/* 5.13: 蜘蛛 SVG 引线层 (在 stage 内, 跟 stage 一起 transform) */
+.spider-lines {
+  position: absolute; left: 0; top: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: visible;
+}
+.marker.marker-spider {
+  z-index: 5;  /* 高于 cluster bubble 让蛛网成员可点 */
 }
 
 .cluster-info {

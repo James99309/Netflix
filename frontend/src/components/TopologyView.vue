@@ -103,7 +103,18 @@ import { Graph } from '@antv/x6'
 import { Network, Wand2, Plus, Maximize2, ChevronLeft, Sparkles, Edit2, Save, Undo2 } from 'lucide-vue-next'
 import { api } from '../api'
 // S8 perf: DeviceDetailPanel 只在选中第一台设备时才下载 (~500KB ECharts deps 推迟)
-const DeviceDetailPanel = defineAsyncComponent(() => import('./DeviceDetailPanel.vue'))
+//   加 fallback 防止多次部署后 stale chunk 静默 404
+const DeviceDetailPanel = defineAsyncComponent({
+  loader: () => import('./DeviceDetailPanel.vue'),
+  loadingComponent: {
+    template: '<div style="padding:20px;color:#94a3b8;font-size:12px">加载详情面板…</div>',
+  },
+  errorComponent: {
+    template: '<div style="padding:20px;color:#fbbf24;font-size:12px;line-height:1.6">⚠ 详情面板加载失败 (chunk 404)<br>多次部署清缓存所致, 请按 Ctrl+F5 强刷新页面</div>',
+  },
+  delay: 200,
+  timeout: 12000,
+})
 
 const props = defineProps({
   projectId: { type: Number, required: true },

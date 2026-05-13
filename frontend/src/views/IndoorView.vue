@@ -153,7 +153,8 @@
                    :style="cropPath ? { clipPath: cropPath, WebkitClipPath: cropPath } : null"
                    @load="onFloorImgLoad" @error="onFloorImgError" />
               <div class="markers-layer" v-if="canRenderMarkers">
-                <div v-for="d in floorDevices" :key="d.id"
+                <!-- 5.13: 聚合开启后 v-for 数据源 floorDevices → devSingles (clusters 单独渲染) -->
+                <div v-for="d in devSingles" :key="d.id"
                      class="dev-marker"
                      :class="[`mk-${devKind(d)}`, { highlighted: d.id === highlightedDeviceId }]"
                      :style="markerStyle(d)"
@@ -179,8 +180,8 @@
                           @mouseup.stop
                           @click.stop.prevent="openCrossPopover(d)">↕{{ crossFloorMap[d.id].cross_count }}</button>
                 </div>
-                <!-- P4B_PERSON_MARKER: 人员 marker (amber) -->
-                <div v-for="p in floorPersons" :key="`p${p.id}`"
+                <!-- P4B_PERSON_MARKER: 人员 marker (amber) — 同样换为 personSingles -->
+                <div v-for="p in personSingles" :key="`p${p.id}`"
                      class="dev-marker mk-person"
                      :class="{ highlighted: p.id === highlightedPersonnelId }"
                      :style="personMarkerStyle(p)"
@@ -191,6 +192,76 @@
                   </div>
                   <div class="dev-pin-glow"></div>
                 </div>
+                <!-- 5.13: 设备聚合 bubble -->
+                <div v-for="c in devClusters" :key="`dc-${c.id}`"
+                     class="cluster-bubble cluster-dev"
+                     :class="{
+                       'cluster-expanded': expandedCluster && expandedCluster.id === c.id,
+                       'cluster-pulse': pulsedClusterId === c.id,
+                     }"
+                     :style="posStyle(c.cx, c.cy)"
+                     :title="`聚合 ${c.count} 个设备 — 点击展开`"
+                     @click.stop="onClusterClick(c, 'dev', $event)"
+                     @pointerdown.stop @mousedown.stop @mouseup.stop>
+                  <div class="cluster-inner" :style="clusterBillboard">{{ c.count }}</div>
+                </div>
+                <!-- 5.13: 人员聚合 bubble (amber 区分) -->
+                <div v-for="c in personClusters" :key="`pc-${c.id}`"
+                     class="cluster-bubble cluster-person"
+                     :class="{
+                       'cluster-expanded': expandedCluster && expandedCluster.id === c.id,
+                       'cluster-pulse': pulsedClusterId === c.id,
+                     }"
+                     :style="posStyle(c.cx, c.cy)"
+                     :title="`聚合 ${c.count} 个人员 — 点击展开`"
+                     @click.stop="onClusterClick(c, 'person', $event)"
+                     @pointerdown.stop @mousedown.stop @mouseup.stop>
+                  <div class="cluster-inner" :style="clusterBillboard">{{ c.count }}</div>
+                </div>
+                <!-- 5.13: 蜘蛛式展开 — halo 底色 + 引线 + 圆形成员 (视觉中心 = 锚点 = 线终点) -->
+                <template v-if="expandedCluster">
+                  <svg class="spider-lines-indoor" v-if="currentFloor" preserveAspectRatio="none"
+                       :viewBox="`0 0 ${currentFloor.image_width||1} ${currentFloor.image_height||1}`">
+                    <!-- halo 底色: 整体可识别 -->
+                    <circle :cx="(expandedCluster.cx) * (currentFloor.scale||1)"
+                            :cy="(expandedCluster.cy) * (currentFloor.scale||1)"
+                            :r="spiderHaloR"
+                            :fill="expandedCluster._kind === 'person' ? 'rgba(245,158,11,0.18)' : 'rgba(6,182,212,0.18)'"
+                            :stroke="expandedCluster._kind === 'person' ? 'rgba(245,158,11,0.6)' : 'rgba(6,182,212,0.6)'"
+                            stroke-width="2"
+                            stroke-dasharray="6 4" />
+                    <!-- 引线: cluster 中心 → 各成员中心 (锚点) -->
+                    <line v-for="(m, mi) in spiderfyMembers" :key="`sl-${mi}`"
+                          :x1="(expandedCluster.cx) * (currentFloor.scale||1)"
+                          :y1="(expandedCluster.cy) * (currentFloor.scale||1)"
+                          :x2="(expandedCluster.cx + m.dx) * (currentFloor.scale||1)"
+                          :y2="(expandedCluster.cy + m.dy) * (currentFloor.scale||1)"
+                          :stroke="expandedCluster._kind === 'person' ? 'rgba(245,158,11,0.85)' : 'rgba(6,182,212,0.85)'"
+                          stroke-width="2" />
+                  </svg>
+                  <!-- 成员: 圆形 badge, 居中在 (cx+dx, cy+dy) 锚点, 视觉中心 = 引线终点 -->
+                  <div v-for="(m, mi) in spiderfyMembers" :key="`sm-${mi}`"
+                       class="spider-member"
+                       :class="m.kind === 'person' ? 'spider-person' : `spider-dev mk-${devKind(m.item)}`"
+                       :style="posStyle(expandedCluster.cx + m.dx, expandedCluster.cy + m.dy)"
+                       :title="m.item.name || m.item.device_type || ''"
+                       @click.stop="onSpiderMemberClick(m)"
+                       @pointerdown.stop @mousedown.stop @mouseup.stop>
+                    <div class="spider-inner" :style="clusterBillboard">
+                      {{ m.kind === 'person' ? personShort(m.item) : devShort(m.item) }}
+                    </div>
+                    <!-- 5.13: spider 设备成员也带 ↕N 跨层关联徽标, 跟普通 marker 行为一致 -->
+                    <button v-if="m.kind === 'dev' && crossFloorMap[m.item.id]"
+                            type="button"
+                            class="cf-badge cf-badge-spider"
+                            :title="`${crossFloorMap[m.item.id].cross_count} 个跨层关联设备 · 点击查看`"
+                            @pointerdown.stop
+                            @pointerup.stop
+                            @mousedown.stop
+                            @mouseup.stop
+                            @click.stop.prevent="openCrossPopover(m.item)">↕{{ crossFloorMap[m.item.id].cross_count }}</button>
+                  </div>
+                </template>
               </div>
             </div>
             </div>
@@ -201,20 +272,22 @@
           <div v-if="floors.length >= 6" class="building-mini-floating"
                @mousedown.stop @mouseup.stop>
             <div class="bm-head">
-              <span class="bm-head-title">楼栋视图</span>
-              <span class="bm-head-count">{{ floors.length }} 层</span>
-              <button class="bm-head-toggle" @click="sectionOpen.building = !sectionOpen.building"
-                      :title="sectionOpen.building ? '收起' : '展开'">
-                <ChevronDown :size="14" :class="{ rotated: !sectionOpen.building }" />
-              </button>
+              <div class="bm-head-title">楼栋视图</div>
+              <div class="bm-head-bottom">
+                <span class="bm-head-count">{{ floors.length }} 层</span>
+                <button class="bm-head-toggle" @click="sectionOpen.building = !sectionOpen.building"
+                        :title="sectionOpen.building ? '收起' : '展开'">
+                  <ChevronDown :size="14" :class="{ rotated: !sectionOpen.building }" />
+                </button>
+              </div>
             </div>
             <div class="bm-stack" v-show="sectionOpen.building"
                  :title="`整栋楼缩略 (${floors.length} 层) · 点击任一层跳转`">
               <div v-for="f in buildingMiniFloors" :key="`bm-${f.id}`"
                    class="bm-floor"
                    :class="[`bm-status-${f._status}`, { active: currentFloor?.id === f.id }]"
-                   :style="{ flex: bmFloorFlex }"
-                   :title="`${f._label} · ${f._statusText}`"
+                   :style="{ flex: bmFloorFlex, backgroundColor: f._useTypeColor }"
+                   :title="`${f._label} · ${f._useTypeLabel} · ${f._statusText}`"
                    @click.stop="selectFloor(f)">
                 <span class="bm-floor-num" v-if="bmShowLabel">{{ f._label }}</span>
               </div>
@@ -359,8 +432,23 @@ import { ref, computed, onMounted, onUnmounted, watch, watchEffect, defineAsyncC
 import { useRoute, useRouter } from 'vue-router'
 import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, ChevronLeft, Cpu, Users, RotateCcw } from 'lucide-vue-next'
 // S8 perf: DeviceDetailPanel 只在选中第一台 marker 时才下载 (跟 TopologyView 共享同一份 chunk)
-const DeviceDetailPanel = defineAsyncComponent(() => import('../components/DeviceDetailPanel.vue'))
+//   加 errorComponent + loadingComponent fallback: 多次部署清 assets 后, 旧 tab 引用的旧 chunk hash 会 404,
+//   原来 defineAsyncComponent 默认对失败渲染为空 → 用户看到空白. 给出明确提示让用户刷新.
+const DeviceDetailPanel = defineAsyncComponent({
+  loader: () => import('../components/DeviceDetailPanel.vue'),
+  loadingComponent: {
+    template: '<div style="padding:20px;color:#94a3b8;font-size:12px">加载详情面板…</div>',
+  },
+  errorComponent: {
+    template: '<div style="padding:20px;color:#fbbf24;font-size:12px;line-height:1.6">⚠ 详情面板加载失败 (chunk 404)<br>多次部署清缓存所致, 请按 Ctrl+F5 强刷新页面</div>',
+  },
+  delay: 200,
+  timeout: 12000,
+})
 import { api } from '../api'
+// 5.13: 聚合显示 — 全局设置 (跟 FloorCalibrationView 同一份 store)
+import { useClusterSettings } from '../stores/clusterSettings'
+import { useDeviceClustering, spiderfyOffsets } from '../composables/useDeviceClustering'
 
 const route = useRoute()
 const router = useRouter()
@@ -399,8 +487,8 @@ const floors = computed(() => {
   }
   return arr
 })
-// S6.A 楼栋迷你视图 (plan §8.3): 整栋楼缩略, 每层一条, 状态色 + 当前层高亮
-//   状态: alarm > 0 → 红 / device > 0 → 绿 / 否则灰; 高度按楼层数自适应
+// S6.A 楼栋迷你视图 (plan §8.3): 整栋楼缩略, 每层一条
+//   5.13 改: 底色用业态色 (与左栏业态 chip 同色), alarm 仍 pulse 提醒但不覆盖底色; 当前层高亮; 高度按楼层数自适应
 const buildingMiniFloors = computed(() => {
   // 与 floors 顺序一致 (从顶层到底层), 直接复用排序
   return floors.value.map(f => {
@@ -408,6 +496,9 @@ const buildingMiniFloors = computed(() => {
     let status = 'empty'
     if (b.alarm_count > 0) status = 'alarm'
     else if (b.device_count > 0) status = 'normal'
+    const utColor = f.use_type
+      ? (USE_TYPE_COLORS[f.use_type] || USE_TYPE_COLORS['其他'])
+      : 'rgba(148,163,184,0.22)'  // 未分类 → 中性灰
     return {
       ...f,
       _status: status,
@@ -415,6 +506,8 @@ const buildingMiniFloors = computed(() => {
       _statusText: status === 'alarm' ? `${b.alarm_count} 告警 · ${b.device_count || 0} 设备`
                   : status === 'normal' ? `${b.device_count} 设备`
                   : '无设备',
+      _useTypeColor: utColor,
+      _useTypeLabel: f.use_type || '未分类',
     }
   })
 })
@@ -574,6 +667,10 @@ const boardTransform = computed(() =>
 const capBillboard = computed(() => ({
   transform: `translateX(-50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg)`,
 }))
+// 5.13: cluster bubble 用的 billboard: 居中 (X+Y 都要 -50%) 而非只 X (cluster 圆心要居中在 0,0 锚点)
+const clusterBillboard = computed(() => ({
+  transform: `translate(-50%, -50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg)`,
+}))
 function setMode(m) {
   mapMode.value = m
   if (m === 'flat') yaw.value = 0  // 平面模式重置旋转
@@ -715,6 +812,17 @@ function markerStyle(d) {
     top:  `${(pxY / f.image_height) * 100}%`,
   }
 }
+// 5.13: 把 [米] 坐标 → 楼层图百分比 (cluster bubble / 蛛网成员复用)
+function posStyle(xM, yM) {
+  const f = currentFloor.value
+  if (!f?.scale || !f.image_width || !f.image_height) return { display: 'none' }
+  const pxX = (xM || 0) * f.scale
+  const pxY = (yM || 0) * f.scale
+  return {
+    left: `${(pxX / f.image_width) * 100}%`,
+    top:  `${(pxY / f.image_height) * 100}%`,
+  }
+}
 function devKind(d) {
   const s = (d.status || '').toLowerCase()
   if (d.active_alarm_count > 0 || s === 'alarm' || s === 'error') return 'alarm'
@@ -746,6 +854,91 @@ function personShort(p) {
 const rightTab = ref('person')
 const floorPersons = ref([])
 const highlightedPersonnelId = ref(null)
+
+// 5.13 聚合 — Pinia store + 设备/人员 双独立聚合
+const clusterStore = useClusterSettings()
+// 当前屏幕 px/m: 楼层 native scale × 当前 zoom (透视模式取中心近似值)
+const currentPxPerM = computed(() => {
+  const f = currentFloor.value
+  if (!f?.scale) return 0
+  return f.scale * (zoom.value || 1)
+})
+const _devCluster = useDeviceClustering({
+  items: floorDevices,
+  pxPerM: currentPxPerM,
+  settings: clusterStore,
+  getPos: (d) => Array.isArray(d.indoorPos) ? d.indoorPos : [d.indoor_pos_x, d.indoor_pos_y],
+})
+const _personCluster = useDeviceClustering({
+  items: floorPersons,
+  pxPerM: currentPxPerM,
+  settings: clusterStore,
+  getPos: (p) => Array.isArray(p.indoorPos) ? p.indoorPos : [p.indoor_pos_x, p.indoor_pos_y],
+})
+const devSingles = _devCluster.singles
+const devClusters = _devCluster.clusters
+const personSingles = _personCluster.singles
+const personClusters = _personCluster.clusters
+
+// 聚合展开状态 (设备 / 人员 互斥, 同一时刻只能展开一个 cluster)
+const expandedCluster = ref(null)  // {id, cx, cy, items, count, _kind: 'dev'|'person'}
+function onClusterClick(c, kind, e) {
+  if (e) e.stopPropagation()
+  if (expandedCluster.value && expandedCluster.value.id === c.id) {
+    expandedCluster.value = null
+    return
+  }
+  expandedCluster.value = { ...c, _kind: kind }
+}
+const spiderfyMembers = computed(() => {
+  const c = expandedCluster.value
+  if (!c) return []
+  const offs = spiderfyOffsets(c.items.length, currentPxPerM.value, 70)
+  return c.items.map((m, i) => ({
+    item: m, kind: c._kind,
+    dx: offs[i]?.dx ?? 0,
+    dy: offs[i]?.dy ?? 0,
+  }))
+})
+// 5.13: halo 半径 (图纸像素), 略大于最远成员 + member 半径; 没成员时退回 1
+const spiderHaloR = computed(() => {
+  const c = expandedCluster.value
+  const f = currentFloor.value
+  if (!c || !f || !f.scale) return 1
+  let maxR = 0
+  for (const m of spiderfyMembers.value) {
+    const r = Math.hypot(m.dx, m.dy)
+    if (r > maxR) maxR = r
+  }
+  // 图纸像素 = (米偏移 × floor.scale) + member 视觉半径 (约 22px screen) / view zoom
+  const memberR_imgPx = (24 / Math.max(0.1, zoom.value)) / 1   // 把 screen 24px 反算到图纸像素
+  return maxR * f.scale + memberR_imgPx + 8
+})
+// pan / zoom / 楼层切换 → 收起 (位置漂移避免)
+watch([zoom, () => currentFloor.value?.id], () => { expandedCluster.value = null })
+
+// 蛛网成员点击 → 设备打开详情面板, 人员暂不处理 (没有人员详情页)
+//   同时收起 spider, 让右栏详情面板清楚出现, 用户视线焦点切到右栏
+function onSpiderMemberClick(m) {
+  if (!m || !m.item) return
+  if (m.kind === 'dev') {
+    onMarkerClick(m.item)
+    expandedCluster.value = null
+  }
+}
+
+// list 点击 → 若属于聚合, 让 cluster bubble 跳动提示
+const pulsedClusterId = ref(null)
+let _pulsedClusterTimer = null
+function triggerClusterPulse(itemId, kind) {
+  const map = kind === 'person' ? _personCluster.itemClusterMap.value : _devCluster.itemClusterMap.value
+  const cid = map.get(itemId)
+  if (!cid) return false
+  pulsedClusterId.value = cid
+  if (_pulsedClusterTimer) clearTimeout(_pulsedClusterTimer)
+  _pulsedClusterTimer = setTimeout(() => { pulsedClusterId.value = null }, 1800)
+  return true
+}
 let _hlPersonTimer = null
 async function loadFloorPersons() {
   const f = currentFloor.value
@@ -773,6 +966,8 @@ function devKindLabel(k) {
 }
 let _hlDevTimer = null
 function jumpToDeviceFromList(d) {
+  // 5.13: 设备若属于聚合 → 让 cluster bubble 跳动, 不再高亮 marker (因为 marker 已被聚合)
+  if (triggerClusterPulse(d.id, 'dev')) return
   highlightedDeviceId.value = d.id
   if (_hlDevTimer) clearTimeout(_hlDevTimer)
   _hlDevTimer = setTimeout(() => {
@@ -780,12 +975,13 @@ function jumpToDeviceFromList(d) {
   }, 5000)
 }
 function jumpToPerson(p) {
+  // 5.13: 人员若属于聚合 → cluster bubble 跳动提示
+  if (triggerClusterPulse(p.id, 'person')) return
   highlightedPersonnelId.value = p.id
   if (_hlPersonTimer) clearTimeout(_hlPersonTimer)
   _hlPersonTimer = setTimeout(() => {
     if (highlightedPersonnelId.value === p.id) highlightedPersonnelId.value = null
   }, 5000)
-  // P4b: 人员 marker 还没渲染, 暂只列表高亮
 }
 // T5_SEARCH_DEVICE: 设备搜索状态
 const searchKw = ref('')
@@ -974,6 +1170,8 @@ onMounted(() => {
   document.addEventListener('mousemove', onMouseMoveGlobal)
   document.addEventListener('mouseup', onMouseUpGlobal)
   watchEffect(_bindWheel)
+  // 5.13: 加载该项目的聚合配置 (与 FloorCalibrationView 同步)
+  clusterStore.load(projectId.value)
   loadProject()
   loadAreas().then(() => {
     // S7.D: areas 加载完才反查 device.area_id 选 area+floor
@@ -984,6 +1182,8 @@ onMounted(() => {
   _badgeTimer = setInterval(loadFloorBadges, 30000)
   window.addEventListener('keydown', onKey)
 })
+// 5.13: 项目切换时同步重新加载聚合配置
+watch(projectId, (pid) => { clusterStore.load(pid) })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   if (_badgeTimer) clearInterval(_badgeTimer)
@@ -1334,15 +1534,25 @@ onUnmounted(() => {
   overflow: hidden;
   pointer-events: auto;
 }
+/* 5.13: 头部改两行 — 标题居中横排 ("楼栋视图" 4 字一行), 下方 "N 层" + 收起按钮 居中并排 */
 .bm-head {
-  display: flex; align-items: center; gap: 6px;
-  padding: 8px 10px;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 4px;
+  padding: 8px 6px;
   background: rgba(6, 182, 212, 0.08);
   border-bottom: 1px solid rgba(255,255,255,0.06);
   font-size: 11px;
   flex-shrink: 0;
 }
-.bm-head-title { flex: 1; color: #cbd5e1; font-weight: 600; letter-spacing: 1px; }
+.bm-head-title {
+  color: #cbd5e1; font-weight: 600; letter-spacing: 1px;
+  font-size: 12px;
+  white-space: nowrap;
+  text-align: center;
+}
+.bm-head-bottom {
+  display: flex; align-items: center; gap: 6px;
+}
 .bm-head-count {
   font-size: 10px; color: #94a3b8;
   padding: 1px 5px;
@@ -1352,6 +1562,7 @@ onUnmounted(() => {
 .bm-head-toggle {
   background: none; border: none; color: #94a3b8;
   cursor: pointer; padding: 0; line-height: 1;
+  display: flex; align-items: center;
   transition: color 0.15s;
 }
 .bm-head-toggle:hover { color: #67e8f9; }
@@ -1388,13 +1599,13 @@ onUnmounted(() => {
   letter-spacing: 0.3px;
   pointer-events: none;
 }
+/* 5.13: 底色改用业态色 (inline :style 给出, 见 buildingMiniFloors._useTypeColor)
+   alarm 仍用呼吸动画区分, 但不再覆盖底色; empty (无业态) 自动 fallback 中性灰 */
 .bm-floor.bm-status-alarm {
-  background: #ef4444;
   animation: bm-pulse 1.4s ease-in-out infinite;
+  box-shadow: 0 0 8px rgba(239,68,68,0.55);
 }
-.bm-floor.bm-status-normal { background: #22c55e; }
-.bm-floor.bm-status-empty  { background: rgba(148,163,184,0.18); }
-.bm-floor.bm-status-empty .bm-floor-num { color: rgba(203,213,225,0.7); text-shadow: none; }
+.bm-floor.bm-status-empty .bm-floor-num { color: rgba(203,213,225,0.85); text-shadow: none; }
 .bm-floor.active {
   box-shadow: inset 0 0 0 1.5px #06b6d4, 0 0 10px rgba(6,182,212,0.55);
   z-index: 3;
@@ -1573,6 +1784,105 @@ onUnmounted(() => {
   pointer-events: auto;
   cursor: pointer;
   z-index: 1;
+}
+
+/* 5.13: 室内聚合 bubble (设备 cyan, 人员 amber) + 蛛网展开 */
+.cluster-bubble {
+  position: absolute;
+  width: 0; height: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 3;
+}
+.cluster-bubble .cluster-inner {
+  position: absolute;
+  /* 在父级 0×0 锚点处居中: 左上偏 50%, transform 走 inline clusterBillboard (含 translate(-50%, -50%)) */
+  left: 0; top: 0;
+  width: 48px; height: 48px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 16px;
+  color: #fff;
+  border: 3px solid rgba(255,255,255,0.9);
+  background: rgba(6,182,212,0.85);
+  box-shadow: 0 4px 16px rgba(6,182,212,0.55), 0 0 8px rgba(255,255,255,0.18) inset;
+  /* pointer-events 必须 auto 才能点 cluster (父级 .cluster-bubble 是 0×0 拿不到 hit), click 仍冒泡到父级 */
+  pointer-events: auto;
+}
+.cluster-bubble.cluster-person .cluster-inner {
+  background: rgba(245,158,11,0.92);
+  box-shadow: 0 4px 16px rgba(245,158,11,0.55), 0 0 8px rgba(255,255,255,0.18) inset;
+}
+.cluster-bubble.cluster-expanded .cluster-inner {
+  background: rgba(6,182,212,0.55);
+  border-color: rgba(255,255,255,0.55);
+  box-shadow: 0 0 22px rgba(6,182,212,0.55);
+}
+.cluster-bubble.cluster-pulse .cluster-inner {
+  animation: cluster-pulse-indoor 0.5s ease-out 3;
+}
+/* 5.13: pulse 期间用 translate(-50%,-50%) 居中 (跟 clusterBillboard 一致), scale 是动画维度 */
+@keyframes cluster-pulse-indoor {
+  0%   { transform: translate(-50%, -50%) scale(1); box-shadow: 0 4px 16px rgba(6,182,212,0.55); }
+  50%  { transform: translate(-50%, -50%) scale(1.45); box-shadow: 0 0 32px rgba(251,191,36,0.95); }
+  100% { transform: translate(-50%, -50%) scale(1); box-shadow: 0 4px 16px rgba(6,182,212,0.55); }
+}
+.spider-lines-indoor {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+/* 5.13: 蛛网成员 — 圆形 badge, 视觉中心 = 父级 0×0 锚点 (跟 cluster-bubble 同构) */
+.spider-member {
+  position: absolute;
+  width: 0; height: 0;
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 5;
+}
+.spider-member .spider-inner {
+  position: absolute;
+  left: 0; top: 0;
+  width: 38px; height: 38px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 14px;
+  color: #fff;
+  border: 2px solid rgba(255,255,255,0.85);
+  background: rgba(6,182,212,0.92);
+  box-shadow: 0 3px 12px rgba(0,0,0,0.5), 0 0 6px rgba(6,182,212,0.45);
+  pointer-events: auto;
+  /* transform 走 inline clusterBillboard */
+}
+/* 设备成员按 status 染色 (沿用 dev-marker 配色) */
+.spider-member.spider-dev.mk-alarm   .spider-inner { background: rgba(239,68,68,0.95);  box-shadow: 0 3px 12px rgba(0,0,0,0.5), 0 0 10px rgba(239,68,68,0.6); }
+.spider-member.spider-dev.mk-offline .spider-inner { background: rgba(148,163,184,0.92); }
+.spider-member.spider-dev.mk-online  .spider-inner { background: rgba(6,182,212,0.92); }
+.spider-member.spider-person .spider-inner {
+  background: rgba(245,158,11,0.95);
+  box-shadow: 0 3px 12px rgba(0,0,0,0.5), 0 0 8px rgba(245,158,11,0.55);
+}
+.spider-member:hover .spider-inner {
+  filter: brightness(1.15);
+}
+/* 5.13: spider 成员的 ↕N 跨层徽标 — spider-inner 圆 (38px, 居中锚点) 的右上角
+   比例放大 + padding 加大, 让数字更醒目, hit 区更大方便鼠标点击 */
+.spider-member .cf-badge-spider {
+  position: absolute;
+  top: -22px;        /* 圆顶 = anchor - 19px, 略往上压一点形成"挂在右上"的视觉 */
+  left: 10px;        /* 圆心右偏 (anchor + 10), badge 整体在圆右上角 */
+  min-width: 30px;
+  height: 22px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 800;
+  border-radius: 12px;
+  border: 2px solid rgba(255,255,255,0.45);
+  z-index: 6;
+}
+.spider-member .cf-badge-spider:hover {
+  transform: scale(1.1);
 }
 /* P3D_MARKER_PIN: cap 悬空地图上方 + line 地面长线 + glow 贴地 */
 .dev-pin-cap {
