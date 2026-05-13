@@ -89,6 +89,7 @@
         <DeviceDetailPanel
           :device-id="selectedDeviceId"
           :device="selectedDeviceData"
+          :stacked-history="true"
           @close="closeDetailPanel"
         />
       </div>
