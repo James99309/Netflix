@@ -339,20 +339,24 @@ function disconnectSSE() {
 }
 
 // Sprint 3 E (2026-05-12): 1920×1080 自适应 - 整体 transform: scale + 居中
-// 5.13 改: 由 contain (Math.min, 留白) 改为 stretch (独立 scaleX/Y, 占满窗口)
-//   trade-off: 浏览器宽高比 ≠ 16:9 时圆环/ECharts/地图视觉上会按比例拉伸,
-//   换取无任何留白. 用户偏好确认后执行 (2026-05-13).
+// 5.13 改 (stretch 留下 ECharts/数字/文字纵向拉伸的副作用) →
+// 5.13 再改: 统一缩放 (Math.min, 圆环/字体不变形) + 把设计画布尺寸反推为 视口/scale,
+//   transform 后正好占满窗口无黑边. 内层布局已经全部用 absolute right:X / inset:0 / vw, 自适应新尺寸.
 const viewW = ref(typeof window !== 'undefined' ? window.innerWidth : 1920)
 const viewH = ref(typeof window !== 'undefined' ? window.innerHeight : 1080)
 const screenScaleX = computed(() => viewW.value / 1920)
 const screenScaleY = computed(() => viewH.value / 1080)
-// 兼容旧引用 (若有), 取较小值 (即 contain 比例)
-const screenScale = computed(() => Math.min(screenScaleX.value, screenScaleY.value))
+// 统一缩放比 (二轴中较小者, 保证不拉伸)
+const screenScale = computed(() => Math.min(screenScaleX.value, screenScaleY.value) || 1)
 const screenStyle = computed(() => {
+  const s = screenScale.value
+  // 设计画布的实际尺寸 = 视口 / 缩放比; transform scale s 后恰好等于视口, 无留白也不变形
+  // 例: 21:9 (2560×1080) 时 s=1.0, 画布 2560×1080 (横向多 640px 空间, 由 .info-panel-v2 (50vw) / .map-wrap (inset:0) 自然吃掉)
+  // 例: 16:10 (1920×1200) 时 s=1.0, 画布 1920×1200 (纵向多 120px, 由 inset:0 / bottom:20 等吃掉)
   return {
-    width: '1920px',
-    height: '1080px',
-    transform: `scale(${screenScaleX.value}, ${screenScaleY.value})`,
+    width: `${viewW.value / s}px`,
+    height: `${viewH.value / s}px`,
+    transform: `scale(${s})`,
     transformOrigin: '0 0',
     position: 'fixed',
     top: '0',
