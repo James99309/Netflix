@@ -14,6 +14,39 @@
 
 ---
 
+## 2026-05-13 3481008 设备 + 人员 聚合 (项目全局) + 蛛网展开 + 楼栋视图横排 (1 commit, 但是大块)
+
+**抓手**: 之前 (黄昏收尾, 2553f91→abbfe03) 之后, 接着把"聚合"做成项目级全局, 蛛网展开 cluster, 同步给到大屏室内模式 + 人员定位场景. 顺便把楼栋视图标题修横排 (跟 use_type 色板对齐).
+
+### 一锅囊括的子项
+| 子项 | 说明 |
+|------|------|
+| **stores/clusterSettings.js** (新, Pinia) | enabled / radiusM / minPxPerM, 三字段 store. `load(projectId)` 从 `localStorage[nf:cluster:${pid}]` 读, watch 任一字段变化自动落盘. 跨 FloorCalibrationView (设备地图标定页) + IndoorView (大屏室内) 共享同一份 |
+| **composables/useDeviceClustering.js** (新) | 通用网格聚合 (`items` ref + `getPos` 参数化), 输出 `singles` / `clusters` / `itemClusterMap` (item.id → cluster.id, 用于反查 list-click pulse). 同导出 `spiderfyOffsets(count, pxPerM, 70)`: ≤8 单圈均分, >8 双圈错位 |
+| **FloorCalibrationView** | 本地三 ref → store; 内嵌算法 → composable; 点 cluster 行为 zoom-in 改 **蛛网式展开** (设 `expandedCluster.value`, watch zoom/floor 切换自动收起); SVG `<circle>` halo cyan dashed 圈 + 引线; 列表点击属于聚合的设备 → 该 cluster bubble pulse 3 次 (cluster-pulse-anim 金色 1.35x); 顶部三连 (开关/阈值/范围) 去掉 `v-if="floor && floor.scale"` → 永久可编辑 + `tb-divider` 分隔条 + `tb-group-global` 淡紫色背景框 + 紫色 label, "项目全局" 视觉上跟楼层相关项明显区分; 当前 px/m + 状态 chip 仍依赖 floor |
+| **IndoorView** | 从零接入聚合, 设备 / 人员 分别跑同一份 store 配置 (`_devCluster` + `_personCluster`), 渲染时 `devSingles` 替换原 `floorDevices` v-for, `personSingles` 同理. Cluster bubble 设备 cyan / 人员 amber, 48px 圆 + 数字 + 白边. 点 cluster → 蛛网展开成员 (圆形 38px badge, `clusterBillboard` translate(-50%,-50%) 让视觉中心 = 锚点 = 引线终点, 避开 dev-marker pin offset (cap 在 anchor 正上方 62px) 引发的视觉错位); SVG halo dashed 圈 (设备 cyan / 人员 amber); 蛛网设备成员叠加 ↕N 跨层徽标 (放大 30×22 / 13px / 2px 白边 / hover scale 1.1, 跟普通 marker 的 cf-badge 行为一致); 列表 click → cluster pulse; 视图 pan/zoom/楼层切换自动收起 spider |
+| **defineAsyncComponent fallback** (TopologyView + IndoorView 对 DeviceDetailPanel) | 加 `loadingComponent` (加载详情面板…) + `errorComponent` ("⚠ chunk 404, 多次部署清缓存所致, 请按 Ctrl+F5 强刷"). 之前 default `defineAsyncComponent(()=>import())` 失败渲染为空 → 多次部署 `rm -rf assets` 后旧 tab 引用的 chunk 静默 404, 用户看到 "返回列表" 按钮但右侧空白 |
+| **楼栋视图头部横排** | `.bm-head` row → column flex; 「楼栋视图」4 字一行 (white-space:nowrap) 居中, 下方 "N 层" + 收起按钮 居中并排; 楼层底色不再用健康状态色 (alarm/normal/empty 红绿灰) 而用 `USE_TYPE_COLORS` 业态色板 (商业 cyan / 办公 blue / 停车场 amber / 机房 red / 公寓住宅 purple / 大堂公共区域 emerald / 餐饮 orange / 其他 slate / 未分类 灰), inline `backgroundColor` 写在 `_useTypeColor`; alarm 仍用 pulse 动画 + 红色 box-shadow 但不再覆盖底色; title 改为 `{楼层} · {业态} · {状态}` |
+
+### 后续待办
+- FloorCalibrationView 蛛网成员目前还没加 ↕N 跨层徽标 (calibration 页本来就不展示跨层关联), 如要补需要先把 `crossFloorMap` 数据源引过来
+- 多次部署 `rm -rf assets` 这个操作其实跟 stale chunk 是 root cause, 后续应该改 `rsync --delete-after` 或临时保留旧 hash 至少 1 个版本
+
+### 验证步骤
+1. /devices 路由 → 设备管理 → 楼层标定 tab: 不选楼层时, 右侧聚合三连仍可勾选 + 调阈值, 持久化到 localStorage
+2. 选楼层 → 打开聚合 → 点 cluster → 蛛网展开 + halo 底色出现; 列表点击聚合中设备 → bubble 跳金色; 再点 cluster = 收起
+3. /indoor 路由 → 同一项目: 聚合开关已是开的; 设备 + 人员各自有 cyan/amber bubble; 点 cluster → 蛛网 + ↕N 徽标 (有跨层关联的设备); 列表点 → cluster pulse
+4. 楼栋视图浮窗: 标题 "楼栋视图" 4 字一行, 下方 "N 层 + ⌃" 居中; 楼层色 = 业态色
+
+### 部署
+- `make build-fe` + `docker exec netflex-app rm -rf /app/frontend/dist/assets && docker cp dist/. netflex-app:/app/frontend/dist/`
+- 用户必须 Ctrl+F5 强刷 (因为 rm -rf assets 导致旧 tab 的 chunk reference 失效)
+
+### 回滚
+- `git revert 3481008` + 重 build + cp; localStorage 里的 `nf:cluster:*` key 会保留但无人读
+
+---
+
 ## 2026-05-13 (2553f91 → abbfe03) 黄昏收尾 — 大屏 stretch 修复 + 拓扑历史叠图 + Werkzeug→gunicorn (3 commits)
 
 **抓手**: 5.13 全天后续 (上一条) 之后还有 3 处遗留打磨, 一锅落地.
