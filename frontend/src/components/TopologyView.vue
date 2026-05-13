@@ -22,17 +22,29 @@
       </div>
 
       <div class="topo-actions">
-        <button class="topo-btn primary" @click="autoLayout" :disabled="layouting"
-                :title="'根据系统/产品库自动生成节点 + 连线'">
+        <button class="topo-btn primary" @click="autoLayout" :disabled="layouting || editMode"
+                :title="editMode ? '编辑模式下禁用 (避免覆盖手动布局)' : '根据系统/产品库自动生成节点 + 连线'">
           <Wand2 :size="14" /> {{ layouting ? '生成中…' : '自动布局' }}
         </button>
-        <button class="topo-btn" :class="{ 'demo-active': demoMode }" @click="toggleDemo"
+        <button class="topo-btn" :class="{ 'demo-active': demoMode }" @click="toggleDemo" :disabled="editMode"
                 title="演示 4 种状态: 在线 / 告警 / 严重告警 / 离线">
           <Sparkles :size="14" /> {{ demoMode ? '演示中' : '状态演示' }}
         </button>
-        <button class="topo-btn" disabled title="T3 实现">
-          <Plus :size="14" /> 添加节点
-        </button>
+        <!-- 5.13 编辑模式 toggle: 默认锁定不能拖, 进编辑可拖, 保存写回 grid_x/grid_y -->
+        <template v-if="!editMode">
+          <button class="topo-btn" @click="enterEditMode" title="进入编辑模式: 可拖动节点, 保存后下次打开维持新位置">
+            <Edit2 :size="14" /> 编辑布局
+          </button>
+        </template>
+        <template v-else>
+          <button class="topo-btn primary" @click="savePositions" :disabled="saving"
+                  :title="`保存当前节点位置 (${dirtyCount} 个变化)`">
+            <Save :size="14" /> {{ saving ? '保存中…' : `保存 ${dirtyCount > 0 ? '(' + dirtyCount + ')' : ''}` }}
+          </button>
+          <button class="topo-btn" @click="cancelEditMode" :disabled="saving" title="放弃改动, 重新加载">
+            <Undo2 :size="14" /> 取消
+          </button>
+        </template>
         <button class="topo-btn" @click="zoomToFit" title="适配视野">
           <Maximize2 :size="14" />
         </button>
@@ -87,7 +99,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { Graph } from '@antv/x6'
-import { Network, Wand2, Plus, Maximize2, ChevronLeft, Sparkles } from 'lucide-vue-next'
+import { Network, Wand2, Plus, Maximize2, ChevronLeft, Sparkles, Edit2, Save, Undo2 } from 'lucide-vue-next'
 import { api } from '../api'
 import DeviceDetailPanel from './DeviceDetailPanel.vue'
 
@@ -120,27 +132,32 @@ const selectedDeviceData = computed(() =>
 )
 function closeDetailPanel() { selectedDeviceId.value = null; clearNodeSelection() }
 
-// S7.C inline style 强制 width, panel 宽 480 + 间距 20 = 500 (graph 紧贴 panel 左缘)
+// S7.C 5.13 修: inline style top/left/right/bottom (inline 不参与 PostCSS shorthand 合并)
+//   左:90 让出模式切换栏  顶:64 让出 toolbar  底:20 留 padding  右: panel 时让位 / 默认 20
 const graphInlineStyle = computed(() => ({
-  width: selectedDeviceId.value ? 'calc(100% - 500px)' : '100%',
-  transition: 'width 0.28s cubic-bezier(0.4, 0, 0.2, 1)',
+  position: 'absolute',
+  top: '64px',
+  bottom: '20px',
+  left: '90px',
+  right: selectedDeviceId.value ? '500px' : '20px',
+  transition: 'right 0.28s cubic-bezier(0.4, 0, 0.2, 1)',
 }))
 
-// S7.C panel 弹出/关闭 → 画布让位 + 自适应; padding 收紧到 12 让节点贴近 panel
-watch(selectedDeviceId, async (id) => {
-  if (!graph) return
-  await new Promise(r => setTimeout(r, 320))
-  if (!graph) return
-  const rect = graphEl.value?.getBoundingClientRect()
-  try {
-    graph.resize(rect?.width, rect?.height)
-    if (nodes.value.length > 0) {
-      graph.zoomToFit({ padding: 12 })
-    }
-  } catch (e) {
-    console.error('[topo] resize/fit error:', e)
-  }
-})
+// 5.13 panel 弹/关 → 用 ResizeObserver + debounce 触发 zoomToFit, 比 watch+setTimeout 更可靠
+let _roFitTimer = null
+let _ro = null
+function _setupResizeObserver() {
+  if (!graphEl.value || _ro) return
+  _ro = new ResizeObserver(() => {
+    if (_roFitTimer) clearTimeout(_roFitTimer)
+    _roFitTimer = setTimeout(() => {
+      if (graph && nodes.value.length > 0) {
+        try { graph.zoomToFit({ padding: 12 }) } catch (_) {}
+      }
+    }, 120)
+  })
+  _ro.observe(graphEl.value)
+}
 
 // S7.C 选中节点视觉标识 (青色高亮 + 描边发光)
 let lastSelectedNodeKey = null
@@ -185,6 +202,81 @@ const DEMO_STATUSES = ['normal', 'link_alarm', 'critical', 'offline']
 // T5 聚合节点展开 view state (前端临时, 不持久化)
 const expandedAggregates = ref(new Set())  // aggregate node id 集
 
+// 5.13 编辑模式: 默认锁定; 拖动 → 记 dirtyMap → 保存 → POST save-positions
+const editMode = ref(false)
+const saving = ref(false)
+const dirtyMap = ref({})  // node_id (db) → { id, grid_x, grid_y }
+const dirtyCount = computed(() => Object.keys(dirtyMap.value).length)
+
+function enterEditMode() {
+  editMode.value = true
+  dirtyMap.value = {}
+}
+async function cancelEditMode() {
+  editMode.value = false
+  dirtyMap.value = {}
+  await loadCanvas()  // 重新拉, 撤销未保存的拖动
+}
+// 5.13 member 拖动后: 重算 frame 包围所有 member 的 bbox + label 区高度
+function _resizeFrameFromMembers(memberNode) {
+  const m = String(memberNode.id).match(/^node-(\d+)-m\d+$/)
+  if (!m) return
+  const aggId = Number(m[1])
+  const frame = graph?.getCellById(`node-${aggId}-frame`)
+  if (!frame) return
+  const memberPrefix = `node-${aggId}-m`
+  const members = graph.getNodes().filter(n => String(n.id).startsWith(memberPrefix)
+                                              && /^node-\d+-m\d+$/.test(String(n.id)))
+  if (!members.length) return
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const mb of members) {
+    const p = mb.position()
+    const s = mb.size()
+    if (p.x < minX) minX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.x + s.width > maxX) maxX = p.x + s.width
+    if (p.y + s.height > maxY) maxY = p.y + s.height
+  }
+  const PAD = 10
+  const LABEL_TOP = 14
+  const nx = minX - PAD
+  const ny = minY - PAD - LABEL_TOP
+  const nw = (maxX - minX) + PAD * 2
+  const nh = (maxY - minY) + PAD * 2 + LABEL_TOP
+  frame.position(nx, ny)
+  frame.size(nw, nh)
+  frame.prop('_dragOldPos', { x: nx, y: ny })  // 同步给下次 frame 拖动算 delta
+}
+
+async function savePositions() {
+  if (!canvas.value || !canvas.value.id || saving.value) return
+  if (dirtyCount.value === 0) {
+    console.log('[topo] save: nothing dirty, exit edit mode')
+    editMode.value = false
+    return
+  }
+  saving.value = true
+  try {
+    const items = Object.values(dirtyMap.value)
+    console.log('[topo] saving', items.length, 'items', items, 'canvas.id=', canvas.value.id)
+    const res = await api.post(`/api/topology/canvas/${canvas.value.id}/save-positions`, { nodes: items })
+    console.log('[topo] save response', res)
+    if (res?.version) canvas.value = { ...canvas.value, version: res.version }
+    // 同步本地 nodes 数据 (避免下次 renderToGraph 跳回旧位置)
+    for (const it of items) {
+      const n = nodes.value.find(x => x.id === it.id)
+      if (n) { n.grid_x = it.grid_x; n.grid_y = it.grid_y }
+    }
+    dirtyMap.value = {}
+    editMode.value = false
+  } catch (e) {
+    console.error('[topo] save positions failed:', e)
+    alert('保存失败: ' + (e?.message || e))
+  } finally {
+    saving.value = false
+  }
+}
+
 // 设备类型 → 节点配色 / 简称
 const TYPE_STYLE = {
   '信道机':   { color: '#06b6d4', label: '信道' },
@@ -227,24 +319,68 @@ function initGraph() {
     },
     connecting: { allowBlank: false, allowLoop: false, allowMulti: false },
     translating: { restrict: false },
+    // 5.13 编辑模式才能拖; systemLabel 不可拖; frame/member 都可拖
+    interacting: (cellView) => {
+      if (!editMode.value) return false
+      const data = cellView?.cell?.getData() || {}
+      if (data.isSystemLabel) return false
+      return { nodeMovable: true, edgeMovable: true }
+    },
     // T2.2: 不要 Snapline plugin (它会吸附到其他节点边缘造成"跳")
   })
 
-  // T2.2: 拖动开始 → 节点浮起 (置顶 + 投影 + 亮边); T5.1: 同时启动长按计时
-  graph.on('node:mousedown', ({ node }) => {
+  // T2.2: 左键拖动开始 → 节点浮起 (置顶 + 投影 + 亮边)
+  // 5.13: 聚合展开/收起改右键长按 — 仅左键拖动逻辑在此处, 右键长按由 DOM mousedown 兜底处理
+  graph.on('node:mousedown', ({ node, e }) => {
+    if (e && e.button !== 0) return  // 只处理左键
+    const data = node.getData() || {}
+    if (data.isSystemLabel) return
+    if (data.isFrame) {
+      node.prop('_dragOldPos', { ...node.position() })
+      return
+    }
     node.toFront()
     node.attr('body/filter', 'drop-shadow(0 8px 20px rgba(6,182,212,0.55))')
     node.attr('body/strokeWidth', 2.5)
     node.attr('body/opacity', 1)
     node.prop('_dragOrigStroke', 1.5)
-    startLongPress(node)
   })
+
+  // 5.13: 阻止 X6 节点右键弹默认菜单 (兜底)
+  graph.on('node:contextmenu', ({ e }) => { e?.preventDefault?.() })
+  graph.on('blank:contextmenu', ({ e }) => { e?.preventDefault?.() })
 
   // T2.2: 拖动结束 → 落到最近 grid + 恢复样式; T5.1: 取消长按计时
   graph.on('node:mouseup', ({ node }) => {
+    const data = node.getData() || {}
+    cancelLongPress()
+    // 5.13 frame 拖动结束: 算 agg 新位置 (frame 顶左 → agg 中心)
+    if (data.isFrame) {
+      const fp = node.position()
+      const sx = Math.round(fp.x / GRID_SIZE) * GRID_SIZE
+      const sy = Math.round(fp.y / GRID_SIZE) * GRID_SIZE
+      if (sx !== fp.x || sy !== fp.y) node.position(sx, sy)
+      // member 也跟着 snap (再触发一次 change:position 自动平移)
+      // agg node 实际位置 = frame 顶左 + (PAD, PAD+4) (跟 renderToGraph frame 偏移对应)
+      const PAD = 10
+      const newAggX = sx + PAD
+      const newAggY = sy + PAD + 4
+      if (editMode.value && data.frameOf) {
+        const aggId = data.frameOf
+        console.log('[topo] frame mouseup', { aggId, newAggX, newAggY })
+        const next = { ...dirtyMap.value }
+        next[aggId] = { id: aggId, grid_x: newAggX, grid_y: newAggY }
+        dirtyMap.value = next
+        // 同步本地 nodes 数据避免下次渲染跳回
+        const aggN = nodes.value.find(n => n.id === aggId)
+        if (aggN) { aggN.grid_x = newAggX; aggN.grid_y = newAggY }
+        console.log('[topo] dirtyMap updated (frame), count=', Object.keys(next).length)
+      }
+      return
+    }
+    if (data.isSystemLabel) return
     node.attr('body/filter', 'none')
     node.attr('body/strokeWidth', node.prop('_dragOrigStroke') ?? 1.5)
-    cancelLongPress()
     // snap to grid
     const pos = node.position()
     const sx = Math.round(pos.x / GRID_SIZE) * GRID_SIZE
@@ -252,12 +388,48 @@ function initGraph() {
     if (sx !== pos.x || sy !== pos.y) {
       node.position(sx, sy)
     }
+    // 5.13 member 拖动后 → 重算 frame bbox 自适应 (member 自身位置不持久化, frame 跟着撑大)
+    if (data.isAggregateMember && editMode.value) {
+      _resizeFrameFromMembers(node)
+      return
+    }
+    // 编辑模式: 记录 dirty (用 db node id)
+    if (editMode.value) {
+      console.log('[topo] node mouseup editing', { cellId: node.id, dbId: data.dbId, sx, sy })
+      if (data.dbId) {
+        const next = { ...dirtyMap.value }
+        next[data.dbId] = { id: data.dbId, grid_x: sx, grid_y: sy }
+        dirtyMap.value = next
+        // 同步本地
+        const n = nodes.value.find(x => x.id === data.dbId)
+        if (n) { n.grid_x = sx; n.grid_y = sy }
+        console.log('[topo] dirtyMap updated, count=', Object.keys(next).length)
+      }
+    }
   })
 
-  // T5.1: 节点位置变化 (用户在拖动) → 取消长按计时
+  // T5.1: 节点位置变化 (用户在拖动) → 取消长按计时; 5.13 frame 拖动 → 同步平移所有 member
   graph.on('node:change:position', ({ node, options }) => {
-    // 仅在用户操作时取消 (排除程序设置 silent)
     if (options?.ui !== false) cancelLongPress()
+    const data = node.getData() || {}
+    if (!data.isFrame) return
+    const oldP = node.prop('_dragOldPos')
+    if (!oldP) return
+    const newP = node.position()
+    const dx = newP.x - oldP.x
+    const dy = newP.y - oldP.y
+    if (dx === 0 && dy === 0) return
+    node.prop('_dragOldPos', { ...newP })
+    // 平移所有 member cell (frameOf = agg node id)
+    const aggId = data.frameOf
+    const members = (data.members || []).length
+    for (let i = 0; i < members; i++) {
+      const m = graph.getCellById(`node-${aggId}-m${i}`)
+      if (m) {
+        const mp = m.position()
+        m.position(mp.x + dx, mp.y + dy)
+      }
+    }
   })
 
   // AGG_MEMBER_FRONTEND_OK: 双击普通近端机 + 聚合成员都可进二级（聚合成员用 -device_id 作 parent_node_id）
@@ -274,7 +446,7 @@ function initGraph() {
   // S7.C 单击节点 → 弹设备详情面板 + 选中视觉 (聚合节点不响应)
   graph.on('node:click', ({ node }) => {
     const data = node.getData() || {}
-    if (data.isAggregate) return  // 聚合节点单击不弹 panel (要先展开)
+    if (data.isAggregate || data.isFrame || data.isSystemLabel) return  // 装饰/聚合不响应
     if (!data.deviceId) return
     selectedDeviceId.value = data.deviceId
     markNodeSelected(node)
@@ -498,10 +670,40 @@ function renderToGraph() {
       const style = TYPE_STYLE[typeName] || { color: '#64748b', label: '其他' }
 
       if (expandedAggregates.value.has(n.id)) {
+        // 5.13 展开时先 add 一个虚线 frame 包围所有 member, 连线连 frame 而不是 m0
+        const PAD = 10
+        const MEMBER_GAP = 56
+        const frameW = 96 + PAD * 2
+        const frameH = Math.max(1, memberDevs.length) * MEMBER_GAP - 8 + PAD * 2
+        graph.addNode({
+          id: `node-${n.id}-frame`,
+          shape: 'rect',
+          x: n.grid_x - PAD, y: n.grid_y - PAD - 4,
+          width: frameW, height: frameH + 4,
+          attrs: {
+            body: {
+              fill: 'rgba(6, 182, 212, 0.04)',
+              stroke: 'rgba(6, 182, 212, 0.45)',
+              strokeWidth: 1.5,
+              strokeDasharray: '6 4',
+              rx: 12, ry: 12,
+            },
+            label: {
+              text: `${style.label} ×${memberDevs.length}`,
+              refX: 8, refY: 4,
+              textAnchor: 'start', textVerticalAnchor: 'top',
+              fill: 'rgba(103, 232, 249, 0.85)',
+              fontSize: 9, fontWeight: 600,
+              letterSpacing: '0.5px',
+            },
+          },
+          zIndex: -1,
+          data: { dbId: null, isFrame: true, members: memberIds, frameOf: n.id },
+        })
         // 展开: N 个 device 节点纵向排; m0 占聚合节点原位置, 保证第一行不变
         // 不同列展开数量可能不同, 但各列互不影响, 永远向下延伸
         memberDevs.forEach((dev, i) => {
-          addDeviceNode(`node-${n.id}-m${i}`, dev, n.grid_x, n.grid_y + i * 56)
+          addDeviceNode(`node-${n.id}-m${i}`, dev, n.grid_x, n.grid_y + i * MEMBER_GAP)
         })
       } else {
         // 折叠: 1 个聚合节点 + ×N 角标
@@ -549,7 +751,7 @@ function renderToGraph() {
   function resolveNodeKey(nodeId) {
     const n = nodes.value.find(x => x.id === nodeId)
     if (n && n.is_aggregate && expandedAggregates.value.has(n.id)) {
-      return `node-${n.id}-m0`  // 展开时连第一个成员
+      return `node-${n.id}-frame`  // 5.13: 展开时连虚线框, 视觉上一组设备整体接线
     }
     return `node-${nodeId}`
   }
@@ -563,6 +765,12 @@ function renderToGraph() {
     return deviceMap.value[n.device_id]
   }
   for (const n of nodes.value) nodeDevMap[n.id] = deviceMap.value[n.device_id]
+  // 5.13 frame anchor: 连线对齐第一个 member 的水平中心 (frame 内偏移 = PAD(10) + 4 + 24 = 38)
+  const FRAME_DY = 38
+  function _isExpandedAgg(nodeId) {
+    const n = nodes.value.find(x => x.id === nodeId)
+    return !!(n && n.is_aggregate && expandedAggregates.value.has(n.id))
+  }
   let lkIdx = 0
   for (const lk of links.value) {
     const fromDev = resolveDev(lk.from_node_id)
@@ -582,10 +790,15 @@ function renderToGraph() {
       offline:    { color: '#64748b', dasharray: '4 4', width: 1.5 },
     }[linkStatus] || { color: '#06b6d4', dasharray: '6 4', width: 1.5 }
 
+    const sourceCfg = { cell: resolveNodeKey(lk.from_node_id) }
+    const targetCfg = { cell: resolveNodeKey(lk.to_node_id) }
+    if (_isExpandedAgg(lk.from_node_id)) sourceCfg.anchor = { name: 'topRight', args: { dx: 0, dy: FRAME_DY } }
+    if (_isExpandedAgg(lk.to_node_id))   targetCfg.anchor = { name: 'topLeft',  args: { dx: 0, dy: FRAME_DY } }
+
     graph.addEdge({
       id: `edge-${lk.id}`,
-      source: { cell: resolveNodeKey(lk.from_node_id) },
-      target: { cell: resolveNodeKey(lk.to_node_id) },
+      source: sourceCfg,
+      target: targetCfg,
       // 不指定 router/connector/vertices → X6 默认直线, 节点移动时自动从边缘重算
       attrs: {
         line: {
@@ -600,6 +813,51 @@ function renderToGraph() {
       data: { dbId: lk.id, linkStatus },
     })
   }
+  // 5.13 问题 4: 一级拓扑每个 system lane 左上角加 system 名标签
+  if (level.value === 1) {
+    const lanes = new Map()  // system_id (or 'none') → 该 lane 的 leftmost node
+    for (const n of nodes.value) {
+      let dev = null
+      if (n.is_aggregate && (n.aggregate_device_ids || []).length) {
+        dev = deviceMap.value[n.aggregate_device_ids[0]]
+      } else if (n.device_id) {
+        dev = deviceMap.value[n.device_id]
+      }
+      if (!dev || dev.is_cross_system) continue   // 跨频不算 lane
+      const key = dev.system_id == null ? '__none' : dev.system_id
+      const cur = lanes.get(key)
+      if (!cur || n.grid_x < cur.grid_x) lanes.set(key, n)
+    }
+    for (const [key, n] of lanes) {
+      const sys = key === '__none' ? null : projectSystems.value.find(s => s.id === key)
+      const sysName = sys?.name || (key === '__none' ? '未分配系统' : `系统 ${key}`)
+      graph.addNode({
+        id: `sys-label-${key}`,
+        shape: 'rect',
+        x: n.grid_x - 6, y: n.grid_y - 28,
+        width: 96, height: 20,
+        attrs: {
+          body: {
+            fill: 'rgba(6, 182, 212, 0.18)',
+            stroke: 'rgba(6, 182, 212, 0.55)',
+            strokeWidth: 1,
+            rx: 10, ry: 10,
+          },
+          label: {
+            text: sysName,
+            fill: '#67e8f9',
+            fontSize: 10,
+            fontWeight: 700,
+            letterSpacing: '1px',
+            textWrap: { width: 84, height: 18, ellipsis: true, breakWord: false },
+          },
+        },
+        zIndex: -2,
+        data: { isSystemLabel: true, systemId: key === '__none' ? null : key },
+      })
+    }
+  }
+
   // 适配视野
   if (nodes.value.length > 0) {
     zoomToFit()
@@ -778,14 +1036,53 @@ async function backToLevel1() {
   await loadCanvas()
 }
 
+// 5.13 document mouseup 兜底: 右键 mouseup 在节点外松开也能取消长按
+function _docMouseUp() { cancelLongPress() }
+// 阻止 .topology-view 内的右键浏览器菜单 (即使没命中节点)
+function _preventBrowserMenu(e) {
+  const tgt = e.target
+  if (tgt && tgt.closest && tgt.closest('.topology-view')) e.preventDefault()
+}
+
+// 5.13 DOM 级右键 mousedown — X6 node:mousedown 在某些版本对 button=2 不触发, 这里 capture 阶段兜底
+// 用 elementFromPoint + [data-cell-id] 反查节点 (绕开 X6 版本差异的 findViewsFromPoint API)
+function _onCanvasRightMouseDown(e) {
+  if (e.button !== 2) return
+  if (!graph || !graphEl.value) return
+  if (!graphEl.value.contains(e.target)) return
+  const target = document.elementFromPoint(e.clientX, e.clientY)
+  const cellEl = target && target.closest && target.closest('[data-cell-id]')
+  if (!cellEl) return
+  const cellId = cellEl.getAttribute('data-cell-id')
+  const node = graph.getCellById(cellId)
+  if (!node || typeof node.isNode !== 'function' || !node.isNode()) return
+  const data = node.getData() || {}
+  console.log('[topo] right mousedown on node', { cellId: node.id, dbId: data.dbId, isAggregate: data.isAggregate, isAggregateMember: data.isAggregateMember })
+  if (data.isSystemLabel || data.isFrame) return
+  if (!data.isAggregate && !data.isAggregateMember) return
+  e.preventDefault()
+  e.stopPropagation()
+  startLongPress(node)
+}
+
 onMounted(async () => {
   await nextTick()
   initGraph()
+  _setupResizeObserver()  // 5.13: 监听 graphEl 尺寸变化自动 fit
+  document.addEventListener('mouseup', _docMouseUp)
+  document.addEventListener('contextmenu', _preventBrowserMenu)
+  // capture phase 抢在 X6 内部 handler 之前
+  document.addEventListener('mousedown', _onCanvasRightMouseDown, true)
   await Promise.all([loadDevices(), loadActiveAlarms(), loadSystems()])
   await loadCanvas()
 })
 
 onUnmounted(() => {
+  if (_ro) { try { _ro.disconnect() } catch (_) {}; _ro = null }
+  if (_roFitTimer) clearTimeout(_roFitTimer)
+  document.removeEventListener('mouseup', _docMouseUp)
+  document.removeEventListener('contextmenu', _preventBrowserMenu)
+  document.removeEventListener('mousedown', _onCanvasRightMouseDown, true)
   if (graph) { graph.dispose(); graph = null }
 })
 </script>
@@ -796,10 +1093,8 @@ onUnmounted(() => {
   background: #0a1228;
   overflow: hidden;
 }
-/* S7.C width 由 :style 内联控制 (避开 PostCSS shorthand 合并 + class binding 问题) */
+/* S7.C 位置/尺寸全靠 inline :style (避开 PostCSS shorthand 合并) — 这里只剩背景 */
 .topology-graph {
-  position: absolute;
-  top: 0; left: 0; bottom: 0;
   background: #0a1228;
 }
 

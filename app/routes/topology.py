@@ -389,3 +389,39 @@ def _auto_layout_level2(project_id, parent_node_id):
         'links': [l.to_dict() for l in links],
         'summary': summary,
     })
+
+
+@bp.route("/api/topology/canvas/<int:canvas_id>/save-positions", methods=["POST"])
+@login_required
+def save_node_positions(canvas_id):
+    """5.13: 编辑模式保存节点 grid_x/grid_y. body: { nodes: [{id, grid_x, grid_y}] }"""
+    body = request.get_json(silent=True) or {}
+    items = body.get("nodes") or []
+    if not isinstance(items, list):
+        return jsonify({"error": "nodes must be array"}), 400
+
+    canvas = TopologyCanvas.query.get(canvas_id)
+    if not canvas:
+        return jsonify({"error": "canvas not found"}), 404
+
+    by_id = {n.id: n for n in canvas.nodes.all()}
+    updated = 0
+    for it in items:
+        try:
+            nid = int(it.get("id"))
+            gx = int(it.get("grid_x"))
+            gy = int(it.get("grid_y"))
+        except (TypeError, ValueError):
+            continue
+        node = by_id.get(nid)
+        if node is None:
+            continue
+        if node.grid_x != gx or node.grid_y != gy:
+            node.grid_x = gx
+            node.grid_y = gy
+            updated += 1
+
+    if updated:
+        canvas.version = (canvas.version or 1) + 1
+    db.session.commit()
+    return jsonify({"updated": updated, "version": canvas.version})
