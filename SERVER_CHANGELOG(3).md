@@ -1,8 +1,93 @@
 # SERVER_CHANGELOG vol 3
 
-承接 `SERVER_CHANGELOG(2).md`(vol2 已封卷,130KB)。本卷起记:**G-016 通信日志去重根治** + **G-017 驱动关联与陌生设备通路多网关化**。两个工单都跨平台 + 边缘双仓库,涉及 schema 改动 + 历史数据迁移。
+承接 `SERVER_CHANGELOG(2).md`(vol2 已封卷,130KB)。本卷起记:**G-016 通信日志去重根治** + **G-017 驱动关联与陌生设备通路多网关化** + **G-018 驱动 devId 错配防御**。涉及跨平台 + 边缘双仓库,schema 改动 + 历史数据迁移。
 
 时间:2026-05-14
+
+---
+
+## G-018 驱动 devId 错配防御(L1 抓取 + L3 矛盾丢弃) + 假设备清理
+
+### 背景
+
+平台 comm_logs 出现一条"奇异"参数上报:`device_ip=192.168.3.2`(假设备,无真机),`devId=00 00 27 12`,频率 423.8375/413.8375 — 跟真机 `192.168.2.21` 的参数**byte-for-byte 一样**。深查发现真机 2.21 自己的 `device_param.updated_at` 停留在 2026-04-16(一个月前),**新数据全被错归到 3.2 假设备头上**,真机参数反而陈旧。
+
+### 根因
+
+驱动 Java 协议靠**硬件 devId**(UDP 帧字节[4..7],4 字节序列号)路由响应。边缘 `device.dev_id` 字段定义齐全但**整个项目无任何写入路径**(`grep -rn 'dev_id' app/` 只有 model 定义 + getAllDevIds 读取,**无 assignment**)。平台 Device model 完全没这个字段;`device_sync._cloud_to_local` 不映射 dev_id。重构时漏的链路。
+
+驱动拿到全 NULL devId 的设备清单,无法靠 devId 路由 UDP 响应,fallback 到"清单末位"等不可靠规则 → 真机 2.21 响应被错归 3.2(后加入的)。
+
+用户在白名单填的"设备 ID" = `repeater_id`(1000/1002,DMR 协议逻辑无线号,1~65535)**不是**硬件 devId(2.21 真机硬件烧录 0x2712=10002)。两者没数学映射,不能简单顶替。
+
+### 改造
+
+**只改边缘 `app/routes/compat.py`**,平台未动。
+
+#### L1 — `update_drive_info` devId 抓取 + 冲突检测
+
+预扫 payload(驱动 push 第一条永远是 `paramCode='devId'`),为每个 code 提取 `incoming_devid`。主循环前对每个 code 做判决:
+
+- **冲突**:同一硬件 devId 已绑别的 device → 整批 reject + `ERROR logger devId collision: ...`(打 code/ip 方便定位)
+- **mismatch**:device 已有 dev_id 但跟 incoming 不符 → reject + `ERROR devId mismatch: 人工核对硬件是否替换`
+- **锁定**:device dev_id 为空且无冲突 → `dev.dev_id = incoming` + `INFO devId locked: ...`
+
+#### L3 — 离线设备的参数丢弃
+
+驱动**自己**通过 `updateDriveStatus` 报 `is_online=False`,又通过 `updateDriveInfo` 推该设备参数 → 自相矛盾,信状态丢参数。`INFO logger ... is_online=False — dropping params (driver self-contradiction)`。
+
+#### L2 — 尝试后回退(死锁)
+
+原计划:`getAllDevIds` 加 `dev_id IS NOT NULL` 过滤,不让驱动看到没抓到硬件 ID 的设备。
+
+**实测失败**:驱动 `SynchronizationTask.heartBeat` 把 getAllDevIds 当**权威清单**,返回空 → 驱动把内部 polling 表也清空 → 已经在跑的 2.21 也停掉轮询 → **30 秒 0 个 update_drive_info 调用** → devId 永远抓不到 → 死锁。
+
+回退,只保留 L1 + L3。设备发现走"路 A"(设备 push UDP → driver getDriveParamAlarmInfo 走白名单)不受影响;L2 不是必要,L1 单独足够防错配。
+
+### 部署(临时,镜像未 rebuild)
+
+```
+scp compat.py root@100.73.245.109:/root/Netflex_claude/netflex-edge-gateway/app/routes/
+docker cp /root/Netflex_claude/netflex-edge-gateway/app/routes/compat.py edge-gateway:/app/app/routes/compat.py
+docker restart edge-gateway
+```
+
+**警告**:`docker cp` 只改容器 R/W layer,**容器删了重建会回到镜像版本**。后续要 `docker compose build` 把改动焊到镜像里(等用户确认时机)。
+
+### 假设备清理
+
+发现 3.1 / 3.2 都是手动加白名单但**从未部署真机**的占位:
+
+| device | repeater_id | dev_id 抓到的内容 | 来源 |
+|---|---|---|---|
+| 192.168.2.21 (真) | 1000 | `00 00 27 12` (硬件) | 一直在跑 |
+| 192.168.3.1 (假) | 1001 | NULL (从未通信) | 占位 |
+| 192.168.3.2 (假) | 1002 | NULL (污染了 2.21 的值) | 占位 |
+
+操作:
+- 平台 `UPDATE devices SET deleted_at=NOW() WHERE id IN (10856, 10857)` 软删 3.1+3.2
+- 边缘同步软删 `UPDATE device SET deleted_at=UTC_TIMESTAMP() WHERE id IN (155, 156)`
+- 边缘清污染 `DELETE FROM device_param WHERE device_id IN (155, 156)` — 删 14 行(全是 2.21 的值被错归到 156)
+
+### 验证
+
+部署后 1 分钟内日志出现:
+```
+2026-05-14 07:21:10 INFO devId locked: dev#137 (192.168.2.21, code=4f0b...) = 00 00 27 12
+```
+
+边缘 device 表:
+```
+id=137  ip=192.168.2.21  dev_id=00 00 27 12  is_online=1
+```
+
+驱动后续 push 不再触发"未知 devId",collision/mismatch 日志为空(目前只一台 device,无冲突场景)。
+
+### 未来工作(本次不做)
+
+1. 表单加 `device_channel_id` 输入框,管理员能查到铭牌时手填硬件 devId → 跨越"首次轮询前的污染窗口"。需要平台 Device.device_channel_id 字段(已存在但 API 未暴露)+ 前端 DeviceDrawer.vue + 边缘 device_sync._cloud_to_local 添加映射。
+2. UI 在设备详情页对比"配置 repeater_id"vs"抓取硬件 devId",冲突时告警。
+3. 镜像 rebuild,焊住 G-018 改动(当前靠 docker cp 不持久,容器重建会丢)。
 
 ---
 
