@@ -169,9 +169,14 @@ function formatTs(ts) {
   if (!ts) return '—'
   const d = new Date(ts)
   if (isNaN(d.getTime())) return ts
-  // HH:mm:ss.SSS
-  const pad = (n, w = 2) => String(n).padStart(w, '0')
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`
+  // 强制按服务器时区 (Asia/Shanghai = UTC+8) 显示, 不随浏览器变
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  }).formatToParts(d)
+  const get = (t) => (parts.find(p => p.type === t) || {}).value || '00'
+  const ms = String(d.getMilliseconds()).padStart(3, '0')
+  return `${get('hour')}:${get('minute')}:${get('second')}.${ms}`
 }
 
 function fmtSize(n) {

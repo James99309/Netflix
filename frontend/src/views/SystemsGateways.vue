@@ -131,13 +131,13 @@
           </div>
         </div>
         <div class="gw-tbl-wrap">
-          <table v-data-table="'systems-gateways'" class="gw-tbl">
+          <table class="gw-tbl">
             <thead>
               <tr>
                 <th>#</th>
                 <th>网关名</th>
                 <th>IP</th>
-                <th>状态</th>
+                <th>状态 <GatewayStatusHelp :thresholds="thresholds" /></th>
                 <th>最近心跳</th>
                 <th>操作</th>
               </tr>
@@ -163,6 +163,8 @@
                   <router-link :to="`/gateways/${g.id}`" class="action-link">详情</router-link>
                   <a v-if="auth.hasPermission('gateway:edit')" class="action-link"
                      @click="openMoveGateway(g)">移动到其他系统</a>
+                  <a v-if="auth.hasPermission('gateway:edit')" class="action-link danger"
+                     @click="doDeleteGateway(g)">删除</a>
                 </td>
               </tr>
             </tbody>
@@ -342,6 +344,8 @@ import { useAuthStore } from '../stores/auth'
 import {
   Plus, Edit, Trash2, X, Network, RefreshCw, Link, Unlink, Copy,
 } from 'lucide-vue-next'
+import { gatewayRuntimeStatus, gatewayStatusLabel, gatewayStatusClass } from '../utils/gatewayStatus'
+import GatewayStatusHelp from '../components/GatewayStatusHelp.vue'
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
 import GatewayPairingDrawer from '../components/GatewayPairingDrawer.vue'
@@ -558,6 +562,18 @@ async function doDeleteSystem() {
   }
 }
 
+async function doDeleteGateway(g) {
+  if (!confirm(
+    `确定删除网关 "${g.name}"?\n该操作将:\n  ① 软删除网关(列表中消失)\n  ② 撤销其所有驱动指派\n  ③ 作废其未兑换的配对码`
+  )) return
+  try {
+    await api.delete(`/api/admin/service-accounts/${g.id}`)
+    await reloadGateways()
+  } catch (e) {
+    alert('删除失败: ' + (e.message || '未知错误'))
+  }
+}
+
 // 网关移动
 const moveDialog = reactive({
   visible: false, gateway: null, targetSystemId: null, saving: false,
@@ -585,7 +601,7 @@ function openAddGateway() {
   pairingDrawerVisible.value = true
 }
 
-// 网关状态展示 helper
+// 网关状态展示 helper — 统一走公共函数, 与详情页一致
 function parseTimeUtc(s) {
   if (!s) return null
   const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s)
@@ -595,25 +611,43 @@ function fmtTime(iso) {
   const d = parseTimeUtc(iso)
   return d ? d.toLocaleString('zh-CN', { hour12: false }) : '—'
 }
+const thresholds = reactive({
+  heartbeat_period_sec: 3,
+  unstable_threshold_sec: 9,
+  offline_threshold_sec: 30,
+  long_offline_threshold_sec: 180,
+})
+async function loadThresholds() {
+  try {
+    const cfg = await api.get('/api/admin/gateway-status-config')
+    thresholds.heartbeat_period_sec = cfg.heartbeat_period_sec
+    thresholds.unstable_threshold_sec = cfg.unstable_threshold_sec
+    thresholds.offline_threshold_sec = cfg.offline_threshold_sec
+    thresholds.long_offline_threshold_sec = cfg.long_offline_threshold_sec
+  } catch (e) { /* 用默认 */ }
+}
+const clockNow = ref(Date.now())
 function gwStatusClass(g) {
-  const d = parseTimeUtc(g.last_used_at)
-  if (!d) return 'muted'
-  return Date.now() - d.getTime() < 30_000 ? 'ok' : 'muted'
+  return gatewayStatusClass(gatewayRuntimeStatus(g.last_used_at, thresholds, {}, clockNow.value))
 }
 function gwStatusLabel(g) {
-  const d = parseTimeUtc(g.last_used_at)
-  if (!d) return '未激活'
-  return Date.now() - d.getTime() < 30_000 ? '在线' : '离线'
+  return gatewayStatusLabel(gatewayRuntimeStatus(g.last_used_at, thresholds, {}, clockNow.value))
 }
 
 let pollTimer = null
+let clockTimer = null
 onMounted(async () => {
+  loadThresholds()
   await loadSystems()
   await loadAllTemplates()
   await loadCurrentBoundTemplate()
   pollTimer = setInterval(() => reloadGateways(true), 5000)
+  clockTimer = setInterval(() => { clockNow.value = Date.now() }, 1000)
 })
-onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
+onUnmounted(() => {
+  if (pollTimer) clearInterval(pollTimer)
+  if (clockTimer) clearInterval(clockTimer)
+})
 </script>
 
 <style scoped>
@@ -709,7 +743,7 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 }
 .gw-tbl-wrap { border: 1px solid var(--border-light); border-radius: var(--radius-sm); overflow: auto; }
 .gw-tbl {
-  border-collapse: collapse; font-size: 13px; box-sizing: border-box;
+  width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto;
 }
 .gw-tbl th, .gw-tbl td {
   padding: 8px 12px; border-bottom: 1px solid var(--border-light); text-align: left;
@@ -721,6 +755,7 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 .gw-link:hover { text-decoration: underline; }
 .action-link { color: var(--accent); cursor: pointer; margin-right: 8px; text-decoration: none; font-size: 12px; }
 .action-link:hover { text-decoration: underline; }
+.action-link.danger { color: var(--danger); }
 
 .pill {
   display: inline-block; padding: 1px 8px; border-radius: 10px;
@@ -734,6 +769,9 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
   margin-right: 4px; vertical-align: middle;
 }
 .status-dot.ok { background: #22c55e; }
+.status-dot.warn { background: #eab308; }
+.status-dot.warn2 { background: #f97316; }
+.status-dot.err { background: #ef4444; }
 .status-dot.muted { background: var(--text-3); }
 
 .spinning { animation: spin 1s linear infinite; }

@@ -36,7 +36,7 @@ def _auto_migrate():
         PatrolRoutePoint, PatrolPlan, PatrolTask, PatrolCheckin, PatrolException,
         AlarmCode, Alarm, AlarmRule,
         WorkUnit, Project, System, Department,
-        LoginLog, OperationLog, CommLog,
+        LoginLog, OperationLog, CommLog, CachedRejectedAttempt,
     )
 
     insp = inspect(db.engine)
@@ -369,6 +369,46 @@ def _auto_migrate():
         DeviceParamValue.__table__.create(db.engine)
     if not insp.has_table('comm_logs'):
         CommLog.__table__.create(db.engine)
+
+    # G-016: comm_logs 加 client_id (边缘生成的幂等键)
+    if insp.has_table('comm_logs'):
+        cols = [c['name'] for c in insp.get_columns('comm_logs')]
+        if 'client_id' not in cols:
+            db.session.execute(text('ALTER TABLE comm_logs ADD COLUMN client_id VARCHAR(32)'))
+            db.session.execute(text(
+                'CREATE INDEX IF NOT EXISTS ix_comm_logs_client_id ON comm_logs(client_id)'
+            ))
+            db.session.commit()
+
+    # G-016 P2: comm_logs 24h retention - TimescaleDB add_job
+    # (timescaledb 已安装; comm_logs 不是 hypertable, 用普通 DELETE)
+    try:
+        db.session.execute(text("""
+            CREATE OR REPLACE PROCEDURE comm_logs_retention(job_id INT, config JSONB)
+            LANGUAGE plpgsql AS $proc$
+            BEGIN
+                DELETE FROM comm_logs WHERE ts < NOW() - INTERVAL '24 hours';
+            END$proc$;
+        """))
+        db.session.commit()
+        existing = db.session.execute(text(
+            "SELECT job_id FROM timescaledb_information.jobs WHERE proc_name = 'comm_logs_retention'"
+        )).first()
+        if not existing:
+            db.session.execute(text("SELECT add_job('comm_logs_retention', INTERVAL '1 hour')"))
+            db.session.commit()
+            print('[migrate] comm_logs_retention job scheduled (1h interval)')
+        else:
+            print(f'[migrate] comm_logs_retention job already exists (id={existing[0]})')
+    except Exception as _e:
+        db.session.rollback()
+        print(f'[migrate] comm_logs_retention setup failed: {_e}')
+
+    # G-017: cached_rejected_attempts mirror 表 (陌生设备访问 — 多网关聚合)
+    if not insp.has_table('cached_rejected_attempts'):
+        CachedRejectedAttempt.__table__.create(db.engine)
+        print('[migrate] cached_rejected_attempts table created')
+
     if not insp.has_table('patrol_checkpoints'):
         PatrolCheckpoint.__table__.create(db.engine)
     if not insp.has_table('patrol_routes'):

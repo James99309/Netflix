@@ -21,6 +21,7 @@ from app.models.driver import (
 )
 from app.models.log import LoginLog, OperationLog
 from app.models.comm_log import CommLog
+from app.models.cached_rejected_attempt import CachedRejectedAttempt
 from app.models.pairing_code import PairingCode
 from app.models.gateway_status_config import GatewayStatusConfig
 from app.models.role import Role, Permission, RolePermission, UserRole
@@ -41,7 +42,7 @@ __all__ = [
     "DriverType", "Driver", "DriverVersion",
     "DriverAlarmCode", "DriverParam", "DriverTarget",
     "LoginLog", "OperationLog",
-    "CommLog",
+    "CommLog", "CachedRejectedAttempt",
     "PairingCode",
     "GatewayStatusConfig",
     "Role", "Permission", "RolePermission", "UserRole",

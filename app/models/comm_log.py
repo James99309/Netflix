@@ -47,6 +47,10 @@ class CommLog(db.Model):
     status_code = db.Column(db.Integer, nullable=True)      # HTTP 响应码
     error = db.Column(db.Text, nullable=True)
 
+    # G-016: 边缘生成的幂等键 (uuid4().hex), 与 edge_sa_id 共同唯一
+    # 老数据 NULL, 不受 UNIQUE 约束 (partial index WHERE client_id IS NOT NULL)
+    client_id = db.Column(db.String(32), nullable=True, index=True)
+
     __table_args__ = (
         db.Index('idx_comm_logs_edge_driver_ts', 'edge_sa_id', 'driver_name', 'ts'),
     )
@@ -54,7 +58,7 @@ class CommLog(db.Model):
     def to_dict(self):
         return {
             'id': self.id,
-            'ts': self.ts.isoformat() if self.ts else None,
+            'ts': self.ts.isoformat() + 'Z' if self.ts else None,
             'edge_sa_id': self.edge_sa_id,
             'driver_name': self.driver_name,
             'device_code': self.device_code,
@@ -68,4 +72,5 @@ class CommLog(db.Model):
             'payload_size': self.payload_size,
             'status_code': self.status_code,
             'error': self.error,
+            'client_id': self.client_id,
         }

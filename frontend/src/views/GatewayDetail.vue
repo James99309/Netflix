@@ -15,8 +15,6 @@
       <div class="header-bar" v-if="gateway">
         <div class="header-main">
           <h2 class="h-title">{{ gateway.name }}</h2>
-          <span class="status-dot" :class="statusClass(runtimeStatus(gateway))"></span>
-          <span class="status-text">{{ statusLabel(runtimeStatus(gateway)) }}</span>
           <span v-if="!gateway.enabled" class="badge badge-muted">已禁用</span>
         </div>
         <div class="header-actions">
@@ -121,7 +119,10 @@
         <h3 class="section-title">运行状态</h3>
         <div class="info-grid">
           <div class="info-item">
-            <span class="info-label">运行状态</span>
+            <span class="info-label">
+              运行状态
+              <GatewayStatusHelp :thresholds="thresholds" :show-pending="!!pairingCode" />
+            </span>
             <span class="info-value">
               <span class="status-dot" :class="statusClass(runtimeStatus(gateway))"></span>
               {{ statusLabel(runtimeStatus(gateway)) }}
@@ -350,10 +351,12 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { RotateCcw, Power, PowerOff, RefreshCw, Plus, X, GitBranch, Trash2, Copy, Play, Square } from 'lucide-vue-next'
+import { gatewayRuntimeStatus, gatewayStatusLabel, gatewayStatusClass } from '../utils/gatewayStatus'
+import GatewayStatusHelp from '../components/GatewayStatusHelp.vue'
 import CommLogPanel from '../components/CommLogPanel.vue'
 import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
@@ -482,8 +485,8 @@ const breadcrumbs = computed(() => [
   { label: gateway.value?.name || `网关 #${saId.value}` },
 ])
 
-async function reload() {
-  loading.value = true
+async function reload(silent = false) {
+  if (!silent) loading.value = true
   try {
     const [edges, projs, drvRes, pairing] = await Promise.all([
       api.get('/api/edges'),
@@ -531,7 +534,7 @@ async function reload() {
     console.error('reload gateway failed', e)
     gateway.value = null
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -746,37 +749,11 @@ function isBridgeIp(ip) {
 }
 
 function runtimeStatus(g) {
-  if (pairingCode.value) return 'pending_pairing'
-  const d = parseTimeUtc(g.last_used_at)
-  if (!d) return 'unactivated'
-  const ageSec = Math.floor((Date.now() - d.getTime()) / 1000)
-  if (ageSec < thresholds.unstable_threshold_sec) return 'online'
-  if (ageSec < thresholds.offline_threshold_sec) return 'unstable'
-  if (ageSec < thresholds.long_offline_threshold_sec) return 'offline'
-  return 'offline_long'
+  return gatewayRuntimeStatus(g?.last_used_at, thresholds, { pendingPairing: !!pairingCode.value }, clockNow.value)
 }
 
-function statusLabel(s) {
-  return {
-    online: '在线',
-    unstable: '网络不稳',
-    offline: '离线',
-    offline_long: '长时间离线',
-    unactivated: '未激活',
-    pending_pairing: '等待配对',
-  }[s] || s
-}
-
-function statusClass(s) {
-  return {
-    online: 'ok',
-    unstable: 'warn',
-    offline: 'warn2',
-    offline_long: 'err',
-    unactivated: 'muted',
-    pending_pairing: 'warn',
-  }[s] || 'muted'
-}
+const statusLabel = gatewayStatusLabel
+const statusClass = gatewayStatusClass
 
 function driverStatusLabel(s) {
   return {
@@ -813,10 +790,13 @@ const driverStatusAgg = computed(() => {
   return 'mixed'
 })
 
+let pollTimer = null
 onMounted(() => {
   loadThresholds()
   reload()
+  pollTimer = setInterval(() => reload(true), 3000)
 })
+onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 </script>
 
 <style scoped>

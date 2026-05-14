@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app
 from flask_jwt_extended import verify_jwt_in_request, get_jwt
 from app.extensions import db
-from app.models import Device, ProductType, DeviceBinding, DeviceParamValue, Driver, DriverVersion, DriverParam, DriverAlarmCode
+from app.models import Device, ProductType, DeviceBinding, DeviceParamValue, Driver, DriverVersion, DriverParam, DriverAlarmCode, CachedRejectedAttempt, DriverTarget, ServiceAccount
 from app.utils.auth import login_required, role_required
 from app.utils.comm_log_hook import log_edge_inbound
 from app.utils.data_scope import apply_project_scope
@@ -124,6 +124,45 @@ def list_devices():
         if claims.get('project_id') is None:
             return jsonify({'error': 'edge service account missing project_id'}), 403
         q = q.filter(Device.project_id == claims['project_id'])
+
+        # G-017 Q1: 按该网关装的驱动版本 device_models (产品型号声明) 过滤
+        # device_models 是 admin 上传驱动时填的, 跟 ProductType.name/.model 字面匹配
+        # 比 driver_types.slug 中英文不一致那条路靠谱
+        try:
+            sa_id = int(claims.get('sub'))
+        except (TypeError, ValueError):
+            sa_id = None
+        if sa_id is None:
+            return jsonify({'error': 'edge service account missing sub'}), 403
+
+        edge_models = set()
+        active_targets = DriverTarget.query.filter(
+            DriverTarget.edge_sa_id == sa_id,
+            DriverTarget.is_active.is_(True),
+        ).all()
+        for t in active_targets:
+            ver_id = t.applied_version_id or t.version_id
+            if not ver_id:
+                continue
+            dv = db.session.get(DriverVersion, ver_id)
+            if dv and dv.device_models:
+                edge_models.update(dv.device_models)
+
+        if not edge_models:
+            # 没装任何驱动 = 没设备业务
+            return jsonify([])
+
+        matched_pt_ids = [
+            row[0] for row in db.session.query(ProductType.id).filter(
+                ProductType.deleted_at.is_(None),
+                or_(ProductType.name.in_(edge_models),
+                    ProductType.model.in_(edge_models)),
+            ).all()
+        ]
+        if not matched_pt_ids:
+            return jsonify([])
+        # 注: Device 模型字段名是 device_type_id (DB 列名), API 输出别名 product_type_id
+        q = q.filter(Device.device_type_id.in_(matched_pt_ids))
     else:
         if request.args.get('project_id'):
             q = q.filter_by(project_id=int(request.args['project_id']))
@@ -147,7 +186,6 @@ def list_devices():
     # Sprint B.1: capability 维度过滤
     cap = request.args.get('capability')
     if cap:
-        from app.models.device import ProductType
         pt_caps = {pt.id: (pt.capabilities or []) for pt in
                    ProductType.query.filter(ProductType.deleted_at.is_(None)).all()}
         items = [d for d in items
@@ -691,76 +729,204 @@ def swap_device_ips():
     return jsonify({'device_a': dev_a.to_dict(), 'device_b': dev_b.to_dict()})
 
 
-# === Sprint H.4: 网关陌生尝试代理 ===
-# 通俗讲: 网关 rejected_attempts 表 (被拒接入设备) 由平台代理拉给前端展示
+# === G-017: 陌生设备访问 mirror 表读写 + 按 sa_id 透传边缘 ===
+# 改造前 (Sprint H.4): 5 个 proxy 实时 ProxyCall GATEWAY_BASE_URL 单一网关
+# 改造后: 读写平台 cached_rejected_attempts mirror 表, 修改类操作"先写本地 + 异步透传边缘"
+# 透传时按 mirror 的 edge_sa_id 查 service_account.last_used_ip 拼 URL (多网关支持)
 import os as _os
 import requests as _requests
 
-GATEWAY_BASE_URL = _os.getenv('GATEWAY_BASE_URL', 'http://host.docker.internal:5000')
+
+def _passthrough_to_edge(sa_id: int, method: str, sub_path: str, json_body=None):
+    """异步透传给指定网关 (不阻塞前端响应)。失败下次边缘 push 会用真实状态覆盖 mirror。"""
+    sa = ServiceAccount.query.filter_by(id=sa_id, deleted_at=None).first()
+    if not sa or not sa.last_used_ip:
+        current_app.logger.debug('passthrough skipped: sa=%s no last_used_ip', sa_id)
+        return
+    edge_port = _os.getenv('EDGE_API_PORT', '5000')
+    host = sa.last_used_ip
+    if host.startswith('172.') or host == '127.0.0.1':
+        host = 'host.docker.internal'
+    url = f'http://{host}:{edge_port}/api/admin/rejected-attempts{sub_path}'
+    try:
+        if method == 'PATCH':
+            _requests.patch(url, json=json_body, timeout=5)
+        elif method == 'POST':
+            _requests.post(url, json=json_body, timeout=5)
+        elif method == 'DELETE':
+            _requests.delete(url, timeout=5)
+    except _requests.RequestException as e:
+        # 透传失败不阻塞 — 下次边缘 push 会以真实 status 覆盖 mirror
+        current_app.logger.debug('passthrough %s failed: %s', url, e)
 
 
 @bp.route('/api/edge-rejected-attempts', methods=['GET'])
 @role_required('admin', 'service')
-def proxy_rejected_attempts():
-    """代理调网关 GET /api/admin/rejected-attempts, 返回被拒接入清单."""
+def list_cached_rejected_attempts():
+    """读 mirror 表 — 不再 ProxyCall 边缘。
+
+    Query:
+      status: pending(默认) / promoted / blocked / all
+      sa_id:  可选 - 按指定网关过滤
+      limit:  默认 500, 上限 2000
+    """
+    q = CachedRejectedAttempt.query
+    status = request.args.get('status', 'pending')
+    if status and status != 'all':
+        q = q.filter_by(status=status)
+    if request.args.get('sa_id'):
+        try:
+            q = q.filter_by(edge_sa_id=int(request.args['sa_id']))
+        except ValueError:
+            pass
     try:
-        params = {'limit': request.args.get('limit', 200)}
-        # Sprint H.5: 透传 status 查询 (pending/all/dismissed/promoted)
-        if request.args.get('status'):
-            params['status'] = request.args.get('status')
-        r = _requests.get(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts',
-                          params=params, timeout=5)
-        return (r.text, r.status_code, {'Content-Type': 'application/json'})
-    except _requests.RequestException as e:
-        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+        limit = max(1, min(int(request.args.get('limit', 500)), 2000))
+    except (TypeError, ValueError):
+        limit = 500
+    rows = q.order_by(CachedRejectedAttempt.last_attempt_at.desc().nullslast()).limit(limit).all()
+    return jsonify([r.to_dict() for r in rows])
 
 
 @bp.route('/api/edge-rejected-attempts/<int:rid>/viewed', methods=['PATCH'])
 @role_required('admin', 'service')
-def proxy_patch_rejected_viewed(rid):
-    """Sprint H.6: 代理标记单条记录已读."""
-    try:
-        r = _requests.patch(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/{rid}/viewed', timeout=5)
-        return (r.text, r.status_code, {'Content-Type': 'application/json'})
-    except _requests.RequestException as e:
-        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+def patch_rejected_viewed(rid):
+    """写 mirror viewed_at + 异步透传边缘 (按 mirror 的 edge_attempt_id 调边缘)。"""
+    cached = CachedRejectedAttempt.query.get_or_404(rid)
+    cached.viewed_at = datetime.now(timezone.utc)
+    db.session.commit()
+    _passthrough_to_edge(cached.edge_sa_id, 'PATCH',
+                        f'/{cached.edge_attempt_id}/viewed')
+    return jsonify(cached.to_dict())
 
 
 @bp.route('/api/edge-rejected-attempts/batch-viewed', methods=['POST'])
 @role_required('admin', 'service')
-def proxy_batch_mark_viewed():
-    """Sprint H.6: 代理批量已阅."""
+def batch_mark_viewed():
+    """批量标已读 — body: {ids: [mirror_id, ...]}。
+    按 edge_sa_id 分组分别透传边缘。
+    """
+    from collections import defaultdict
     body = request.get_json(silent=True) or {}
-    try:
-        r = _requests.post(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/batch-viewed', json=body, timeout=5)
-        return (r.text, r.status_code, {'Content-Type': 'application/json'})
-    except _requests.RequestException as e:
-        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+    ids = body.get('ids') or []
+    if not isinstance(ids, list):
+        return jsonify({'error': 'ids must be list'}), 400
+
+    rows = CachedRejectedAttempt.query.filter(CachedRejectedAttempt.id.in_(ids)).all()
+    now = datetime.now(timezone.utc)
+    by_sa = defaultdict(list)
+    for r in rows:
+        r.viewed_at = now
+        by_sa[r.edge_sa_id].append(r.edge_attempt_id)
+    db.session.commit()
+    for sa_id, edge_ids in by_sa.items():
+        _passthrough_to_edge(sa_id, 'POST', '/batch-viewed', {'ids': edge_ids})
+    return jsonify({'updated': len(rows)})
 
 
 @bp.route('/api/edge-rejected-attempts/<int:rid>/status', methods=['PATCH'])
 @role_required('admin', 'service')
-def proxy_patch_rejected_attempt_status(rid):
-    """Sprint H.5: 代理更新被拒记录处理状态 (转正/忽略, soft 不真删)."""
+def patch_rejected_attempt_status(rid):
+    """写 mirror status + 异步透传边缘。前端转正流程: 先 POST /api/devices, 再 PATCH 这里。"""
     body = request.get_json(silent=True) or {}
-    try:
-        r = _requests.patch(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/{rid}/status',
-                            json=body, timeout=5)
-        return (r.text, r.status_code, {'Content-Type': 'application/json'})
-    except _requests.RequestException as e:
-        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+    new_status = body.get('status')
+    if new_status not in ('pending', 'promoted', 'blocked'):
+        return jsonify({'error': 'status must be pending|promoted|blocked'}), 400
+    cached = CachedRejectedAttempt.query.get_or_404(rid)
+    cached.status = new_status
+    db.session.commit()
+    _passthrough_to_edge(cached.edge_sa_id, 'PATCH',
+                        f'/{cached.edge_attempt_id}/status',
+                        {'status': new_status})
+    return jsonify(cached.to_dict())
 
 
-# Sprint H.5: 老 DELETE 路由保留兼容, 内部转 status='dismissed'
 @bp.route('/api/edge-rejected-attempts/<int:rid>', methods=['DELETE'])
 @role_required('admin', 'service')
-def proxy_delete_rejected_attempt(rid):
+def delete_rejected_attempt(rid):
+    """删 mirror 行 + 异步透传边缘 DELETE。
+    边缘 RejectedAttempt 也会被边缘端硬删, 下次 push 时该行从 mirror 永久消失。
+    """
+    cached = CachedRejectedAttempt.query.get_or_404(rid)
+    edge_sa_id = cached.edge_sa_id
+    edge_attempt_id = cached.edge_attempt_id
+    db.session.delete(cached)
+    db.session.commit()
+    _passthrough_to_edge(edge_sa_id, 'DELETE', f'/{edge_attempt_id}')
+    return jsonify({'deleted': True})
+
+
+# === G-017: 边缘 batch push RejectedAttempt 全量到平台 mirror 表 ===
+@bp.route('/api/edge-rejected-attempts/batch', methods=['POST'])
+@role_required('edge_gateway')
+def batch_ingest_rejected_attempts():
+    """边缘每 60s 全量 push 本地 rejected_attempts 状态。
+    使用 (edge_sa_id, edge_attempt_id) UNIQUE upsert。
+    """
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from flask_jwt_extended import get_jwt
+    claims = get_jwt() or {}
     try:
-        r = _requests.delete(f'{GATEWAY_BASE_URL}/api/admin/rejected-attempts/{rid}',
-                             timeout=5)
-        return (r.text, r.status_code, {'Content-Type': 'application/json'})
-    except _requests.RequestException as e:
-        return jsonify({'error': f'gateway unreachable: {e}'}), 502
+        edge_sa_id = int(claims.get('sub'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'edge sa_id missing'}), 403
+
+    body = request.get_json(silent=True) or {}
+    items = body.get('items') or []
+    if not isinstance(items, list):
+        return jsonify({'error': 'items must be array'}), 400
+
+    now = datetime.now(timezone.utc)
+    rows = []
+    for item in items:
+        if not isinstance(item, dict) or item.get('id') is None:
+            continue
+        try:
+            rows.append({
+                'edge_sa_id': edge_sa_id,
+                'edge_attempt_id': int(item['id']),
+                'ip': (item.get('ip') or '')[:64],
+                'device_type': (item.get('device_type') or '')[:64],
+                'first_attempt_at': _parse_dt(item.get('first_attempt_at')),
+                'last_attempt_at': _parse_dt(item.get('last_attempt_at')),
+                'count': int(item.get('count') or 1),
+                'status': (item.get('status') or 'pending')[:20],
+                'last_payload': item.get('last_payload'),
+                'viewed_at': _parse_dt(item.get('viewed_at')),
+                'gateway_name': (item.get('gateway_name') or '')[:64] or None,
+                'driver_name': (item.get('driver_name') or '')[:64] or None,
+                'payload_history': item.get('payload_history'),
+                'cached_at': now,
+            })
+        except (TypeError, ValueError) as e:
+            current_app.logger.warning('rej_attempt_ingest row skip: %s', e)
+            continue
+
+    if not rows:
+        return jsonify({'ingested': 0, 'received': len(items)})
+
+    upd_cols = [
+        'ip', 'device_type', 'first_attempt_at', 'last_attempt_at', 'count',
+        'status', 'last_payload', 'viewed_at', 'gateway_name', 'driver_name',
+        'payload_history', 'cached_at',
+    ]
+    stmt = pg_insert(CachedRejectedAttempt.__table__).values(rows)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=['edge_sa_id', 'edge_attempt_id'],
+        set_={c: getattr(stmt.excluded, c) for c in upd_cols},
+    )
+    db.session.execute(stmt)
+    db.session.commit()
+    return jsonify({'ingested': len(rows), 'received': len(items)})
+
+
+def _parse_dt(v):
+    """ISO 字符串 → datetime; None/坏值 → None。"""
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v).replace('Z', '+00:00'))
+    except (ValueError, TypeError):
+        return None
 
 
 # === Sprint C.1: 待确认设备 confirm + smart-match ===
@@ -939,10 +1105,51 @@ _BY_CODE_ALLOWED = {'is_online', 'status', 'active_time', 'sn', 'mn'}
 @role_required('admin', 'service', 'edge_gateway')
 @log_edge_inbound
 def patch_device_by_code(code):
-    d = Device.query.filter_by(device_code=code).filter(Device.deleted_at.is_(None)).first()
-    if not d:
-        return jsonify({'error': 'device not found'}), 404
     data = request.get_json() or {}
+    # 先查全状态行 — 用于区分"已软删" vs "从未存在"
+    d_any = Device.query.filter_by(device_code=code).first()
+    if d_any and d_any.deleted_at is not None:
+        # G-016 Q1: 已软删除返回 410 Gone (而非 404)
+        # 边缘可据此立即停止 push,不必等下次 since 同步 (30s 窗口期收敛)
+        return jsonify({
+            'error': 'device has been deleted',
+            'code': code,
+            'deleted_at': d_any.deleted_at.isoformat() + 'Z',
+        }), 410
+
+    d = d_any  # 此时 d_any 要么是 None,要么是 active
+
+    # G-016: code 找不到时用 body.device_ip 反查并 align device_code
+    # (跟 /params 端点对齐, 边缘 uuid 重建时设备 code 漂移可自动恢复)
+    if not d:
+        fallback_ip = data.get('device_ip')
+        if fallback_ip:
+            matched = (Device.query
+                       .filter_by(device_ip=fallback_ip)
+                       .filter(Device.deleted_at.is_(None))
+                       .all())
+            if len(matched) == 1:
+                d = matched[0]
+                old_code = d.device_code
+                d.device_code = code
+                d.updated_at = datetime.now(timezone.utc)
+                db.session.flush()
+                import logging
+                logging.getLogger(__name__).info(
+                    'device_code self-heal id=%s ip=%s: %s → %s',
+                    d.id, fallback_ip, old_code, code,
+                )
+            elif len(matched) > 1:
+                import logging
+                logging.getLogger(__name__).warning(
+                    'device_code self-heal ambiguous: ip=%s matched %d devices',
+                    fallback_ip, len(matched),
+                )
+
+    if not d:
+        return jsonify({'error': 'device not found', 'code': code,
+                        'fallback_ip': data.get('device_ip')}), 404
+
     touched = []
     for k, v in data.items():
         if k in _BY_CODE_ALLOWED:

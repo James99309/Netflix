@@ -7,7 +7,7 @@ from flask_jwt_extended import get_jwt
 from sqlalchemy import desc
 
 from app.extensions import db
-from app.models import CommLog, DriverTarget, ServiceAccount
+from app.models import CommLog, Device, DriverTarget, ServiceAccount
 from app.utils.auth import login_required, role_required
 
 bp = Blueprint('comm_logs', __name__)
@@ -28,10 +28,18 @@ def _parse_iso(v: str | None):
 def batch_ingest_comm_logs():
     """边缘批量上传本地 comm_log 记录。
 
-    body: {"logs": [{ts, driver_name, device_code, source, target, direction,
+    body: {"logs": [{ts(ISO, 边缘真实事件时刻), client_id(uuid hex, 幂等键),
+                     driver_name, device_code, source, target, direction,
                      protocol, endpoint, payload, payload_size,
                      status_code, error}, ...]}
     本端点自身不写 comm_log(避免递归)。
+
+    G-016:
+      - 保留边缘真实 ts(老边缘没传则 fallback 平台 now)
+      - 接收 client_id (UUID hex, partial UNIQUE 维护)
+      - device_id 用 device_code 反查, 不信任 client 字段
+      - payload_size 用 len(payload) 校准
+      - UNIQUE 约束在 E 阶段加, 届时 batch_ingest 升级用 ON CONFLICT
     """
     claims = get_jwt() or {}
     edge_sa_id = claims.get('sub')
@@ -45,39 +53,76 @@ def batch_ingest_comm_logs():
     if not isinstance(items, list):
         return jsonify({'error': 'logs must be array'}), 400
 
-    # 用平台 now() 统一所有记录的 ts,避免边缘时区/时钟漂移
-    # 事件真实发生时间与上报时间最多差一个 upload interval(~20s),可忽略
-    now = datetime.now(timezone.utc)
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-    inserted = 0
+    server_now = datetime.now(timezone.utc)
+    rows = []
     for item in items:
         if not isinstance(item, dict):
             continue
         try:
-            log = CommLog(
-                ts=now,
-                edge_sa_id=edge_sa_id,
-                driver_name=item.get('driver_name'),
-                device_code=item.get('device_code'),
-                device_id=item.get('device_id'),
-                source=(item.get('source') or '').strip()[:16] or 'unknown',
-                target=(item.get('target') or '').strip()[:16] or 'unknown',
-                direction=(item.get('direction') or '').strip()[:8] or 'recv',
-                protocol=(item.get('protocol') or 'http').strip()[:16],
-                endpoint=(item.get('endpoint') or '')[:255] or None,
-                payload=item.get('payload'),
-                payload_size=item.get('payload_size'),
-                status_code=item.get('status_code'),
-                error=item.get('error'),
-            )
-            db.session.add(log)
-            inserted += 1
+            ts = _parse_iso(item.get('ts')) or server_now
+            client_id = (item.get('client_id') or '').strip()[:32] or None
+            dev_code = item.get('device_code')
+            device_id = None
+            if dev_code:
+                dev = (Device.query
+                       .filter_by(device_code=dev_code)
+                       .filter(Device.deleted_at.is_(None))
+                       .first())
+                if dev:
+                    device_id = dev.id
+            payload = item.get('payload')
+            if payload:
+                payload_size = len(payload.encode('utf-8'))
+            else:
+                payload_size = item.get('payload_size') or 0
+
+            # 必填字段校验: source / target / direction 缺失则跳过该行
+            # (不再用 'unknown' fallback, 避免脏数据掩盖边缘 bug)
+            source = (item.get('source') or '').strip()[:16]
+            target = (item.get('target') or '').strip()[:16]
+            direction = (item.get('direction') or '').strip()[:8]
+            if not source or not target or not direction:
+                logger.warning('batch_ingest row skipped: missing source/target/direction %r',
+                               {'s': source, 't': target, 'd': direction})
+                continue
+
+            rows.append({
+                'ts': ts,
+                'edge_sa_id': edge_sa_id,
+                'client_id': client_id,
+                'driver_name': item.get('driver_name'),
+                'device_code': dev_code,
+                'device_id': device_id,
+                'source': source,
+                'target': target,
+                'direction': direction,
+                'protocol': (item.get('protocol') or 'http').strip()[:16],
+                'endpoint': (item.get('endpoint') or '')[:255] or None,
+                'payload': payload,
+                'payload_size': payload_size,
+                'status_code': item.get('status_code'),
+                'error': item.get('error'),
+            })
         except Exception as e:
-            logger.warning('batch_ingest row failed: %s', e)
+            logger.warning('batch_ingest row prep failed: %s', e)
             continue
 
+    if not rows:
+        return jsonify({'inserted': 0, 'received': 0})
+
+    # G-016 E 阶段: ON CONFLICT DO NOTHING 配合 partial UNIQUE
+    # uq_comm_logs_dedupe (edge_sa_id, client_id) WHERE client_id IS NOT NULL
+    # 必须用 index_where 匹配 partial 谓词, PG 才能识别约束
+    stmt = pg_insert(CommLog.__table__).values(rows)
+    stmt = stmt.on_conflict_do_nothing(
+        index_elements=['edge_sa_id', 'client_id'],
+        index_where=CommLog.client_id.isnot(None),
+    )
+    result = db.session.execute(stmt)
     db.session.commit()
-    return jsonify({'inserted': inserted})
+    return jsonify({'inserted': result.rowcount, 'received': len(rows)})
 
 
 @bp.route('/api/edges/<int:sa_id>/targets/<path:driver_name>/comm-logs', methods=['GET'])
@@ -110,9 +155,10 @@ def query_comm_logs(sa_id, driver_name):
         CommLog.edge_sa_id == sa.id,
         CommLog.ts >= since,
     )
-    # driver_name 过滤 — 同时匹配 driver_name 字段 + 驱动相关的所有流量
-    # 目前入站 hook 不填 driver_name(边缘→平台),为不丢这些记录也展示它们
-    # 策略: 匹配 driver_name=driver_name OR driver_name IS NULL(未识别的边缘活动)
+    # driver_name 匹配 OR NULL — NULL 是"网关整体活动":
+    #   - 平台 hook 入站记录 (network 网关→平台, 平台无法识别 driver_name)
+    #   - 边缘 sync 上传的非驱动归属请求 (边缘代理本身发的, 如 device sync)
+    # 这些都是"网关↔平台"链路的合法流量, 应当显示在驱动视图里
     q = q.filter((CommLog.driver_name == driver_name) | (CommLog.driver_name.is_(None)))
 
     def _csv(k):
