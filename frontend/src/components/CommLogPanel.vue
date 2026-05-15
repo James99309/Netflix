@@ -58,6 +58,7 @@
             </span>
             <span class="proto-badge" :class="r.protocol">{{ r.protocol.toUpperCase() }}</span>
             <span class="endpoint" :title="r.endpoint">{{ r.endpoint }}</span>
+            <span class="intent" :title="getIntent(r.endpoint)">{{ getIntent(r.endpoint) }}</span>
             <span v-if="r.status_code != null" class="status-code" :class="statusClass(r.status_code)">{{ r.status_code }}</span>
             <span v-if="r.payload_size != null" class="size mono">{{ fmtSize(r.payload_size) }}</span>
             <span v-if="r.device_code" class="devcode mono" :title="`设备 ${r.device_code}`">
@@ -103,6 +104,59 @@ const TAG_CN = {
   edge: '网关',
   platform: '平台',
   driver: '驱动',
+}
+
+// 通信日志业务含义字典:把 endpoint (HTTP path 或 UDP 标记) 翻成中文,
+// 帮助读懂"这条记录代表什么动作"。新增 endpoint 时在这里补一行即可。
+// 动态 path 需 normalize 后查表 (见 normalizeEndpoint)。
+const INTENT_MAP = {
+  // ── 驱动 → 网关 (/connect/*, 老 NetFlex 私有协议)
+  '/connect/getDriveParamAlarmInfo': '驱动启动 / 未知设备首帧 — 查白名单 + 拉参数字典 + 告警字典',
+  '/connect/getAllDevIds': '驱动周期同步 — 拉当前设备清单 (ip/code/devId)',
+  '/connect/updateDriveStatus': '驱动报设备在线/离线状态',
+  '/connect/updateDriveInfo': '驱动推设备参数值 (频率 / 音量 / 告警 etc)',
+  '/connect/updateDeviceBasicInfo': '驱动推设备 SN/MN 基本信息',
+
+  // ── 设备 → 驱动 (UDP)
+  'udp_frame': '设备给驱动 :30000 的 UDP 原始报文 (心跳/状态/告警等)',
+
+  // ── 网关 ↔ 平台 (HTTP, normalize 后)
+  'POST /api/devices/by-code/{code}/params': '上云设备参数 (网关→平台)',
+  'PATCH /api/devices/by-code/{code}': '上云设备状态 / IP / active_time (网关→平台)',
+  'POST /api/devices': '上云新建设备 (网关→平台,陌生设备转正)',
+  'POST /api/comm-logs/batch': '上云批量通信日志 (网关→平台,每 20s 一批)',
+  'POST /api/edge-rejected-attempts/batch': '上云陌生访问设备列表 (网关→平台,每 60s 全量 push)',
+  'POST /api/edges/{id}/heartbeat': '网关心跳 (网关→平台)',
+  'POST /api/drivers/me/report-status': '汇报驱动运行状态 (网关→平台)',
+  'GET /api/devices': '拉设备清单 (device_sync, 每 30s)',
+  'GET /api/edges/me/driver-bindings': '拉驱动绑定 (driver_sync, 每 60s)',
+  'GET /api/drivers/me/file': '下载驱动 ZIP 包',
+
+  // ── 平台主动控制类 (平台→网关 透传/控制)
+  'PATCH /api/admin/rejected-attempts/{id}/status': '陌生访问审核 (转正/屏蔽,平台→网关)',
+  'PATCH /api/admin/rejected-attempts/{id}/viewed': '标记陌生访问已读 (平台→网关)',
+  'DELETE /api/admin/rejected-attempts/{id}': '删除陌生访问记录 (平台→网关)',
+}
+
+function normalizeEndpoint(ep) {
+  if (!ep) return ''
+  return ep
+    .replace(/\/by-code\/[0-9a-f]{32}/gi, '/by-code/{code}')
+    .replace(/\/edges\/\d+/g, '/edges/{id}')
+    .replace(/\/admin\/rejected-attempts\/\d+/g, '/admin/rejected-attempts/{id}')
+    .replace(/\/devices\/\d+(?!\/)/g, '/devices/{id}')
+    .replace(/\?.+$/, '')
+}
+
+function getIntent(endpoint) {
+  if (!endpoint) return ''
+  const norm = normalizeEndpoint(endpoint)
+  if (INTENT_MAP[norm]) return INTENT_MAP[norm]
+  // Fallback: 按前缀做粗粒度归类, 至少让用户知道在哪个领域
+  if (norm.startsWith('/connect/')) return '驱动私有协议 (未分类)'
+  if (norm.includes('/sync/')) return '网关 sync_log 重试动作'
+  if (norm.match(/^(GET|POST|PATCH|DELETE|PUT)\s+\/api\//)) return '平台 API (未分类)'
+  return ''
 }
 
 const range = ref('10min')
@@ -285,7 +339,8 @@ onMounted(load)
 
 .row-head {
   display: grid;
-  grid-template-columns: 96px auto auto 1fr auto auto auto 16px;
+  /* 9 列: ts / link / proto / endpoint / intent / status / size / devcode / toggle */
+  grid-template-columns: 96px auto auto auto 1fr auto auto auto 16px;
   align-items: center;
   gap: 10px;
   font-size: 12px;
@@ -345,6 +400,17 @@ onMounted(load)
   font-family: var(--font-num);
   font-size: 12px;
   color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 360px;
+}
+
+.intent {
+  font-size: 11px;
+  color: var(--text-3);
+  font-style: italic;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -30,9 +30,8 @@
               <div class="kv"><span class="k">驱动类型</span><span class="v">{{ data.type_name || '—' }} <code v-if="data.type_slug" class="mono dim">({{ data.type_slug }})</code></span></div>
               <div class="kv"><span class="k">驱动名称</span><span class="v">{{ data.name || '—' }}</span></div>
               <div class="kv"><span class="k">版本号</span><span class="v num">v{{ fmtVer(data.version) }}</span></div>
-              <div class="kv"><span class="k">Spring 端口</span><span class="v num">{{ data.spring_port || '—' }}</span></div>
+              <div class="kv"><span class="k">端口</span><span class="v num">{{ data.spring_port || '—' }}</span></div>
               <div class="kv full"><span class="k">版本描述</span><span class="v">{{ data.description || '—' }}</span></div>
-              <div class="kv"><span class="k">App 名</span><span class="v mono">{{ data.application_name || '—' }}</span></div>
               <div class="kv"><span class="k">文件大小</span><span class="v num">{{ fmtBytes(data.file_size) }}</span></div>
               <div class="kv full"><span class="k">设备型号</span>
                 <span class="v">

@@ -187,6 +187,7 @@ def preview_driver_zip():
 
     return jsonify({
         'version': xml_ver,
+        'description': drive.get('description'),
         'application_name': meta.get('application_name'),
         'spring_port': meta.get('spring_port'),
         'device_models': parsed.get('models') or [],

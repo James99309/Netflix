@@ -76,11 +76,7 @@
                 <strong class="v num">v{{ fmtVer(preview.version) }}</strong>
               </div>
               <div class="kv">
-                <span class="k">App 名</span>
-                <span class="v mono">{{ preview.application_name || '—' }}</span>
-              </div>
-              <div class="kv">
-                <span class="k">Spring 端口</span>
+                <span class="k">端口</span>
                 <span class="v num">{{ preview.spring_port || '—' }}</span>
               </div>
               <div class="kv">
@@ -236,6 +232,10 @@ async function onFile(e) {
     const fd = new FormData()
     fd.append('file', f)
     preview.value = await api.upload('/api/drivers/preview', fd)
+    // G-023: XML description 自动填入表单(用户未输入时)
+    if (preview.value?.description && !form.description) {
+      form.description = preview.value.description
+    }
   } catch (e) {
     parseErr.value = e.message || '解析失败'
   } finally {

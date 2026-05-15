@@ -160,6 +160,10 @@ def _record_inbound(resp, rec: dict):
             dev = Device.query.filter_by(device_code=dev_code).filter(Device.deleted_at.is_(None)).first()
             if dev:
                 device_id = dev.id
+                # G-023: 接 last_seen_at — 边缘任何设备相关 push 都算 "看见过"
+                _now = datetime.now(timezone.utc)
+                if not dev.last_seen_at or dev.last_seen_at < _now:
+                    dev.last_seen_at = _now
         except Exception:
             pass
 
