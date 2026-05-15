@@ -360,6 +360,8 @@ def upload_driver():
                     is_health_metric=bool(p.get('is_health_metric')),
                     is_common_metric=bool(p.get('is_common_metric')),
                     health_default_thresholds=p.get('health_default_thresholds'),
+                    # G-019.5: XML <dataClass>config|telemetry|status</dataClass>, 老驱动无此字段 → None
+                    data_class=p.get('dataClass'),
                 ))
             db.session.commit()
         except Exception:

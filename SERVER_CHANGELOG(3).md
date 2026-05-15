@@ -397,3 +397,196 @@ Resolver 函数级 (容器 Python shell):
 - 阶段 4: `comm_logs.effective_version_id` 加列 (日志版本溯源)
 - 信道机 1.0.0→1.0.1: 14 个参数加 `dataClass` (config/telemetry) — 阶段 1 完成后下一步
 - 网关侧 `driver_param` 死表 (只写不读) 清理 — 单独 sprint
+
+---
+
+## G-019.5 信道机 dataClass 参数分类 + 驱动包 start.sh 硬编码修复 + driver_runtime timing bug 修复
+
+时间: 2026-05-15
+
+接续 G-019 (读取层切换), 把 driver_params 字典从扁平 → 按数据形态分类 (config/telemetry/status),
+详情抽屉按此分块显示。中途踩了 2 个 surprise 坑, 一起记录。
+
+### 一、dataClass 分类机制
+
+#### 1.1 XML schema 扩展
+
+`device-xml.xml` 的 `<param>` 子节点加 `<dataClass>` (三选一: `config` / `telemetry` / `status`):
+
+```xml
+<param>
+  <paramCode>V_ZBB</paramCode>
+  <paramName>驻波比</paramName>
+  <powerRW>R</powerRW>
+  <dataClass>telemetry</dataClass>   <!-- 新增, 老驱动 XML 无此字段 → 解析为 None -->
+</param>
+```
+
+#### 1.2 平台改动
+
+- `app/utils/driver_xml.py`: `_PARAM_FIELDS` 加 `dataClass`, 校验枚举值非法时归 None (老驱动兼容)
+- `app/models/driver.py`: `DriverParam.data_class VARCHAR(16) NULL`
+- `app/__init__.py`: migration `ALTER TABLE driver_params ADD COLUMN data_class VARCHAR(16)`
+- `app/routes/drivers.py`: upload_driver 写 `data_class=p.get('dataClass')`
+
+#### 1.3 前端 DeviceDetailDrawer.vue
+
+- 新增 `paramGroups` computed: 按 data_class 分 3 组 (telemetry / config / 其他兜底), 空组不渲染
+- 设备参数 tab 改为分块布局 (📈 实时遥测 / ⚙️ 配置参数), 每组带数量徽章
+- 新增 `.param-group` CSS
+
+#### 1.4 信道机 1.0.0 → 1.0.2 字典升级
+
+14 个参数分类:
+- `telemetry` (1): V_ZBB 驻波比 (实测连续变化)
+- `config` (13): V_SBPD / V_XDDK / V_FSGL / V_SXPL / V_XXPL / V_SM / V_XDLX / V_XYLX /
+  V_FSYY* / V_JSYY* / V_ZBBGJMX (配置类长期不变)
+
+driVersion bump V1.0.0 → V1.0.2 (V1.0.1 因 start.sh bug 跳过)
+
+### 二、Surprise 坑 1: start.sh 硬编码 install_dir 路径
+
+#### 现象
+切到 v1.0.1 后 driver_sync 报 `java alive but port not listening yet`, 自动 rollback v1.0.0 也失败。
+
+#### 根因
+信道机 1.0.0 .driver 包内的 `bin/start.sh` 和 `conf/scripts/start.sh` 写死了
+`APP_HOME=${path}"/drive/udp_channel_machine-1.0.0"`。重打包 v1.0.1 只改了 device-xml.xml +
+driVersion, **start.sh 没改**。结果:
+
+- 边缘把 v1.0.1 ZIP 解压到 `/opt/netflex/drive/udp_channel_machine-V1.0.1/`
+- start.sh 启动时 APP_HOME 仍指 v1.0.0 旧目录
+- 实际 Java 跑的还是 v1.0.0 的 classes/lib, **dataClass 升级根本没被加载**
+
+#### 修复 (v1.0.2)
+重打包加修 start.sh 改为动态推导:
+
+```bash
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+APP_HOME="$( dirname "$SCRIPT_DIR" )"
+cd "$APP_HOME/../.."   # 保留原 CWD 行为给 Spring Boot
+```
+
+`bin/start.sh` 和 `conf/scripts/start.sh` 都改 (副本同步)。
+
+### 三、Surprise 坑 2: driver_runtime.start() timing bug
+
+#### 现象
+v1.0.2 切换 start.sh 路径推导验证 OK, java 实际启动成功 (Tomcat listen 8049, 收信道机消息),
+但平台 UI 仍报 `rollback to v1.0.0 also failed: java alive but port not listening yet`。
+每分钟死循环。
+
+#### 根因
+`app/services/driver_runtime.py:start()` 旧逻辑:
+
+```python
+while time.monotonic() < deadline:  # 最多 5s
+    pid = _port_owner_pid(port) or _jps_find(main_class)
+    if pid:
+        discovered_pid = pid
+        break    # ← 任一命中就 return
+    time.sleep(0.3)
+```
+
+`_jps_find` 在 java 进程刚起来 (~200ms) 就能找到, 但 Spring Boot 启动到 listen 8049 需要
+1-2s。导致 `start()` 在 ~300ms 内 break return → 上层 `probe()` 立刻看到端口未 listen
+→ 误判 starting → driver_sync 算 failed → 触发 rollback → 同样 bug → 死循环。
+
+只要 spring_port 在的驱动, 切版本必触发。
+
+#### 修复
+改 start() 探测优先级 (`netflex-edge-gateway/app/services/driver_runtime.py`):
+
+```python
+deadline = time.monotonic() + 15.0   # 5s → 15s, Spring Boot 慢启动留余量
+while time.monotonic() < deadline:
+    if port:
+        # 优先: 端口 listen 且 psutil 能查 owner
+        pid = _port_owner_pid(port)
+        if pid: break
+        # 降级: 端口 listen 但 psutil 拿不到 owner → jps 兜底
+        if _port_listening(port):
+            jps_pid = _jps_find(main_class)
+            if jps_pid: break
+    else:
+        # 非 Spring Boot 驱动 (无 port) → jps 兜底
+        jps_pid = _jps_find(main_class)
+        if jps_pid: break
+    time.sleep(0.5)
+```
+
+核心: **有 spring_port 时必须等端口 listen 才视作成功**, jps 仅做无端口驱动的兜底。
+
+### 四、抢救动作 (SQL hack, 不入代码)
+
+死循环期间 driver_sync 把边缘 `driver` 表 cloud_driver_id 反复 rollback 回 v1.0.0,
+跟实际跑的 java (v1.0.2 classes) 状态错位。手工 SQL 同步:
+
+```sql
+-- edge MySQL
+UPDATE driver SET
+  cloud_driver_id=14, version='V1.0.2',
+  sha256='e5b1db87...',
+  lkg_cloud_driver_id=2, lkg_version='1.0.0', lkg_sha256='15173103...'
+WHERE name='udp_channel_machine';
+```
+
+注意 lkg_* 保持指向 v1.0.0 (避免 rollback 形成 v1.0.0 ↔ v1.0.2 拉锯)。
+
+平台 driver_targets 上次取消 v1.0.1 时把 v1.0.0 也连带 deactive 了 (UI bug), 同样手工恢复:
+```sql
+-- platform PG
+UPDATE driver_targets SET is_active=True, status='running' WHERE id=1;
+UPDATE driver_targets SET deleted_at=NOW() WHERE id=2;
+```
+
+### 五、影响文件
+
+#### 平台 repo (Netflex)
+| Type | Path |
+|---|---|
+| M | `app/utils/driver_xml.py` |
+| M | `app/models/driver.py` |
+| M | `app/routes/drivers.py` |
+| M | `app/__init__.py` (migration) |
+| M | `frontend/src/components/DeviceDetailDrawer.vue` |
+
+#### 边缘 repo (netflex-edge-gateway)
+| Type | Path |
+|---|---|
+| M | `app/services/driver_runtime.py` (timing fix) |
+
+#### 驱动包仓库 (二进制, 不入 git)
+- `uploads/drivers/udp_channel_machine-2-1.0.2.zip` (sha256 `e5b1db87...`)
+
+### 六、验证
+
+driver_sync 第一轮 (timing fix 后):
+```
+driver_sync: {'targets': 1, 'noop': 0, 'installed': 0, 'updated': 0,
+              'restarted': 1, 'rolled_back': 0, 'failed': 0}   ✅ 0 failed
+started pid=102 (port=8049)   ✅ start() 真等到 port listen 才 return
+```
+
+driver_params (v1.0.2):
+- 13 个 config + 1 个 telemetry, 全部 data_class 入库正确
+
+前端: 信道机抽屉设备参数 tab 显示分块 (📈 实时遥测 1 / ⚙️ 配置参数 13), CSS 正常。
+
+回滚场景 (切回 v1.0.0): timing fix 后 5-10s 内 java 切换, status 干净, 抽屉回到不分块
+(因 v1.0.0 字典无 data_class), 证明阶段 1 「按 active 版本读字典」也工作。
+
+### 七、未做 (TODO)
+
+1. **V_ZBBGJMX 下发功能独立立项** — 字典里 RW 但 5 层链路不通 (硬件协议 / 驱动 / 网关 / 平台 / 前端), 需厂商提供"参数写入"UDP 协议文档后启动
+2. **driver_xml.py driVersion normalize** — 实际入库的 `V1.0.2` 带前缀, 跟 `1.0.0` (老版无前缀) 不一致。同 Driver 历史版本号格式混杂, 后续如果做版本号比较需 normalize
+3. **driver_sync rollback 不回退 install_dir** — 只回退 record, 留 inconsistent state。本次 timing fix 后理论上不再触发 rollback, 但极端情况 (Java OOM 等) 仍会, 后续待修
+4. **CommLogPanel.vue** 用户工作区改动未提交, 跟本次无关, 用户自决
+
+### 八、Memory 更新指引 (给后续会话)
+
+- 新增 `feedback_repack_driver_zip.md`: 重打驱动包时必须 grep 全包写死路径 (start.sh / shutdown.sh / restart.sh / properties), 不只 XML
+- 新增 `feedback_driver_runtime_start_timing.md`: edge driver_runtime.start() 必须等 port listen 才 return (已修但记原理避免再翻车)
+- 新增 `todo_v_zbbgjmx_writeback.md`: 信道机 V_ZBBGJMX 下发独立立项, 需厂商协议
+- 更新 `g012_migration_lessons.md` 类似条目时关联本次 G-019/G-019.5
+

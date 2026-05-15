@@ -986,6 +986,15 @@ def _auto_migrate():
         ))
         db.session.commit()
 
+    # G-019.5 (2026-05-15): driver_params.data_class — XML 标记的参数形态分类
+    # (config/telemetry/status). 详情抽屉按此字段分块, 老驱动 XML 没填 → NULL.
+    if "data_class" not in dp_cols_s1:
+        db.session.execute(text(
+            "ALTER TABLE driver_params ADD COLUMN data_class VARCHAR(16)"
+        ))
+        db.session.commit()
+        print('[migrate] G-019.5: driver_params.data_class added')
+
     if not inspect(db.engine).has_table("health_rule_sets"):
         db.session.execute(text("""
             CREATE TABLE health_rule_sets (

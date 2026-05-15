@@ -321,29 +321,39 @@
                   </p>
                   <p v-else>无参数定义（未匹配到驱动或该驱动未定义参数）</p>
                 </div>
-                <div v-else class="param-table">
-                  <div class="param-head">
-                    <span>参数名</span>
-                    <span>参数码</span>
-                    <span>当前值</span>
-                    <span>单位</span>
-                    <span style="text-align:right">读写</span>
-                  </div>
-                  <div v-for="p in driverInfo.params" :key="p.param_code" class="param-row">
-                    <div class="param-cell name">{{ p.param_name || '—' }}</div>
-                    <div class="param-cell mono code">{{ p.param_code }}</div>
-                    <div class="param-cell mono value" :title="p.value_updated_at ? `更新于 ${formatISO(p.value_updated_at)}` : '未上报'">
-                      <span v-if="p.current_value != null" class="value-has">{{ p.current_value }}</span>
-                      <span v-else class="value-none">—</span>
+                <!-- G-019.5: 按 data_class 分块 (telemetry → config → 其他); 空 group 不渲染 -->
+                <template v-else>
+                  <section v-for="g in paramGroups" :key="g.key" class="param-group">
+                    <h4 class="param-group-title">
+                      <span class="param-group-icon">{{ g.icon }}</span>
+                      {{ g.label }}
+                      <span class="param-group-count">({{ g.items.length }})</span>
+                    </h4>
+                    <div class="param-table">
+                      <div class="param-head">
+                        <span>参数名</span>
+                        <span>参数码</span>
+                        <span>当前值</span>
+                        <span>单位</span>
+                        <span style="text-align:right">读写</span>
+                      </div>
+                      <div v-for="p in g.items" :key="p.param_code" class="param-row">
+                        <div class="param-cell name">{{ p.param_name || '—' }}</div>
+                        <div class="param-cell mono code">{{ p.param_code }}</div>
+                        <div class="param-cell mono value" :title="p.value_updated_at ? `更新于 ${formatISO(p.value_updated_at)}` : '未上报'">
+                          <span v-if="p.current_value != null" class="value-has">{{ p.current_value }}</span>
+                          <span v-else class="value-none">—</span>
+                        </div>
+                        <div class="param-cell unit">{{ p.unit || '—' }}</div>
+                        <div class="param-cell rw">
+                          <span class="rw-badge" :class="p.power_rw === 'RW' ? 'writable' : 'readonly'">
+                            {{ p.power_rw || 'R' }}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div class="param-cell unit">{{ p.unit || '—' }}</div>
-                    <div class="param-cell rw">
-                      <span class="rw-badge" :class="p.power_rw === 'RW' ? 'writable' : 'readonly'">
-                        {{ p.power_rw || 'R' }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                  </section>
+                </template>
               </div>
             </template>
 
@@ -454,6 +464,24 @@ const activeAlarmCount = computed(() => {
     const h = latest[a.code]
     return h && (h.status === 'pending' || h.status === 'processing')
   }).length
+})
+
+// G-019.5: 按 data_class 分块参数 (顺序: telemetry → config → 其他兜底)
+// 老驱动字典无 data_class → 全部归"其他"块; 不显示空组
+const paramGroups = computed(() => {
+  const params = driverInfo.value?.params || []
+  const groups = [
+    { key: 'telemetry', label: '实时遥测', icon: '📈', items: [] },
+    { key: 'config',    label: '配置参数', icon: '⚙️',  items: [] },
+    { key: 'other',     label: '其他参数', icon: '📋', items: [] },
+  ]
+  for (const p of params) {
+    const cls = p.data_class
+    if (cls === 'telemetry') groups[0].items.push(p)
+    else if (cls === 'config') groups[1].items.push(p)
+    else groups[2].items.push(p)  // status / null / 未识别 全归"其他"
+  }
+  return groups.filter(g => g.items.length > 0)
 })
 
 // 设备能力快查 (派生 productTypeInfo.capabilities)
@@ -753,6 +781,24 @@ function handleEdit() { emit('edit', props.device); emit('update:visible', false
 }
 
 /* Param table */
+/* G-019.5: 参数分组 */
+.param-group { margin-bottom: 18px; }
+.param-group:last-child { margin-bottom: 0; }
+.param-group-title {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600;
+  color: var(--text-2);
+  margin: 0 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-light);
+}
+.param-group-icon { font-size: 14px; }
+.param-group-count {
+  font-size: 12px; font-weight: normal;
+  color: var(--text-3);
+  margin-left: auto;
+}
+
 .param-table { width: 100%; }
 .param-head {
   display: grid;

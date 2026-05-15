@@ -28,8 +28,11 @@ logger = logging.getLogger(__name__)
 
 _DRIVE_FIELDS = ('name', 'code', 'uniqueKey', 'driVersion', 'port', 'driveType', 'description')
 _PARAM_FIELDS = ('paramName', 'paramCode', 'type', 'valType', 'valScope',
-                 'defValue', 'devType', 'paramNuit', 'sortNum', 'powerRW')
+                 'defValue', 'devType', 'paramNuit', 'sortNum', 'powerRW',
+                 'dataClass')   # G-019.5: 数据形态分类 config/telemetry/status, 未填视为 None
 _ALARM_FIELDS = ('alarmName', 'alarmCode')
+
+_VALID_DATA_CLASSES = ('config', 'telemetry', 'status')
 
 
 def _text(el, tag):
@@ -101,6 +104,9 @@ def parse_device_xml(xml_path: str) -> dict:
             entry['is_health_metric'] = _bool_text(p, 'healthMetric')
             entry['is_common_metric'] = _bool_text(p, 'isCommonMetric')
             entry['health_default_thresholds'] = _param_health_thresholds(p)
+            # G-019.5: dataClass 校验, 非法值视为缺失 (老驱动 XML 没这字段 → None)
+            dc = entry.get('dataClass') or ''
+            entry['dataClass'] = dc if dc in _VALID_DATA_CLASSES else None
             params.append(entry)
 
     alarms = []

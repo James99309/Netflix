@@ -151,6 +151,10 @@ class DriverParam(db.Model):
     is_common_metric = db.Column(db.Boolean, nullable=False, default=False)
     health_default_thresholds = db.Column(db.JSON, nullable=True)
 
+    # G-019.5: 数据形态分类 (config/telemetry/status) — XML 标记, 老驱动为 NULL 兜底
+    # 用途: 详情抽屉分块 / 未来时序库写入策略 / 健康度算法选择
+    data_class = db.Column(db.String(16), nullable=True)
+
     __table_args__ = (
         db.UniqueConstraint('driver_version_id', 'param_code', name='uq_driver_param_version'),
     )
@@ -168,6 +172,7 @@ class DriverParam(db.Model):
             'is_health_metric': bool(self.is_health_metric),
             'is_common_metric': bool(self.is_common_metric),
             'health_default_thresholds': self.health_default_thresholds or None,
+            'data_class': self.data_class,
         }
 
 
