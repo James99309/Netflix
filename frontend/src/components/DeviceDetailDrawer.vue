@@ -215,8 +215,34 @@
             <!-- ==================== Tab 2: 驱动基本信息 ==================== -->
             <template #driver>
               <div class="tab-scroll">
+                <!-- 顶部状态条: active_target 状态非 running 时提醒 -->
+                <div v-if="driverInfo?.active_target?.status === 'stopped'"
+                     class="dict-banner warning">
+                  ⚠️ 驱动已停止，参数值可能未实时更新
+                </div>
+                <div v-else-if="driverInfo?.active_target?.status === 'failed'"
+                     class="dict-banner error">
+                  ⚠️ 驱动启动失败：{{ driverInfo?.active_target?.last_error || '原因未知' }}
+                </div>
+                <div v-else-if="driverInfo?.dict_source === 'fallback_product_type'"
+                     class="dict-banner info">
+                  ℹ️ 字典来自产品库手动绑定，未匹配到该网关的激活驱动
+                </div>
+
                 <div class="empty-inline" v-if="!driverInfo?.driver">
                   <p v-if="loading">加载中…</p>
+                  <p v-else-if="driverInfo?.dict_source_reason === 'device_no_gateway'">
+                    设备未绑定网关，请先在设备管理中分配网关
+                  </p>
+                  <p v-else-if="driverInfo?.dict_source_reason === 'no_product_type'">
+                    设备未设置产品类型
+                  </p>
+                  <p v-else-if="driverInfo?.dict_source_reason === 'no_active_target'">
+                    该网关未激活「{{ driverInfo?.matched_model || device?.product_model || '?' }}」类型的驱动
+                  </p>
+                  <p v-else-if="driverInfo?.dict_source_reason === 'not_driver_managed'">
+                    该设备通过手动方式管理，无驱动字典
+                  </p>
                   <p v-else>未匹配到驱动。设备型号「{{ driverInfo?.matched_model || device?.product_model || '未知' }}」未在任何驱动的支持机型列表中。</p>
                 </div>
                 <section v-else class="detail-section">
@@ -272,8 +298,27 @@
             <!-- ==================== Tab 3: 设备参数 ==================== -->
             <template #params>
               <div class="tab-scroll">
+                <!-- 顶部状态条复用驱动 tab 的状态提示 -->
+                <div v-if="driverInfo?.active_target?.status === 'stopped'"
+                     class="dict-banner warning">
+                  ⚠️ 驱动已停止，参数值可能未实时更新
+                </div>
+                <div v-else-if="driverInfo?.active_target?.status === 'failed'"
+                     class="dict-banner error">
+                  ⚠️ 驱动启动失败
+                </div>
+
                 <div class="empty-inline" v-if="!driverInfo?.params?.length">
                   <p v-if="loading">加载中…</p>
+                  <p v-else-if="driverInfo?.dict_source_reason === 'no_active_target'">
+                    该网关未激活对应驱动，无参数字典
+                  </p>
+                  <p v-else-if="driverInfo?.dict_source_reason === 'device_no_gateway'">
+                    设备未绑定网关
+                  </p>
+                  <p v-else-if="driverInfo?.dict_source_reason === 'not_driver_managed'">
+                    该设备通过手动方式管理，无参数字典
+                  </p>
                   <p v-else>无参数定义（未匹配到驱动或该驱动未定义参数）</p>
                 </div>
                 <div v-else class="param-table">
@@ -617,6 +662,30 @@ function handleEdit() { emit('edit', props.device); emit('update:visible', false
   overflow-y: auto;
   padding: 12px 24px 20px;
   min-height: 0;
+}
+
+/* 字典状态条 (active_target 状态 / fallback 来源提示) */
+.dict-banner {
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-bottom: 12px;
+  border-left: 3px solid transparent;
+}
+.dict-banner.warning {
+  background: #fff7e6;
+  border-left-color: #faad14;
+  color: #ad6800;
+}
+.dict-banner.error {
+  background: #fff1f0;
+  border-left-color: #f5222d;
+  color: #a8071a;
+}
+.dict-banner.info {
+  background: #e6f4ff;
+  border-left-color: #1677ff;
+  color: #003a8c;
 }
 
 /* Sections */

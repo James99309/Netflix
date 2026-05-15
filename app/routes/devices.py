@@ -1237,25 +1237,25 @@ def upsert_device_params_by_code(code):
 def device_driver_info(did):
     d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first_or_404()
 
-    # Resolve product model → find driver whose device_models JSON contains this model
+    # Resolve product model — 同时仍用 model 作 matched_model 字段输出, 让前端兜底文案能引用
     model = None
     if d.device_type_id:
         pt = ProductType.query.get(d.device_type_id)
         if pt:
             model = pt.model or pt.name
 
-    driver = None
+    # 字典选取按"设备所属网关的 active 版本", 不再按 uploaded_at desc (与边缘 JVM 解耦的旧行为)
+    # 详细设计 ref: ~/.claude/plans/zany-bouncing-widget.md
+    from app.services.driver_resolver import (
+        resolve_active_driver_version, summarize_active_target,
+    )
+    driver, dict_source, active_target = resolve_active_driver_version(d)
+
     params_def = []
     alarms_def = []
-    if model:
-        # Latest non-deleted DriverVersion whose device_models array contains `model`.
-        versions = DriverVersion.query.filter(DriverVersion.deleted_at.is_(None)) \
-            .order_by(DriverVersion.uploaded_at.desc()).all()
-        matched = next((v for v in versions if (v.device_models or []) and model in v.device_models), None)
-        if matched:
-            driver = matched
-            params_def = DriverParam.query.filter_by(driver_version_id=matched.id).all()
-            alarms_def = DriverAlarmCode.query.filter_by(driver_version_id=matched.id).all()
+    if driver:
+        params_def = DriverParam.query.filter_by(driver_version_id=driver.id).all()
+        alarms_def = DriverAlarmCode.query.filter_by(driver_version_id=driver.id).all()
 
     # Current values for this device (keyed by param_code)
     pvs = {pv.param_code: pv for pv in DeviceParamValue.query.filter_by(device_id=d.id).all()}
@@ -1308,9 +1308,18 @@ def device_driver_info(did):
         d_['value_updated_at'] = pv.updated_at.isoformat() if pv and pv.updated_at else None
         params_out.append(d_)
 
+    # dict_source 拆为 source + reason 两段 (none:xxx → source=none, reason=xxx)
+    if dict_source.startswith('none:'):
+        ds, dr = 'none', dict_source.split(':', 1)[1]
+    else:
+        ds, dr = dict_source, None
+
     return jsonify({
         'device_id': d.id,
         'matched_model': model,
+        'dict_source': ds,
+        'dict_source_reason': dr,
+        'active_target': summarize_active_target(active_target),
         'driver': driver_out,
         'params': params_out,
         'alarms': [a.to_dict() for a in alarms_def],

@@ -96,21 +96,23 @@ def _device_or_404(device_id):
 
 
 def _metrics_for_device(dev):
-    """返回 list[dict]: 优先真驱动 (is_health_metric OR is_common_metric), 缺失则 fallback."""
+    """返回 list[dict]: 优先按"设备所属网关 active 版本"取字典 (is_health_metric OR is_common_metric), 缺失则 fallback。"""
+    from app.services.driver_resolver import resolve_active_driver_version
+    version, _, _ = resolve_active_driver_version(dev)
+    if version:
+        params = (DriverParam.query
+                  .filter(DriverParam.driver_version_id == version.id)
+                  .filter((DriverParam.is_health_metric.is_(True))
+                          | (DriverParam.is_common_metric.is_(True)))
+                  .order_by(DriverParam.is_common_metric.desc(),
+                            DriverParam.is_health_metric.desc(),
+                            DriverParam.id.asc())
+                  .all())
+        if params:
+            return [p.to_dict() for p in params]
+    # fallback by product_type name
     if dev.device_type_id:
         pt = ProductType.query.get(dev.device_type_id)
-        if pt and pt.driver_version_id:
-            params = (DriverParam.query
-                      .filter(DriverParam.driver_version_id == pt.driver_version_id)
-                      .filter((DriverParam.is_health_metric.is_(True))
-                              | (DriverParam.is_common_metric.is_(True)))
-                      .order_by(DriverParam.is_common_metric.desc(),
-                                DriverParam.is_health_metric.desc(),
-                                DriverParam.id.asc())
-                      .all())
-            if params:
-                return [p.to_dict() for p in params]
-        # fallback by product_type name
         if pt:
             fb = _FALLBACK_BY_TYPE.get(pt.product_type)
             if fb:
@@ -125,13 +127,10 @@ def list_metrics(device_id):
     if err: return err
     metrics = _metrics_for_device(dev)
     # source 标识: 让前端知道是真驱动还是 fallback (debug / 提示用户去产品库配置)
-    source = 'driver'
-    if dev.device_type_id:
-        pt = ProductType.query.get(dev.device_type_id)
-        if not pt or not pt.driver_version_id:
-            source = 'fallback'
-        elif not DriverParam.query.filter_by(driver_version_id=pt.driver_version_id).first():
-            source = 'fallback'
+    from app.services.driver_resolver import resolve_active_driver_version
+    _v, _ds, _ = resolve_active_driver_version(dev)
+    if _v and DriverParam.query.filter_by(driver_version_id=_v.id).first():
+        source = 'driver'
     else:
         source = 'fallback'
     return jsonify({

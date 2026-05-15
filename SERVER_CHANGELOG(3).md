@@ -293,3 +293,107 @@ PATCH/DELETE → 写 mirror + 异步透传到 sa.last_used_ip:5000
   - `feedback_windows_tmp_edit_path.md` Edit tool D:\tmp 与 bash /tmp 不一致
   - `feedback_sqlalchemy_text_json.md`(已存在)
   - 新需补 `feedback_python_local_scope_import.md`:函数内 local import 让全局变量被识为 local
+
+---
+
+## G-019 驱动字典与运行时一致性改造 (读取层切换)
+
+时间: 2026-05-15
+
+### 背景
+
+设备详情抽屉「驱动基本信息 / 设备参数」tab 显示的字典与边缘 JVM 实际运行版本**完全解耦**:
+
+- `devices.py:1252-1257` 旧逻辑按 `DriverVersion.uploaded_at DESC` 取第一个 `device_models` 匹配的版本作为字典
+- 边缘 JVM 实际跑哪版由 `DriverTarget.is_active=True` 决定
+- 二者在代码里**无任何关联**
+
+后果:
+1. 上传新版本立即影响所有展示 (即使没指派/启用) — 用户"上传 → 指派 → 启用"的心智模型与实际行为不符
+2. 多网关并存时, 全平台按"最新上传"那一套字典, A 网关跑 v1.0.0 但抽屉显示 v1.0.1 字典 → 字典/数据错位
+3. 未来若改 paramCode/unit, 新字典 + 旧 JVM 会导致显示语义错乱 (高严重度)
+4. 字典回滚只能靠"软删新版本"hack, 破坏 `driver_params` 历史
+
+### 改造 (读取层切换)
+
+**只动 4 处读取**, schema/写入路径不变。`driver_params` 表保持作为 XML 解析的只读快照。
+
+#### 新增 `app/services/driver_resolver.py`
+
+`resolve_active_driver_version(device)` 返回 `(DriverVersion | None, dict_source, DriverTarget | None)`。
+
+resolve 优先级:
+1. **capabilities 短路** — 设备 `product_type.capabilities` 不含 `driver_managed`/`remote_control` → 返 `none:not_driver_managed` (天线/信标/合路器等 manual_managed 设备不该查字典)
+2. **Feature flag** — 环境变量 `DRIVER_DICT_BY_ACTIVE=0` 时走旧 `uploaded_at desc` 逻辑, 灰度回退用
+3. **gateway + device_models 匹配** — 遍历 `DriverTarget(edge_sa_id=device.gateway_id, is_active=True)`, 按 `DriverVersion.device_models` 包含本设备型号匹配
+4. **fallback** — 退回 `product_type.driver_version_id` (管理员手动绑定的兜底)
+5. **none + reason** — 全部失败返回 `none:<reason>`, reason 取值: `device_no_gateway / no_product_type / no_active_target / not_driver_managed / version_deleted`
+
+#### 改 `app/routes/devices.py:1235-1322` 详情接口
+
+旧 uploaded_at 选取改为调 `resolve_active_driver_version()`。返回 JSON 新增字段:
+- `dict_source`: `active_target / fallback_product_type / legacy_uploaded_at / none`
+- `dict_source_reason`: 仅 `none` 时填具体 reason 给前端兜底文案
+- `active_target`: 网关名/版本/JVM status 摘要
+
+#### 改 `app/routes/telemetry.py:_metrics_for_device`
+
+旧 `pt.driver_version_id` 改为 `resolve_active_driver_version(dev).id`。fallback 链路保留。
+
+#### 改前端 `DeviceDetailDrawer.vue`
+
+驱动/参数 tab 加 5 种兜底文案 (按 `dict_source_reason` 分支):
+- `device_no_gateway`: 设备未绑定网关
+- `no_product_type`: 设备未设置产品类型
+- `no_active_target`: 该网关未激活「型号」类型的驱动
+- `not_driver_managed`: 该设备通过手动方式管理, 无驱动字典
+- `version_deleted`: 当前激活的驱动版本异常
+
+加 `.dict-banner` (warning / error / info 三色) 用于 active_target 状态非 running 或 fallback 来源提示。
+
+### 关键设计决策
+
+- **不动产品型号维度字典查询**: `alarm_rule_templates.py / health.py / drivers.py:782,937` 共 3 处保持 `product_type.driver_version_id` 不变 — 它们语义是"规则编辑基准 / 仓库管理", 跨设备跨网关, 按 product_type 维度选字典是对的
+- **不动写入路径**: `driver_params` 仍在上传 .driver 包时全量解析入库 (保留版本历史方便回溯)
+- **「指派」和「激活」语义拆分**: 阶段 2 单独做, 本次保留现有 `slot_assign` 行为
+
+### 影响文件
+
+| Type | Path |
+|---|---|
+| A | `app/services/driver_resolver.py` |
+| M | `app/routes/devices.py` |
+| M | `app/routes/telemetry.py` |
+| M | `frontend/src/components/DeviceDetailDrawer.vue` |
+
+### 验证
+
+Resolver 函数级 (容器 Python shell):
+
+| 设备 | 期望 | 实际 |
+|---|---|---|
+| 10835 信道机 (gateway=6, v1.0.0 active) | active_target | ✅ active_target / 1.0.0 / running |
+| 10837 测试待确认对讲机 (gateway NULL) | device_no_gateway | ✅ none:device_no_gateway |
+| 10844 天线 (manual_managed) | not_driver_managed | ✅ none:not_driver_managed (短路保护) |
+| 10850 近端机 (网关无近端机驱动) | no_active_target | ✅ none:no_active_target |
+
+端到端 (浏览器抽屉):
+- 信道机抽屉驱动/参数 tab 正常显示 v1.0.0 字典 ✓
+- 天线抽屉无驱动/参数 tab (capabilities 控制) ✓
+- 近端机 10850 显示新兜底文案 ✓
+
+### 踩坑
+
+`summarize_active_target` 字段名猜错: `ServiceAccount.username` 实际是 `name`, 部署后接口 500。原因: sanity 只测了 `resolve_active_driver_version` 函数, 漏测 summarize 链路。**教训**: sanity 必须走完整接口 (curl), 不能只调内部函数。
+
+### Plan 文件
+
+`~/.claude/plans/zany-bouncing-widget.md` (本次阶段 1; 阶段 2-4 后续单独 plan)
+
+### 后续 (本次不做)
+
+- 阶段 2: 「指派」(staged) vs 「激活」(active) API 语义拆分
+- 阶段 3: 驱动库 / 网关下驱动列表 UI 优化 (生效徽章 / 范围展示)
+- 阶段 4: `comm_logs.effective_version_id` 加列 (日志版本溯源)
+- 信道机 1.0.0→1.0.1: 14 个参数加 `dataClass` (config/telemetry) — 阶段 1 完成后下一步
+- 网关侧 `driver_param` 死表 (只写不读) 清理 — 单独 sprint
