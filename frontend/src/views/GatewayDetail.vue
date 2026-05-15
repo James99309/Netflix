@@ -238,13 +238,58 @@
                       class="ctrl ctrl-sm ctrl-ghost" @click="retryTarget(t)" title="重新装机">
                 <RotateCcw :size="12" /> 重试
               </button>
-              <button class="ctrl ctrl-sm ctrl-danger" @click="unassignTarget(t)" title="取消指派">
-                <Trash2 :size="12" /> 取消
+              <button class="ctrl ctrl-sm ctrl-warn" @click="unassignTarget(t)"
+                      title="暂停 (保留指派历史, 可后续重新激活)">
+                <PauseCircle :size="12" /> 暂停
               </button>
             </td>
           </tr>
         </tbody>
       </table>
+
+      <!-- G-020 阶 2: 已停用历史 (含 staged 草稿 + 暂停的版本) -->
+      <div v-if="historyTargets.length > 0" class="history-section">
+        <button class="history-toggle" @click="historyExpanded = !historyExpanded">
+          <ChevronDown v-if="historyExpanded" :size="14" />
+          <ChevronRight v-else :size="14" />
+          <span>已停用历史</span>
+          <span class="history-count">({{ historyTargets.length }})</span>
+        </button>
+        <table v-if="historyExpanded" class="t history-table">
+          <thead>
+            <tr>
+              <th class="col-idx">#</th>
+              <th>类型</th>
+              <th>驱动</th>
+              <th>版本</th>
+              <th>状态</th>
+              <th>停用时间</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(h, i) in historyTargets" :key="h.id" class="history-row">
+              <td class="col-idx mono">{{ i + 1 }}</td>
+              <td>{{ h.type_name }}</td>
+              <td class="col-name">{{ h.driver_name }}</td>
+              <td class="mono">{{ fmtVer(h.version) }}</td>
+              <td>
+                <span v-if="h.status === 'staged'" class="badge badge-muted">草稿</span>
+                <span v-else class="badge badge-muted">已停用</span>
+              </td>
+              <td class="muted">{{ fmtTime(h.deactivated_at) || (h.status === 'staged' ? '从未启用' : '—') }}</td>
+              <td class="col-ops">
+                <button class="ctrl ctrl-sm ctrl-primary" @click="activateHistory(h)" title="激活此版本">
+                  <Zap :size="12" /> 激活
+                </button>
+                <button class="ctrl ctrl-sm ctrl-danger" @click="removeHistory(h)" title="永久删除此指派记录">
+                  <Trash2 :size="12" /> 删除
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <!-- Tab: 通信日志 -->
@@ -338,11 +383,28 @@
               </div>
             </div>
           </div>
+
+          <!-- G-020 阶 2: 立即启用开关 -->
+          <div class="field activate-toggle">
+            <label class="checkbox-line">
+              <input type="checkbox" v-model="assignActivateNow" />
+              <span class="checkbox-text">
+                立即启用
+                <span class="muted-tip-inline">
+                  {{ assignActivateNow
+                    ? '勾选: 提交后立即生效, 旧版本自动暂停'
+                    : '不勾选: 仅存为草稿, 不影响当前运行的驱动 (可后续在历史区激活)' }}
+                </span>
+              </span>
+            </label>
+          </div>
         </div>
         <div class="dialog-footer">
           <button class="ctrl ctrl-ghost" @click="assignDialog.visible = false">取消</button>
           <button class="ctrl ctrl-primary" :disabled="!canAssign" @click="submitAssign">
-            {{ assignDialog.mode === 'new' ? '指派' : '切换版本' }}
+            {{ assignDialog.mode === 'new'
+              ? (assignActivateNow ? '指派并启用' : '仅指派 (草稿)')
+              : (assignActivateNow ? '切换版本' : '加入草稿') }}
           </button>
         </div>
       </div>
@@ -354,7 +416,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
-import { RotateCcw, Power, PowerOff, RefreshCw, Plus, X, GitBranch, Trash2, Copy, Play, Square } from 'lucide-vue-next'
+import { RotateCcw, Power, PowerOff, RefreshCw, Plus, X, GitBranch, Trash2, Copy, Play, Square, PauseCircle, ChevronDown, ChevronRight, Zap } from 'lucide-vue-next'
 import { gatewayRuntimeStatus, gatewayStatusLabel, gatewayStatusClass } from '../utils/gatewayStatus'
 import GatewayStatusHelp from '../components/GatewayStatusHelp.vue'
 import CommLogPanel from '../components/CommLogPanel.vue'
@@ -368,6 +430,11 @@ const loading = ref(true)
 const gateway = ref(null)
 const projects = ref([])
 const allDrivers = ref([])  // 所有可选的驱动(从 /api/drivers 拉)
+// G-020 阶 2: 槽位历史 — { [type_id]: HistoryTarget[] } (过滤掉 is_active 那行)
+const historyByType = ref({})
+const historyExpanded = ref(false)
+// G-020 阶 2: 指派弹窗"立即启用"开关 (默认勾选 = 现有行为, 不勾创建 staged 草稿)
+const assignActivateNow = ref(true)
 const pairingCode = ref(null)  // 若为 pending 态 SA, 这里存活动/过期的配对码
 const thresholds = reactive({
   heartbeat_period_sec: 3,
@@ -530,6 +597,24 @@ async function reload(silent = false) {
       })
     })
     allDrivers.value = flat
+
+    // G-020 阶 2: 拉每个驱动类型的 slot history (含 staged / 已停用)
+    // type_id 来源: active targets + allDrivers 涵盖该网关曾经/可能指派的所有类型
+    const typeIds = new Set()
+    ;(gateway.value?.targets || []).forEach(t => typeIds.add(t.type_id))
+    flat.forEach(d => typeIds.add(d.type_id))
+    const histPromises = Array.from(typeIds).map(typeId =>
+      api.get(`/api/edges/${saId.value}/slots/${typeId}/history`)
+         .catch(() => ({ items: [] }))
+         .then(res => ({ typeId, items: res?.items || [] }))
+    )
+    const histResults = await Promise.all(histPromises)
+    const byType = {}
+    histResults.forEach(({ typeId, items }) => {
+      // 过滤 is_active 的行 (那条已经在 gateway.targets 里, 别重复)
+      byType[typeId] = items.filter(t => !t.is_active)
+    })
+    historyByType.value = byType
   } catch (e) {
     console.error('reload gateway failed', e)
     gateway.value = null
@@ -553,6 +638,7 @@ async function toggleEnabled(enabled) {
 
 // 打开指派弹窗 (new 模式从空开始; switch 模式锁定 type+driver 换版本)
 function openAssignDialog(target = null) {
+  assignActivateNow.value = true   // G-020 阶 2: 每次打开默认勾选"立即启用"
   if (target) {
     assignDialog.mode = 'switch'
     assignDialog.typeId = target.type_id
@@ -662,12 +748,22 @@ const canAssign = computed(() =>
 
 async function submitAssign() {
   if (!canAssign.value) return
-  const slug = assignDialog.typeSlug
   try {
-    await api.put(`/api/edges/${saId.value}/targets/${encodeURIComponent(slug)}`, {
-      desired_driver_id: assignDialog.versionId,
-      driver_id: assignDialog.driverId,
-    })
+    if (assignActivateNow.value) {
+      // G-020 阶 2: 立即启用 = 现有 PUT 兼容层 (旧 active 自动 deactivate, 新行 active)
+      const slug = assignDialog.typeSlug
+      await api.put(`/api/edges/${saId.value}/targets/${encodeURIComponent(slug)}`, {
+        desired_driver_id: assignDialog.versionId,
+        driver_id: assignDialog.driverId,
+      })
+    } else {
+      // G-020 阶 2: 仅指派 (staged 草稿) = slot_assign + activate=false
+      await api.post(`/api/edges/${saId.value}/slots/${assignDialog.typeId}/assign`, {
+        driver_id: assignDialog.driverId,
+        version_id: assignDialog.versionId,
+        activate: false,
+      })
+    }
     assignDialog.visible = false
     await reload()
   } catch (e) {
@@ -705,12 +801,58 @@ async function driverAction(t, action) {
 }
 
 async function unassignTarget(t) {
-  if (!confirm(`确定取消指派驱动 "${t.driver_name}" 吗？\n网关下次同步时会自动停止并卸载该驱动。`)) return
+  // G-020 阶 2: "取消" → "暂停", 语义保留为 deactivate (不删历史)
+  const msg = `确定要暂停驱动「${t.driver_display_name || t.driver_name}」吗？\n\n暂停后：\n• 该版本指派关系保留在历史中，可随时重新激活\n• 边缘网关将在下次同步时停止该驱动 JVM\n• 该槽位变为「未指派」状态`
+  if (!confirm(msg)) return
   try {
     await api.delete(`/api/edges/${saId.value}/targets/${encodeURIComponent(t.driver_name)}`)
     await reload()
   } catch (e) {
-    alert(`取消指派失败：${e.message || '未知错误'}`)
+    alert(`暂停失败：${e.message || '未知错误'}`)
+  }
+}
+
+// G-020 阶 2: 历史区相关
+const typeIdToName = computed(() => {
+  const map = {}
+  allDrivers.value.forEach(d => { map[d.type_id] = d.type_name })
+  return map
+})
+
+const historyTargets = computed(() => {
+  const all = []
+  Object.entries(historyByType.value).forEach(([typeId, items]) => {
+    items.forEach(t => {
+      all.push({
+        ...t,
+        type_id: Number(typeId),
+        type_name: typeIdToName.value[Number(typeId)] || '—',
+      })
+    })
+  })
+  return all.sort((a, b) => {
+    const ta = a.deactivated_at ? new Date(a.deactivated_at).getTime() : 0
+    const tb = b.deactivated_at ? new Date(b.deactivated_at).getTime() : 0
+    return tb - ta
+  })
+})
+
+async function activateHistory(t) {
+  try {
+    await api.post(`/api/edges/${saId.value}/slots/${t.type_id}/activate/${t.id}`)
+    await reload()
+  } catch (e) {
+    alert(`激活失败：${e.message || '未知错误'}`)
+  }
+}
+
+async function removeHistory(t) {
+  if (!confirm(`确定要永久删除指派记录「${t.driver_name} ${fmtVer(t.version)}」吗？\n\n删除后:\n• 该指派记录从历史中消失 (软删, 不可在 UI 恢复)\n• 若该版本驱动文件还要用, 可重新「指派新驱动」`)) return
+  try {
+    await api.delete(`/api/edges/${saId.value}/slots/${t.type_id}/targets/${t.id}`)
+    await reload()
+  } catch (e) {
+    alert(`删除失败：${e.message || '未知错误'}`)
   }
 }
 
@@ -1036,6 +1178,47 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer) })
 .ctrl-danger:hover:not(:disabled) {
   background: rgba(239, 68, 68, 0.08);
   border-color: #ef4444;
+}
+.ctrl-warn {
+  color: #d97706;
+}
+.ctrl-warn:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: #f59e0b;
+}
+
+/* G-020 阶 2: 历史区 */
+.history-section {
+  margin-top: 20px;
+  border-top: 1px dashed var(--border-light);
+  padding-top: 12px;
+}
+.history-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: none; border: none; cursor: pointer;
+  font-size: 13px; color: var(--text-2); font-weight: 500;
+  padding: 4px 8px; border-radius: 4px;
+}
+.history-toggle:hover { background: var(--surface-hover); color: var(--text-1); }
+.history-count { color: var(--text-3); font-weight: normal; }
+.history-table { margin-top: 8px; }
+.history-row td { background: rgba(0, 0, 0, 0.015); }
+.history-row .col-name { color: var(--text-2); }
+
+/* G-020 阶 2: 指派弹窗"立即启用"开关 */
+.activate-toggle { padding-top: 8px; border-top: 1px dashed var(--border-light); }
+.checkbox-line {
+  display: flex; align-items: flex-start; gap: 8px;
+  cursor: pointer; padding: 4px;
+}
+.checkbox-line input[type="checkbox"] {
+  margin-top: 3px; flex-shrink: 0;
+  width: 14px; height: 14px; cursor: pointer;
+}
+.checkbox-text { font-size: 13px; color: var(--text-1); }
+.muted-tip-inline {
+  display: block; font-size: 12px; color: var(--text-3);
+  font-weight: normal; margin-top: 3px; line-height: 1.5;
 }
 
 /* Dialog */

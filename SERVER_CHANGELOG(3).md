@@ -590,3 +590,174 @@ driver_params (v1.0.2):
 - 新增 `todo_v_zbbgjmx_writeback.md`: 信道机 V_ZBBGJMX 下发独立立项, 需厂商协议
 - 更新 `g012_migration_lessons.md` 类似条目时关联本次 G-019/G-019.5
 
+
+---
+
+## G-020 「指派」vs「激活」语义拆分 + 历史版本管理 UI
+
+时间: 2026-05-15
+
+接续 G-019.5 暴露的 UX bug — 用户点「取消」v1.0.1 把 v1.0.0 也连带 deactive, 列表空白, 抢救要手工 SQL。根因: 前端「取消」按钮调兼容层只 deactivate 不删历史, 但列表过滤 `is_active=true`, 已停用历史不可见。后端**已有** `slot_history / slot_activate / slot_remove` 等细粒度 API, 前端没接。本次主要做前端 UI 重构 + 后端 slot_assign 加 `activate` 参数。
+
+### 一、状态机定义
+
+```
+[unassigned]   未指派 (槽位空)
+     │
+     │ 「指派新驱动」+ 立即启用
+     ▼
+[staged]       已指派但未激活 — is_active=False, status='staged'
+     │ ▲                          (本次新加状态, 现有 schema 已支持)
+     │ │ 「暂停」
+     │ │
+     │ │ 「激活」
+     ▼ │
+[active]       生效中 — is_active=True
+     │   status: pending → installing → running
+     │
+     │ 「删除」
+     ▼
+[deleted]      deleted_at IS NOT NULL (软删不可见)
+```
+
+每个 `(edge_sa_id, type_id)` 任一时刻最多 1 行 `is_active=True`。staged + deleted 行可并存。
+
+### 二、后端改动 (1 文件, ~10 行)
+
+#### `app/routes/drivers.py:slot_assign` 加 `activate` 参数
+
+```python
+data = request.get_json(silent=True) or {}
+driver_id = data.get('driver_id')
+version_id = data.get('version_id')
+activate = data.get('activate', True)   # 默认 True 保持向后兼容
+
+# 仅 activate=True 时降级旧 active
+if activate:
+    old_active = _active_target(...)
+    if old_active and old_active.version_id != version_id:
+        old_active.is_active = False
+        old_active.deactivated_at = now
+
+# 新建/复用行时
+new_row.is_active = activate
+new_row.status = 'pending' if activate else 'staged'
+new_row.activated_at = now if activate else None
+```
+
+**向后兼容**: 现有调用方不传 `activate` 字段, 默认 True, 行为不变。
+
+### 三、前端改动 (1 文件, 大改)
+
+#### `frontend/src/views/GatewayDetail.vue`
+
+**1. 数据层 (reload 函数)**
+
+新增对每个 type_id 调 `GET /api/edges/<sa>/slots/<type_id>/history`, 维护 `historyByType: { [type_id]: HistoryTarget[] }` (过滤掉 is_active=true 那行避免重复)。
+
+type_id 集合 = `gateway.targets` 的 type_id ∪ `allDrivers` 的 type_id (覆盖"暂停所有→槽位空但有历史"的场景)。
+
+**2. UI 结构: 表格 + 折叠历史区**
+
+```
+[+ 指派新驱动]
+
+┌── 当前生效驱动表格 (gateway.targets) ──┐
+│ # | 类型 | 驱动 | 版本 | 状态 | 操作    │
+│ 1 | 信道机 | Mark1000 MAX | V1.0.2 | ●运行中 │
+│                    [启动][停止][重启][换版本][暂停] │
+└──────────────────────────────────────┘
+
+▶ 已停用历史 (1)   ← 默认折叠
+
+  展开后表格:
+  ┌────────────────────────────────────────────┐
+  │ # | 类型 | 驱动 | 版本 | 状态 | 停用时间 | 操作 │
+  │ 1 | 信道机 | udp_channel_machine | 1.0.0 | 已停用 │
+  │              | 2026-05-15 06:30        [激活][删除] │
+  └────────────────────────────────────────────┘
+```
+
+**3. 操作按钮语义重新映射**
+
+| 按钮 | 语义 | API |
+|---|---|---|
+| 启动 / 停止 / 重启 | JVM 进程级控制 (active 不变) | 现有 `targets/<slug>/start\|stop\|restart` (不动) |
+| 换版本 | 切换 active 到另一版本 (旧 active 自动暂停) | 现有兼容层 PUT (不动) |
+| **暂停** (原"取消") | deactivate 当前 active, 保留指派记录, 边缘 sync 后停 JVM | 现有兼容层 `DELETE /targets/<slug>` (语义不变, 仅文案+按钮颜色改) |
+| **激活** (新) | 把某个 staged/已停用记录重新设为 active | 现有 `POST /slots/<type>/activate/<id>` |
+| **删除** (新) | 永久删除历史记录 (软删 deleted_at) | 现有 `DELETE /slots/<type>/targets/<id>` |
+
+**4. 指派弹窗加「立即启用」开关**
+
+```
+┌─ 指派新驱动 ──────────────────┐
+│ ① 驱动类型: [信道机 ▾]         │
+│ ② 驱动:    [Mark1000 MAX ▾]    │
+│ ③ 版本:    [V1.0.2 ▾]          │
+│                              │
+│ ────────────────             │
+│ ☑ 立即启用                    │
+│   勾选: 提交后立即生效, 旧版本自动暂停  │
+│                              │
+│            [取消] [指派并启用] │
+└──────────────────────────────┘
+```
+
+按钮文案根据开关动态:
+- 勾选: "指派并启用" / "切换版本"
+- 不勾选: "仅指派 (草稿)" / "加入草稿"
+
+submitAssign 根据开关分支:
+- 勾选 → 走 PUT 兼容层 (现有行为)
+- 不勾选 → POST `slot_assign` + `activate: false` (走 staged 路径)
+
+### 四、UX 改进点
+
+- 「取消」→「**暂停**」: 按钮颜色 danger 红色 → warn 黄色, 文案更准 (不删历史)
+- 二次确认对话框文案明确分 3 条:
+  - 此版本保留在历史中, 可重新激活
+  - 边缘网关将停止该驱动 JVM
+  - 槽位变为"未指派"状态
+- 历史区折叠默认收起, 避免页面太长
+- 历史行带【已停用】/【草稿】徽章, 区分场景
+
+### 五、影响文件
+
+| Type | Path | 改动 |
+|---|---|---|
+| M | `app/routes/drivers.py` | slot_assign 加 `activate` 参数 (~15 行) |
+| M | `frontend/src/views/GatewayDetail.vue` | 历史区 + 弹窗开关 + 暂停文案 + CSS (~200 行) |
+
+### 六、验证 (用户验收通过)
+
+| # | 场景 | 通过 |
+|---|---|---|
+| 1 | 表格 + 折叠历史区双显示 | ✓ |
+| 2 | 展开历史区显示 v1.0.0 + 激活/删除按钮 | ✓ |
+| 3 | 「暂停」v1.0.2 → 槽位空, v1.0.2 进历史 | ✓ |
+| 4 | 历史区「激活」v1.0.0 → 切回当前生效 | ✓ |
+| 5 | 弹窗默认勾选「立即启用」, 文案动态变化 | ✓ |
+| 6 | 不勾选「立即启用」→ 草稿进历史 | ✓ |
+| 7 | 历史区「删除」→ 二次确认 → 软删 | ✓ |
+| 8 | 「换版本」: 切换 + 历史自动归档 | ✓ |
+
+### 七、未做 / 后续 (TODO)
+
+- **阶段 3** 驱动库 UI 优化 (生效徽章 + 范围展示) — 单独立项
+- **阶段 4** comm_logs.effective_version_id 加列 — 单独立项
+- 操作审计日志 (谁/何时/什么操作) — 单独 epic
+- 「指派新驱动」弹窗 type 下拉对未指派槽位的"未指派"状态展示 (当前一次只能指派一个槽位)
+- 多个槽位同时暂停时的"网关无驱动可用"全局提示
+
+### 八、关联
+
+- G-019 / G-019.5 提到的「取消」UX bug 在本次根治
+- 前端按钮 [GatewayDetail.vue:241](frontend/src/views/GatewayDetail.vue) 现在调用一致的 confirm + 二次确认机制
+- 后端 6 个细粒度 API (slot_assign / slot_activate / slot_history / slot_remove / slot_clear + 兼容层 PUT/DELETE) **全部接入前端**, 不再有"后端有但前端没接"的情况
+
+### 九、Memory 更新指引
+
+- 关联 `feedback_repack_driver_zip` + `feedback_driver_runtime_start_timing` (G-019.5 教训仍适用本次)
+- 不新建 memory — 本次没有新 feedback, 只是把已有 API 接入前端
+

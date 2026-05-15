@@ -1096,9 +1096,14 @@ def slot_history(sa_id, type_id):
 @bp.route('/api/edges/<int:sa_id>/slots/<int:type_id>/assign', methods=['POST'])
 @role_required('admin')
 def slot_assign(sa_id, type_id):
-    """指派一个版本到某槽位 (若 (slot, version_id) 已存在则激活它; 否则新建一行 is_active=True)。
+    """指派一个版本到某槽位。
 
-    body: {driver_id, version_id}
+    body: {driver_id, version_id, activate?: bool}
+      - activate=true  (默认, 保持向后兼容): 新行 is_active=True, 旧 active 降为 inactive
+      - activate=false (G-020 阶段 2 新增): 仅指派为 staged, 不激活, 不影响现有 active
+
+    若 (slot, version_id) 已存在则复用该行 (复活 deleted_at, 重置 status);
+    否则新建。
     """
     sa = ServiceAccount.query.filter_by(id=sa_id, role='edge_gateway',
                                         deleted_at=None).first_or_404()
@@ -1106,6 +1111,7 @@ def slot_assign(sa_id, type_id):
     data = request.get_json(silent=True) or {}
     driver_id = data.get('driver_id')
     version_id = data.get('version_id')
+    activate = data.get('activate', True)   # G-020: 默认 true 保持向后兼容
     if not driver_id or not version_id:
         return jsonify({'error': 'driver_id and version_id required'}), 400
 
@@ -1118,24 +1124,28 @@ def slot_assign(sa_id, type_id):
 
     now = _utcnow()
 
-    # 先把当前 active 降为 inactive
-    old_active = _active_target(sa.id, type_id)
-    if old_active:
-        old_active.is_active = False
-        old_active.deactivated_at = now
+    # 仅当 activate=True 时降级旧 active; 否则保留现有 active 不动
+    if activate:
+        old_active = _active_target(sa.id, type_id)
+        if old_active and old_active.version_id != version_id:
+            old_active.is_active = False
+            old_active.deactivated_at = now
 
     # 找或建目标行
     existing = DriverTarget.query.filter_by(
         edge_sa_id=sa.id, type_id=type_id, version_id=version_id, deleted_at=None,
     ).first()
     if existing:
-        existing.is_active = True
-        existing.activated_at = now
-        existing.deactivated_at = None
-        existing.status = 'pending'
-        existing.last_error = None
         existing.assigned_by = _current_user_id()
         existing.assigned_at = now
+        if activate:
+            existing.is_active = True
+            existing.activated_at = now
+            existing.deactivated_at = None
+            existing.status = 'pending'
+            existing.last_error = None
+        # activate=False 且 existing 当前已 active: 保持 active 不动 (重复 staged 无效)
+        # activate=False 且 existing 当前 staged: 仅更新 assigned_at, status 不变
         tgt = existing
     else:
         tgt = DriverTarget(
@@ -1143,11 +1153,11 @@ def slot_assign(sa_id, type_id):
             type_id=type_id,
             driver_id=driver_id,
             version_id=version_id,
-            is_active=True,
-            status='pending',
+            is_active=activate,
+            status='pending' if activate else 'staged',
             assigned_by=_current_user_id(),
             assigned_at=now,
-            activated_at=now,
+            activated_at=now if activate else None,
         )
         db.session.add(tgt)
 
@@ -1158,7 +1168,7 @@ def slot_assign(sa_id, type_id):
         'type_slug': t.slug,
         'driver_id': driver_id,
         'version_id': version_id,
-        'is_active': True,
+        'is_active': tgt.is_active,
         'status': tgt.status,
     })
 
