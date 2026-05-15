@@ -46,11 +46,7 @@
               <div class="kv"><span class="k">上传人</span><span class="v">{{ data.uploaded_by_name || '—' }}</span></div>
               <div class="kv full"><span class="k">SHA-256</span><span class="v mono sha">{{ data.sha256 }}</span></div>
             </div>
-            <div class="actions">
-              <button class="ctrl ctrl-ghost" @click="$emit('download', data.id)">
-                <Download :size="14" /> 下载 ZIP
-              </button>
-            </div>
+            <!-- G-021: 抽屉删除下载按钮 (主表行的"下载"操作已足够, 避免重复 UX) -->
           </section>
 
           <!-- 区块 ② 能力声明 -->
@@ -92,6 +88,35 @@
               <div v-else class="hint-sm">无参数定义</div>
             </div>
           </section>
+
+          <!-- 区块 ③ 当前生效范围 (G-021 阶段 3) -->
+          <section class="sec">
+            <h4 class="sec-title">
+              📍 当前生效范围
+              <span class="count">{{ data.usage_targets?.length || 0 }} 个网关</span>
+            </h4>
+            <div v-if="data.usage_targets?.length" class="sub-table">
+              <div class="sub-row sub-head usage-row">
+                <span>网关</span>
+                <span>实际运行</span>
+                <span>状态</span>
+                <span>激活时间</span>
+              </div>
+              <div v-for="t in data.usage_targets" :key="t.edge_sa_id" class="sub-row usage-row">
+                <span>
+                  {{ t.edge_name || '—' }}
+                  <span v-if="t.edge_enabled === false" class="muted small">(已禁用)</span>
+                </span>
+                <span class="mono">{{ t.applied_version ? 'v' + fmtVer(t.applied_version) : '—' }}</span>
+                <span :class="'st st-' + statusClass(t.status)">
+                  {{ t.status }}
+                  <span v-if="t.last_error" class="err-icon" :title="t.last_error">⚠️</span>
+                </span>
+                <span class="num dim">{{ fmtTime(t.activated_at) }}</span>
+              </div>
+            </div>
+            <div v-else class="hint-sm">此版本当前未在任何网关激活</div>
+          </section>
         </div>
 
         <div v-else class="drawer-body muted" style="text-align:center; padding:60px">
@@ -103,7 +128,7 @@
 </template>
 
 <script setup>
-import { X, Download } from 'lucide-vue-next'
+import { X } from 'lucide-vue-next'
 
 defineProps({
   visible: Boolean,
@@ -130,6 +155,14 @@ function fmtBytes(n) {
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
   return `${(n / 1024 / 1024).toFixed(2)} MB`
+}
+
+// G-021 阶段 3: target.status 颜色分类
+function statusClass(s) {
+  if (['running', 'active', 'installed'].includes(s)) return 'ok'
+  if (['failed', 'rolled_back', 'port_conflict'].includes(s)) return 'err'
+  if (['stopped', 'staged'].includes(s)) return 'muted'
+  return 'pending'  // pending / installing / starting / downloading
 }
 </script>
 
@@ -204,9 +237,19 @@ function fmtBytes(n) {
   padding: 7px 10px; border-bottom: 1px solid var(--border-light); gap: 10px;
 }
 .sub-row.sub-row-5 { grid-template-columns: 1.4fr 1.6fr 0.7fr 0.6fr 0.6fr; }
+.sub-row.usage-row { grid-template-columns: 1.4fr 1fr 1fr 1.2fr; }
 .sub-row:last-child { border-bottom: none; }
 .sub-row.sub-head { background: var(--surface); font-weight: 600; color: var(--text-3); font-size: 11px; }
 .sub-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* G-021 阶段 3: 生效范围 status 颜色 */
+.st { font-size: 11px; padding: 1px 5px; border-radius: 3px; }
+.st-ok { color: #16a34a; background: rgba(34,197,94,0.08); }
+.st-err { color: #dc2626; background: rgba(239,68,68,0.08); }
+.st-muted { color: var(--text-3); background: var(--surface); }
+.st-pending { color: #d97706; background: rgba(245,158,11,0.08); }
+.err-icon { margin-left: 3px; cursor: help; }
+.small { font-size: 11px; }
 
 .pill {
   display: inline-block; padding: 1px 8px; margin-right: 4px;

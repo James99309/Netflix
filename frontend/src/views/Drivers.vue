@@ -113,26 +113,24 @@
             <th class="col-toggle"></th>
             <th class="col-type">类型</th>
             <th class="col-name">驱动名</th>
+            <th class="col-eff">生效状态</th>
             <th class="col-latest">最新版本</th>
-            <th class="col-desc">版本描述</th>
             <th class="col-num">版本数</th>
             <th class="col-model">设备型号</th>
-            <th class="col-port">端口</th>
             <th class="col-time">最新上传</th>
-            <th class="col-targets">派发/运行</th>
           </tr>
         </thead>
         <tbody>
           <template v-if="loading">
-            <tr><td colspan="10" class="state-cell">加载中…</td></tr>
+            <tr><td colspan="8" class="state-cell">加载中…</td></tr>
           </template>
           <template v-else-if="!items.length">
-            <tr><td colspan="10" class="state-cell">
+            <tr><td colspan="8" class="state-cell">
               <HardDrive :size="32" style="opacity:0.4" />
               <p style="margin-top:8px">暂无数据</p>
             </td></tr>
           </template>
-          <!-- 列数合计 10: toggle/type/name/latest/desc/num/model/port/time/targets -->
+          <!-- G-021: 列数 11→8: 去掉 desc/port/targets, 生效状态前移 (合并派发计数) -->
           <template v-else>
             <template v-for="row in items" :key="row.name">
               <tr class="row-main" :class="{ expanded: expanded[row.driver_id] }">
@@ -144,60 +142,52 @@
                 <td class="col-type">
                   <span class="pill">{{ row.type_name || '—' }}</span>
                 </td>
-                <td class="col-name"><strong>{{ row.name }}</strong></td>
-                <td class="col-latest num">v{{ fmtVer(row.latest_version) }}</td>
-                <td class="col-desc">
-                  <span v-if="row.latest_description" :title="row.latest_description" class="desc-text">{{ row.latest_description }}</span>
-                  <span v-else class="muted">—</span>
+                <td class="col-name">
+                  <!-- G-021: slug 移到 tooltip, 主显中文名 -->
+                  <strong :title="`slug: ${row.type_slug || '—'}`">{{ row.name }}</strong>
                 </td>
+                <td class="col-eff">
+                  <!-- G-021: 生效状态徽章 (前移 + 合并派发计数) -->
+                  <span class="eff-badge" :class="'eff-' + (row.effective_status || 'unassigned')"
+                        :title="effectiveTooltip(row)">
+                    {{ effectiveLabel(row.effective_status) }}
+                    <span v-if="row.targets_count" class="eff-count">{{ row.targets_count }}</span>
+                  </span>
+                </td>
+                <td class="col-latest num">v{{ fmtVer(row.latest_version) }}</td>
                 <td class="col-num num">{{ row.version_count }}</td>
                 <td class="col-model">
                   <span v-if="row.device_models?.length" class="pill">{{ row.device_models.join(', ') }}</span>
                   <span v-else class="muted">—</span>
                 </td>
-                <td class="col-port num">{{ row.spring_port || '—' }}</td>
                 <td class="col-time num muted">{{ formatTime(row.latest_uploaded_at) }}</td>
-                <td class="col-targets">
-                  <span v-if="!row.assigned" class="pill muted">未分配</span>
-                  <template v-else>
-                    <span class="pill">{{ row.targets_count }} 网关</span>
-                    <span class="pill pill-ok" v-if="row.targets_running">{{ row.targets_running }} 运行</span>
-                    <span class="pill pill-warn" v-if="row.targets_stopped">{{ row.targets_stopped }} 异常</span>
-                  </template>
-                </td>
               </tr>
 
               <!-- 展开区:每个版本一行,与主行列对齐,无子表头 -->
               <template v-if="expanded[row.driver_id]">
                 <tr v-if="!detail[row.driver_id]" class="row-version">
                   <td class="col-toggle"></td>
-                  <td colspan="9" class="exp-loading">加载中…</td>
+                  <td colspan="7" class="exp-loading">加载中…</td>
                 </tr>
                 <template v-else>
                   <tr v-if="!detail[row.driver_id].versions.length" class="row-version">
                     <td class="col-toggle"></td>
-                    <td colspan="9" class="muted">暂无版本</td>
+                    <td colspan="7" class="muted">暂无版本</td>
                   </tr>
+                  <!-- G-021: 子行简化, 重复字段不再显示, 改为 colspan 平铺版本明细 + 操作 -->
                   <tr v-for="v in detail[row.driver_id].versions" :key="v.id" class="row-version">
                     <td class="col-toggle"></td>
-                    <td class="col-type muted">{{ row.type_name }}</td>
-                    <td class="col-name">{{ row.name }}</td>
-                    <td class="col-latest num">v{{ fmtVer(v.version) }}</td>
-                    <td class="col-desc">
-                      <span v-if="v.description" :title="v.description" class="desc-text">{{ v.description }}</span>
-                      <span v-else class="muted">—</span>
-                    </td>
-                    <td class="col-num num">{{ targetsOfVersion(row.driver_id, v.version).length }}</td>
-                    <td class="col-model">
-                      <span v-if="row.device_models?.length" class="pill">{{ row.device_models.join(', ') }}</span>
-                      <span v-else class="muted">—</span>
-                    </td>
-                    <td class="col-port num">{{ v.spring_port || row.spring_port || '—' }}</td>
-                    <td class="col-time num muted">{{ formatTime(v.uploaded_at) }}</td>
-                    <td class="col-targets">
-                      <div class="targets-with-ops">
-                        <span class="gateway-list">
+                    <td colspan="7" class="version-row-content">
+                      <div class="vr-line">
+                        <span class="vr-ver num">v{{ fmtVer(v.version) }}</span>
+                        <span class="vr-desc">
+                          <span v-if="v.description">{{ v.description }}</span>
+                          <span v-else class="muted">—</span>
+                        </span>
+                        <span class="vr-time muted">{{ formatTime(v.uploaded_at) }}</span>
+                        <span class="vr-gateways">
                           <template v-if="targetsOfVersion(row.driver_id, v.version).length">
+                            <span class="vr-gw-label">激活于:</span>
                             <span v-for="(t, i) in targetsOfVersion(row.driver_id, v.version)"
                                   :key="t.id" class="gw-item">
                               <span class="status-dot" :class="statusClass(t.status)"
@@ -205,12 +195,16 @@
                               {{ t.edge_name || '—' }}<span v-if="i < targetsOfVersion(row.driver_id, v.version).length - 1">, </span>
                             </span>
                           </template>
-                          <span v-else class="muted">—</span>
+                          <span v-else class="muted vr-gw-empty">未激活</span>
                         </span>
-                        <span class="row-actions">
+                        <span class="vr-actions">
                           <button class="action-link" @click="viewDetailById(v.id)">详情</button>
                           <button class="action-link" @click="downloadById(v.id)">下载</button>
-                          <button class="action-link danger" @click="confirmDelete(v, row.driver_id)">删除</button>
+                          <!-- G-021: active 引用时禁删 + tooltip 引导先暂停 -->
+                          <button class="action-link danger"
+                                  :disabled="targetsOfVersion(row.driver_id, v.version).length > 0"
+                                  :title="versionDeleteTitle(row.driver_id, v.version)"
+                                  @click="confirmDelete(v, row.driver_id)">删除</button>
                         </span>
                       </div>
                     </td>
@@ -509,6 +503,13 @@ function downloadById(id) {
 
 // ─── 删除 ───
 async function confirmDelete(v, parentDriverId) {
+  // G-021: 守护 active 引用 (跟 :disabled 双保险, 防程序化绕开)
+  const activeTgts = targetsOfVersion(parentDriverId, v.version)
+  if (activeTgts.length > 0) {
+    const names = activeTgts.map(t => t.edge_name).filter(Boolean).join(', ')
+    alert(`无法删除: 该版本正在 ${activeTgts.length} 个网关激活 (${names})\n\n请先到「系统与网关」暂停所有引用再删除`)
+    return
+  }
   deletingDriver.value = v
   deletingContext.value = parentDriverId
   deletePreview.value = null
@@ -535,16 +536,27 @@ function closeDelete() {
 async function doDelete(force) {
   deleteError.value = ''
   deleting.value = true
+  const ctxId = deletingContext.value   // G-021 修 bug: 保留删除后重新加载子行用
   try {
     const url = force
       ? `/api/drivers/${deletingDriver.value.id}?force=true`
       : `/api/drivers/${deletingDriver.value.id}`
     await api.delete(url)
-    if (deletingContext.value) delete detail[deletingContext.value]
+    if (ctxId) delete detail[ctxId]
     deleteConfirmVisible.value = false
     deletingDriver.value = null
     deletePreview.value = null
     await reload()
+    // G-021 修 bug: 主列表 reload 后, 如果该 driver 还在 (未删除整个驱动) 且仍展开
+    // → 重新拉 detail, 否则子行卡在"加载中..."
+    if (ctxId && expanded[ctxId] && items.value.some(r => r.driver_id === ctxId)) {
+      try {
+        detail[ctxId] = await api.get(`/api/drivers/by-id/${ctxId}/versions`)
+      } catch (e) {
+        // 拉失败就 collapse 子行 (避免卡死)
+        expanded[ctxId] = false
+      }
+    }
   } catch (e) {
     deleteError.value = e.message || '删除失败'
   } finally {
@@ -565,6 +577,37 @@ function statusLabel(s) {
     failed: '失败', port_conflict: '端口冲突', rolled_back: '已回滚',
     stopped: '已停用',
   })[s] || s || '未知'
+}
+
+// G-021: 版本删除按钮 tooltip 文案 (active 引用时禁删, 引导先暂停)
+function versionDeleteTitle(driverId, version) {
+  const tgts = targetsOfVersion(driverId, version)
+  if (tgts.length > 0) {
+    const names = tgts.map(t => t.edge_name).filter(Boolean).join(', ')
+    return `该版本正在 ${tgts.length} 个网关激活 (${names}), 请先到「系统与网关」暂停所有引用再删除`
+  }
+  return '删除该版本'
+}
+
+// G-021 阶段 3: 驱动生效状态 (effective_status) 标签 + tooltip
+const EFFECTIVE_LABELS = {
+  running: '🟢 运行中',
+  failed: '🔴 异常',
+  archived: '⚪ 历史归档',
+  unassigned: '🟡 未指派',
+}
+function effectiveLabel(s) {
+  return EFFECTIVE_LABELS[s] || '🟡 未指派'
+}
+function effectiveTooltip(row) {
+  const s = row.effective_status || 'unassigned'
+  if (s === 'running' && row.running_gateways?.length) {
+    return `运行中网关 (${row.running_gateways.length}):\n` + row.running_gateways.join('\n')
+  }
+  if (s === 'failed') return '指派了网关, 但所有 JVM 都未运行 (failed/stopped/port_conflict)'
+  if (s === 'archived') return '历史上曾指派过, 当前已全部暂停 (可删除)'
+  if (s === 'unassigned') return '从未指派给任何网关'
+  return ''
 }
 function statusClass(s) {
   if (['running', 'active', 'installed'].includes(s)) return 'ok'
@@ -687,6 +730,22 @@ onMounted(() => {
 .pill.pill-warn { background: var(--warning-bg); color: var(--warning); }
 .pill.muted { color: var(--text-3); }
 
+/* G-021 阶段 3: 生效状态徽章 */
+.eff-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: default;
+  white-space: nowrap;
+}
+.eff-running   { background: rgba(34, 197, 94, 0.12); color: #16a34a; }
+.eff-failed    { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+.eff-archived  { background: var(--surface);           color: var(--text-3); }
+.eff-unassigned { background: rgba(245, 158, 11, 0.12); color: #d97706; }
+.eff-count { opacity: 0.75; margin-left: 2px; }
+
 .num { font-family: var(--font-num); }
 .mono { font-family: var(--font-num); font-size: 12px; }
 .muted { color: var(--text-3); }
@@ -697,9 +756,12 @@ onMounted(() => {
   background: none; border: none; font-family: var(--font-cn);
   margin-left: 2px;
 }
-.action-link:hover { background: var(--accent-bg); }
+.action-link:hover:not(:disabled) { background: var(--accent-bg); }
 .action-link.danger { color: var(--danger); }
-.action-link.danger:hover { background: var(--danger-bg); }
+.action-link.danger:hover:not(:disabled) { background: var(--danger-bg); }
+.action-link:disabled {
+  opacity: 0.4; cursor: not-allowed; background: transparent;
+}
 
 .state-cell {
   text-align: center !important;
@@ -727,6 +789,27 @@ onMounted(() => {
 .row-actions { flex-shrink: 0; white-space: nowrap; }
 .gateway-list { display: inline; }
 .gw-item { display: inline; }
+
+/* G-021: 子行简化布局 — colspan 整行平铺 (版本号 / 描述 / 时间 / 激活网关 / 操作) */
+.version-row-content { padding: 8px 12px !important; }
+.vr-line {
+  display: flex; align-items: center; gap: 16px;
+  font-size: 13px;
+}
+.vr-ver { font-weight: 600; color: var(--text-1); min-width: 60px; }
+.vr-desc {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-2);
+}
+.vr-time { font-size: 12px; flex-shrink: 0; }
+.vr-gateways {
+  font-size: 12px; flex-shrink: 0;
+  max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.vr-gw-label { color: var(--text-3); margin-right: 4px; }
+.vr-gw-empty { font-size: 12px; }
+.vr-actions { flex-shrink: 0; white-space: nowrap; }
 .status-dot {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%;
   margin-right: 6px; vertical-align: middle; background: var(--text-3);

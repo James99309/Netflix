@@ -530,6 +530,36 @@ def list_drivers():
         for u in User.query.filter(User.id.in_(uploader_ids)).all():
             uploader_name_map[u.id] = u.realname or u.account
 
+    # G-021 阶段 3: ever_targeted_ids — 哪些 driver_id 曾经有任何 driver_target (含 is_active=False, 含 deleted_at)
+    # 用于区分 'archived' (曾用过但现在都停了) vs 'unassigned' (从未指派过)
+    ever_targeted_ids = set()
+    if filtered_drivers:
+        dids_set = [d.id for d, _ in filtered_drivers]
+        for (did,) in db.session.query(DriverTarget.driver_id).filter(
+            DriverTarget.driver_id.in_(dids_set),
+        ).distinct().all():
+            ever_targeted_ids.add(did)
+
+    # G-021 阶段 3: running_gateways_by_driver — 每个 driver 当前 running 的网关名列表 (前端 tooltip 用)
+    # 复用现有 targets_by_driver (active only), 过滤 status in _RUN_OK
+    sa_ids_to_lookup = set()
+    for tgts in targets_by_driver.values():
+        for tgt in tgts:
+            if tgt.status in _RUN_OK:
+                sa_ids_to_lookup.add(tgt.edge_sa_id)
+    sa_name_map = {}
+    if sa_ids_to_lookup:
+        for sa in ServiceAccount.query.filter(
+            ServiceAccount.id.in_(sa_ids_to_lookup)
+        ).all():
+            sa_name_map[sa.id] = sa.name
+    running_gateways_by_driver = {}
+    for did, tgts in targets_by_driver.items():
+        names = [sa_name_map[t.edge_sa_id] for t in tgts
+                 if t.status in _RUN_OK and t.edge_sa_id in sa_name_map]
+        if names:
+            running_gateways_by_driver[did] = names
+
     groups = []
     for d, versions in filtered_drivers:
         t = type_map.get(d.type_id)
@@ -549,6 +579,17 @@ def list_drivers():
         if running_status == 'stopped' and (not has_target or stopped == 0):
             continue
 
+        # G-021 阶段 3: effective_status 4 种值
+        # 优先级 running > failed > archived > unassigned
+        if running > 0:
+            effective_status = 'running'
+        elif has_target:
+            effective_status = 'failed'   # active target 存在但都没 running
+        elif d.id in ever_targeted_ids:
+            effective_status = 'archived' # 曾指派过但当前都已暂停
+        else:
+            effective_status = 'unassigned'
+
         latest = versions[0] if versions else None
         groups.append({
             'driver_id': d.id,
@@ -565,6 +606,8 @@ def list_drivers():
             'targets_count': len(targets),
             'targets_running': running,
             'targets_stopped': stopped,
+            'effective_status': effective_status,                              # G-021
+            'running_gateways': running_gateways_by_driver.get(d.id, []),       # G-021
             'assigned': has_target,
             'latest_uploaded_at': latest.uploaded_at.isoformat() if latest and latest.uploaded_at else None,
             'latest_uploaded_by': uploader_name_map.get(latest.uploaded_by) if latest else None,
@@ -782,6 +825,36 @@ def get_driver(version_id):
                       DriverAlarmCode.query.filter_by(driver_version_id=v.id).all()]
     body['params'] = [p.to_dict() for p in
                       DriverParam.query.filter_by(driver_version_id=v.id).all()]
+
+    # G-021 阶段 3: 当前生效范围 — 哪些网关在 active 用这个 version
+    usage_targets = []
+    active_tgts = DriverTarget.query.filter_by(
+        version_id=v.id, is_active=True, deleted_at=None,
+    ).all()
+    if active_tgts:
+        sa_ids = {tg.edge_sa_id for tg in active_tgts}
+        sa_map = {s.id: s for s in ServiceAccount.query.filter(
+            ServiceAccount.id.in_(sa_ids)).all()}
+        applied_ids = {tg.applied_version_id for tg in active_tgts
+                       if tg.applied_version_id}
+        applied_map = {av.id: av for av in DriverVersion.query.filter(
+            DriverVersion.id.in_(applied_ids)).all()} if applied_ids else {}
+        for tg in active_tgts:
+            sa = sa_map.get(tg.edge_sa_id)
+            applied = applied_map.get(tg.applied_version_id) if tg.applied_version_id else None
+            usage_targets.append({
+                'edge_sa_id': tg.edge_sa_id,
+                'edge_name': sa.name if sa else None,
+                'edge_enabled': sa.enabled if sa else False,
+                'desired_version': v.version,
+                'applied_version': applied.version if applied else None,
+                'status': tg.status,
+                'applied_spring_port': tg.applied_spring_port,
+                'activated_at': tg.activated_at.isoformat() if tg.activated_at else None,
+                'last_error': tg.last_error,
+            })
+        usage_targets.sort(key=lambda x: (x['edge_name'] or ''))
+    body['usage_targets'] = usage_targets
     return jsonify(body)
 
 

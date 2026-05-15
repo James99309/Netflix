@@ -761,3 +761,150 @@ submitAssign 根据开关分支:
 - 关联 `feedback_repack_driver_zip` + `feedback_driver_runtime_start_timing` (G-019.5 教训仍适用本次)
 - 不新建 memory — 本次没有新 feedback, 只是把已有 API 接入前端
 
+
+---
+
+## G-021 驱动库 UI 优化:生效状态徽章 + 当前生效范围 + 禁删保护
+
+时间: 2026-05-15
+
+阶段 3 (G-019 plan 第 8 节)。管理员视角补全:
+- 驱动库列表加"生效状态" — 一眼看出哪些驱动还在跑/异常/历史归档/未指派
+- 驱动版本详情抽屉加"当前生效范围" — 显示该版本被哪些网关激活及状态
+- "active 版本禁删"保护 — 误删运行中驱动的可能性
+
+### 一、后端改动
+
+#### 1.1 `GET /api/drivers` 加 `effective_status` + `running_gateways`
+
+`app/routes/drivers.py:list_drivers()` 在现有 `_collect_version_stats()` 批量预加载基础上追加:
+- `ever_targeted_ids`: 1 次 distinct 查询找出曾经有过 driver_target 的 driver_id (含已 deleted 历史)
+- `running_gateways_by_driver`: 从已存在的 `targets_by_driver` (active only) 过滤 status in _RUN_OK, JOIN ServiceAccount 拿网关名
+
+每行 driver 计算 `effective_status` 4 种值 (优先级 running > failed > archived > unassigned):
+
+| 值 | 触发条件 | UI 徽章 |
+|---|---|---|
+| `running` | 有 active target 且至少 1 个 status in {running, active, installed} | 🟢 运行中 N |
+| `failed` | 有 active target 但全部 status not in _RUN_OK (failed/stopped/...) | 🔴 异常 N |
+| `archived` | 无 active target 但曾有 driver_target 引用 (含 deleted) | ⚪ 历史归档 |
+| `unassigned` | 完全无 driver_target 记录引用 | 🟡 未指派 |
+
+后端改动约 30 行 (1 次额外 distinct 查询, 按 driver_id 索引, 性能可忽略)。
+
+#### 1.2 `GET /api/drivers/<version_id>` 加 `usage_targets`
+
+返回该版本当前在哪些网关激活, 含: edge_name / edge_enabled / desired_version /
+applied_version / status / activated_at / last_error。前端抽屉直接用。
+
+### 二、前端改动
+
+#### 2.1 `Drivers.vue` 主表重构 (列从 11 → 8)
+
+**前**: toggle / 类型 / 驱动名(中文) / 驱动名(英文 slug) / 最新版本 / 版本描述 / 版本数 / 设备型号 / 端口 / 最新上传 / 派发/运行
+**后**: toggle / 类型 / 驱动名(中文, slug 入 tooltip) / **生效状态徽章(含计数)** / 最新版本 / 版本数 / 设备型号 / 最新上传
+
+去掉的列:
+- 驱动名英文 slug → 中文 strong 元素 title 属性
+- 版本描述 → 移到子行
+- 端口 → 移到详情抽屉
+- 派发/运行 → 合并为"生效状态"徽章的计数后缀
+
+新增"生效状态"前移到驱动名右侧 (重要信息位)。
+
+#### 2.2 子行 colspan 横铺简化
+
+**前**: 每个版本行重复显示父行字段 (类型/驱动名/型号/端口) — 视觉冗余
+**后**: colspan="7" 整行平铺 flex 布局:
+```
+v1.0.2  测试分类第二版  2026/5/15 06:33  激活于:●本机测试网关  [详情][下载][删除]
+v1.0.1  修改参数...     2026/5/15 06:15  未激活                [详情][下载][删除]
+```
+
+#### 2.3 DriverDetailDrawer.vue 加"当前生效范围"区
+
+抽屉底部新增区块 ③, 表格显示该版本在哪些网关激活:
+- 网关名 (含已禁用标记)
+- 实际运行版本 (applied_version)
+- status 彩色徽章 + 错误图标 (last_error 入 tooltip)
+- 激活时间
+
+无引用时显示"此版本当前未在任何网关激活"。
+
+同步删除区块 ① 的"下载 ZIP"按钮 — 主表子行已有「下载」操作, 避免重复 UX。
+
+### 三、active 版本禁删保护
+
+#### 3.1 UX 路径
+
+```
+v1.0.2 (active, 正在跑)
+   ↓ 删除按钮 disabled (灰色 + cursor:not-allowed)
+   ↓ tooltip: "该版本正在 1 个网关激活 (本机测试网关), 请先到「系统与网关」暂停所有引用再删除"
+用户必须先去网关详情 → 暂停 v1.0.2
+   ↓ active 引用清空
+   ↓ 删除按钮 enabled
+   ↓ 正常 delete-preview 流程 (显示历史影响, 用户输入驱动名确认)
+```
+
+#### 3.2 实施
+
+`Drivers.vue` 子行删除按钮:
+- `:disabled="targetsOfVersion(...).length > 0"` (基于现有 `targetsOfVersion()` helper, 已只含 active targets)
+- `:title="versionDeleteTitle(...)"` 动态 tooltip 列出激活网关名
+- `confirmDelete()` 函数加程序化守护 (防绕过 disabled): 检测到 active 引用 → alert + return
+
+CSS 给 `.action-link:disabled` 加 opacity 0.4 + not-allowed 视觉反馈。
+
+#### 3.3 后端 force 兜底保留
+
+后端 `DELETE /api/drivers/<id>?force=true` 路径不动 — UI 不暴露, 但 SQL/curl 应急时可用 (磁盘故障/损坏包清理)。
+
+### 四、Bug 修复: 删除后子行卡"加载中..."
+
+#### 现象
+点删除 → confirm 输入驱动名 → 提交 → 主行版本数 -1 ✓ 但子行永远显示"加载中..."。
+
+#### 根因
+`doDelete()` 流程:
+```js
+delete detail[ctxId]      // 清子行数据缓存
+await reload()            // 重拉主列表
+// ← 这里漏了一步: detail 已删, 但 expanded[ctxId] 还是 true
+// 子行 v-if="!detail[id]" → 显示加载中, 但没人触发加载
+```
+
+#### 修复
+`doDelete()` 在 `await reload()` 之后, 若该 driver 还在主列表且 `expanded[ctxId]=true`,
+重新调 `GET /api/drivers/by-id/<id>/versions` 拉 detail。失败兜底 collapse 子行。
+
+### 五、影响文件
+
+| Type | Path | 改动 |
+|---|---|---|
+| M | `app/routes/drivers.py` | list_drivers 加 effective_status + running_gateways; get_driver 加 usage_targets (~70 行) |
+| M | `frontend/src/views/Drivers.vue` | 主表列重构 + 子行 colspan + 禁删守护 + delete bug fix + CSS (~200 行) |
+| M | `frontend/src/components/DriverDetailDrawer.vue` | 加生效范围区 + 删下载按钮 + statusClass helper (~70 行) |
+
+### 六、验证
+
+用户验收 6 项:
+- ✅ 列表精简: 8 列, 生效状态徽章前移
+- ✅ 子行横铺: 不再重复父行字段
+- ✅ 详情抽屉: 当前生效范围区显示网关列表 + status
+- ✅ v1.0.2 (active) 删除按钮 disabled + tooltip 提示去暂停
+- ✅ v1.0.1 (无引用) 删除按钮可用, 删除后影响范围 0
+- ✅ 删除后子行立即刷新, 不卡"加载中..."
+
+### 七、关联
+
+- 跟 G-020 「暂停 vs 删除」的语义拆分一致: 强制用户"先解绑再删除", 不给 force 强删的 UI 入口
+- 配合 G-019.5 dataClass 升级: V_ZBBGJMX 等 RW 参数的下发功能独立立项, 跟本次驱动管理 UI 解耦
+
+### 八、未做 (后续 TODO)
+
+- **阶段 4** comm_logs.effective_version_id 加列 (日志版本溯源)
+- **边缘 install_dir cleanup cron** (用户 #2 问题, 推荐 7 天 GC, 待单独立项)
+- 版本级 effective_status (本次只到 driver 级)
+- 列表筛选: 按 effective_status 过滤 ("仅看异常" / "仅看未指派")
+
