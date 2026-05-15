@@ -908,3 +908,130 @@ await reload()            // 重拉主列表
 - 版本级 effective_status (本次只到 driver 级)
 - 列表筛选: 按 effective_status 过滤 ("仅看异常" / "仅看未指派")
 
+
+---
+
+## G-022 收尾批: rollback bug fix + 网关死表清理 + comm_logs 版本溯源
+
+时间: 2026-05-15
+
+阶段 1-3 后的 3 个独立小项一次性清掉, 让"驱动管理"功能闭环更干净。改动量小, 风险低。
+
+### 一、A: 边缘 driver_sync rollback 修 zip_path 同步回退
+
+#### 现状 bug
+`_restore_lkg_inplace()` 在 rollback 时只回写 record 字段 (cloud_driver_id/version/sha256/spring_port), **不动 zip_path**。导致 record 跟文件系统不一致:
+
+```
+v1.0.2 安装失败 → rollback
+  record.version=1.0.0 ✓ (回退正确)
+  record.zip_path=/drive/...1.0.2/ ✗ (没回退, 还指新版 install_dir)
+  _safe_start → 启的还是 v1.0.2 的 classes → health check 再失败 → 二次报警
+```
+
+G-019.5 timing fix 后 rollback 触发概率降低, 但仍存在 bug。
+
+#### 修复
+`netflex-edge-gateway/app/services/driver_sync.py:_restore_lkg_inplace()` 加 4 行: 按 driver_runtime install_dir 约定 `{DRIVER_ROOT}/{name}-{version}` 推回 lkg path 并赋给 `local.zip_path`。
+
+### 二、B: 网关 driver_param / driver_alarm_code 死表清理
+
+#### 现状
+- `_refresh_manifest()` 每次 sync 拉云端 manifest 全删全插, 写入 driver_param / driver_alarm_code 两张表
+- **grep 全代码确认**: 这两张表**完全无 SELECT**, 纯死表
+- 浪费每次 sync 的 N 行 DELETE + INSERT, 浪费磁盘
+
+#### 改动
+| 文件 | 改动 |
+|---|---|
+| `app/models/driver.py` (edge) | 删 DriverAlarmCode / DriverParam class (共 ~30 行) |
+| `app/models/__init__.py` (edge) | 删 import + __all__ |
+| `app/services/driver_sync.py` (edge) | 删 import / 删 `_refresh_manifest()` / 删调用点 (~32 行) |
+| **DB** | `DROP TABLE driver_param;`  `DROP TABLE driver_alarm_code;` (FK CASCADE, 无阻拦) |
+
+#### 验证
+- `SHOW TABLES LIKE 'driver_%'` → empty ✓
+- 边缘 driver_sync 重启后第一轮: `{'targets': 1, 'restarted': 1, 'failed': 0}` 无 refresh_manifest 报错 ✓
+
+### 三、C: comm_logs.effective_version_id 版本溯源
+
+#### 背景
+comm_logs 表没字段记录"该日志产生时网关激活的驱动版本"。前端 CommLogPanel 解释 paramCode
+靠 `product_type.driver_version_id` (规则编辑基准), **不一定是当时实际跑的版本**。
+
+#### Schema 改动
+
+```sql
+ALTER TABLE comm_logs ADD COLUMN effective_version_id INTEGER;
+CREATE INDEX ix_comm_logs_eff_version_id ON comm_logs(effective_version_id)
+  WHERE effective_version_id IS NOT NULL;
+```
+
+migration 加在 `app/__init__.py` G-016 段后, 老数据 NULL 不回填。
+
+#### 写入路径
+
+**平台 hook** `@log_edge_inbound` (comm_log_hook.py):
+- 新增 `_resolve_effective_version_id(edge_sa_id, device_id)`:
+  - 该网关只 1 个 active target → 直接用 applied_version_id or version_id
+  - 多个 active target → 通过 device → product_type → 驱动版本 device_models 匹配
+  - 推不出 → None
+- `_record_inbound()` 写入 CommLog 时填这个字段
+
+**边缘批量上传** `/api/comm-logs/batch` (routes/comm_logs.py):
+- `rows.append()` 加 `'effective_version_id': item.get('effective_version_id')` 字段
+- 边缘暂不送 → NULL (向后兼容, 不破坏老边缘)
+
+#### 边缘侧 batch upload 暂不改
+
+按 plan 本次只动平台. 边缘批量上传字段先空着, 后续单独补 (边缘需要自己算 active 版本)。
+
+#### 验证 (部署后 2 分钟)
+
+```sql
+SELECT effective_version_id, COUNT(*)
+FROM comm_logs WHERE ts > NOW() - INTERVAL '2 min'
+GROUP BY effective_version_id;
+
+ effective_version_id | count
+----------------------+-------
+                      |    39   ← 边缘 batch 上传 (本次未改, 预期 NULL)
+                   14 |    17   ← 平台 hook 装饰器路径 (G-022 填了)
+```
+
+平台 hook 路径 100% 填充, 边缘 batch 暂保留 NULL, 符合 plan 设计。
+
+### 四、不做 (推迟)
+
+**D. 边缘 install_dir 周期清理 cron** — 调研报告评估:
+- 改动量 52 行 + 需加 `Driver.lkg_install_dir` 字段
+- MEDIUM 风险 (误删 lkg 目录破坏 rollback)
+- 边缘磁盘当前不紧张 (1 网关)
+- 未来当多网关 / 嵌入式小盘时再做, 记 TODO 到 `project_pending_features.md` 第 12 条
+
+### 五、影响文件
+
+#### 平台 repo (Netflex)
+| Type | Path | 改动 |
+|---|---|---|
+| M | `app/models/comm_log.py` | 加 effective_version_id 列 + to_dict |
+| M | `app/utils/comm_log_hook.py` | _resolve_effective_version_id + 写入路径 |
+| M | `app/routes/comm_logs.py` | batch_ingest 读字段 |
+| M | `app/__init__.py` | migration ALTER TABLE + index |
+
+#### 边缘 repo (netflex-edge-gateway)
+| Type | Path | 改动 |
+|---|---|---|
+| M | `app/services/driver_sync.py` | _restore_lkg_inplace 补 zip_path + 删 _refresh_manifest |
+| M | `app/models/driver.py` | 删 DriverAlarmCode / DriverParam |
+| M | `app/models/__init__.py` | 删 import + __all__ |
+| **DB** | DROP TABLE driver_param / driver_alarm_code | 手工 SQL (无 migration 文件) |
+
+### 六、累计 G 编号统计
+
+驱动管理一系列改造完整闭环:
+- G-019 读取层切换 (字典按 active 版本路由)
+- G-019.5 dataClass 分类 + start.sh 硬编码 fix + timing fix
+- G-020 「指派」vs「激活」语义拆分 + 历史 UI
+- G-021 驱动库 UI 优化 + 生效徽章 + 禁删保护
+- **G-022 收尾批: rollback fix + 死表清理 + 版本溯源** (本次)

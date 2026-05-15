@@ -83,6 +83,42 @@ def _extract_status_code(resp) -> int | None:
         return None
 
 
+def _resolve_effective_version_id(edge_sa_id, device_id):
+    """G-022: 查该日志产生时, 该网关激活的驱动版本 id。
+
+    策略:
+    - 该网关只有 1 个 active driver_target → 直接用它的 applied_version_id or version_id
+    - 多个 active target → 通过 device → product_type → 驱动版本 device_models 匹配
+    - 推不出 → None
+    """
+    if not edge_sa_id:
+        return None
+    from app.models import DriverTarget
+    targets = DriverTarget.query.filter_by(
+        edge_sa_id=edge_sa_id, is_active=True, deleted_at=None,
+    ).all()
+    if not targets:
+        return None
+    if len(targets) == 1:
+        t = targets[0]
+        return t.applied_version_id or t.version_id
+
+    # 多个 active: 通过 device_id 反推
+    if device_id:
+        from app.models import Device, ProductType, DriverVersion
+        dev = Device.query.get(device_id)
+        if dev and dev.device_type_id:
+            pt = ProductType.query.get(dev.device_type_id)
+            if pt:
+                model = pt.model or pt.name
+                # 在 targets 里找 device_models 包含该 model 的
+                for t in targets:
+                    v = DriverVersion.query.get(t.applied_version_id or t.version_id)
+                    if v and model in (v.device_models or []):
+                        return v.id
+    return None
+
+
 def _record_inbound(resp, rec: dict):
     from app.extensions import db
     from app.models import CommLog, Device
@@ -127,6 +163,11 @@ def _record_inbound(resp, rec: dict):
         except Exception:
             pass
 
+    # G-022: 查该网关此刻 active 的驱动版本
+    effective_version_id = _resolve_effective_version_id(
+        rec.get('edge_sa_id'), device_id,
+    )
+
     log = CommLog(
         ts=rec.get('start_ts') or datetime.now(timezone.utc),
         edge_sa_id=rec.get('edge_sa_id'),
@@ -142,6 +183,7 @@ def _record_inbound(resp, rec: dict):
         payload_size=rec.get('body_size'),
         status_code=_extract_status_code(resp),
         error=None,
+        effective_version_id=effective_version_id,   # G-022
     )
     db.session.add(log)
     db.session.commit()

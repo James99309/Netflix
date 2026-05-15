@@ -51,6 +51,10 @@ class CommLog(db.Model):
     # 老数据 NULL, 不受 UNIQUE 约束 (partial index WHERE client_id IS NOT NULL)
     client_id = db.Column(db.String(32), nullable=True, index=True)
 
+    # G-022: 该日志产生时, 网关 active 的驱动版本 (用于按当时字典解释 paramCode 等)
+    # 老数据 NULL; FK 不加约束避免删 version 时级联难定
+    effective_version_id = db.Column(db.Integer, nullable=True, index=True)
+
     __table_args__ = (
         db.Index('idx_comm_logs_edge_driver_ts', 'edge_sa_id', 'driver_name', 'ts'),
     )
@@ -73,4 +77,5 @@ class CommLog(db.Model):
             'status_code': self.status_code,
             'error': self.error,
             'client_id': self.client_id,
+            'effective_version_id': self.effective_version_id,
         }

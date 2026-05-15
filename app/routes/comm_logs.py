@@ -104,6 +104,8 @@ def batch_ingest_comm_logs():
                 'payload_size': payload_size,
                 'status_code': item.get('status_code'),
                 'error': item.get('error'),
+                # G-022: 边缘可送 effective_version_id (若不送则为 None, 不破坏向后兼容)
+                'effective_version_id': item.get('effective_version_id'),
             })
         except Exception as e:
             logger.warning('batch_ingest row prep failed: %s', e)

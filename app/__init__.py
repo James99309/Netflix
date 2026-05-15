@@ -380,6 +380,18 @@ def _auto_migrate():
             ))
             db.session.commit()
 
+        # G-022: 加 effective_version_id (该日志产生时网关 active 的驱动版本)
+        if 'effective_version_id' not in cols:
+            db.session.execute(text(
+                'ALTER TABLE comm_logs ADD COLUMN effective_version_id INTEGER'
+            ))
+            db.session.execute(text(
+                'CREATE INDEX IF NOT EXISTS ix_comm_logs_eff_version_id '
+                'ON comm_logs(effective_version_id) WHERE effective_version_id IS NOT NULL'
+            ))
+            db.session.commit()
+            print('[migrate] G-022: comm_logs.effective_version_id added')
+
     # G-016 P2: comm_logs 24h retention - TimescaleDB add_job
     # (timescaledb 已安装; comm_logs 不是 hypertable, 用普通 DELETE)
     try:
