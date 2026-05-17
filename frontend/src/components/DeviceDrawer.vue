@@ -90,20 +90,43 @@
               <NfSelect v-model="form.parent_id" :options="parentNearEndOptions" placeholder="— 请选择上级近端机 —" />
             </div>
 
+            <!-- G-024 N-4: 远端机分批安装提示 (上级近端机已在线时新增需重启驱动) -->
+            <div class="form-row hint-remote-restart-row" v-if="form.type === '远端机'">
+              <div class="hint-banner">
+                ⚠️ 新增远端机后, 如果上级近端机已经在线, 需要在【网关详情】页重启对应驱动才能让新远端机被识别. 建议把同一近端机下的远端机批量录入完毕再做现场安装.
+              </div>
+            </div>
+
             <!-- 跨频合路器: 选择上级远端机 (parent_id) — 5.13 加 -->
             <div class="form-row" v-if="isCrossBandCombiner">
               <label>上级远端机 <span class="required">*</span> <span class="hint">（跨频合路器关联到具体远端机, 在二级拓扑显示）</span></label>
               <NfSelect v-model="form.parent_id" :options="parentRemoteOptions" placeholder="— 请选择上级远端机 —" />
             </div>
 
-            <!-- 设备 IP — 天线/信标 不显示 (业务规范) -->
-            <div class="form-row" v-if="form.type !== '天线' && form.type !== '信标'">
+            <!-- 设备 IP — 天线/信标/远端机 不显示
+                 G-024 B-4: 远端机自己没有以太网, 共享上级近端机的 IP, 改为只读提示 -->
+            <div class="form-row" v-if="form.type !== '天线' && form.type !== '信标' && form.type !== '远端机'">
               <label>
                 设备 IP
                 <span v-if="hasCap('driver_managed')" class="required">*</span>
                 <span class="hint">{{ hasCap('driver_managed') ? '(网关白名单匹配, 必填)' : '(可选)' }}</span>
               </label>
               <input v-model="form.device_ip" class="ctrl-input" placeholder="如：192.168.2.21" />
+            </div>
+
+            <!-- G-024 B-4: 远端机的 IP 字段只读提示 (共享近端机 IP, 驱动按 parent_id 关联) -->
+            <div class="form-row" v-if="form.type === '远端机'">
+              <label>设备 IP <span class="hint">(自动继承上级近端机, 无需填写)</span></label>
+              <div class="ctrl-input-readonly">共享上级近端机的 IP — 驱动按 parent_id 关联</div>
+            </div>
+
+            <!-- G-024 N-1: 设备编号 (SBBH) — 近端机/远端机的驱动协议路由 key (出厂烧录) -->
+            <div class="form-row" v-if="form.type === '近端机' || form.type === '远端机'">
+              <label>
+                设备编号 (SBBH) <span class="required">*</span>
+                <span class="hint">出厂烧录值, 驱动协议路由 key. {{ form.type === '远端机' ? '同一近端机下不能重复' : '近端机间不能重复' }}.</span>
+              </label>
+              <input v-model="form.device_channel_id" class="ctrl-input mono" placeholder="如 00 00 27 12 或 NEAR-001" maxlength="64" />
             </div>
 
             <!-- 产品规格 + 产品描述: 来自所选产品型号, 只读, 与详情抽屉同源 -->
@@ -287,6 +310,7 @@ function emptyForm() {
     product_type_id: '',
     location_desc:   '',
     device_ip:       '',
+    device_channel_id: '',  // G-024 N-1: 出厂烧录的设备编号 SBBH (驱动协议路由 key, 近端机/远端机用)
     area_id:         '',
     floor_id:        '',
     indoor_pos_x:    null,
@@ -328,6 +352,7 @@ watch(() => props.visible, (v) => {
         product_type_id: d.product_type_id || '',
         location_desc:   d.location_desc || '',
         device_ip:       d.device_ip || '',
+        device_channel_id: d.device_channel_id || '',  // G-024 N-1
         area_id:         _effArea,
         floor_id:        d.floor_id || '',
         indoor_pos_x:    d.indoor_pos_x ?? null,
@@ -568,7 +593,8 @@ async function handleSave() {
   }
 
   // Sprint H.1: driver_managed 设备必须填 IP (网关白名单匹配 key)
-  if (hasCap('driver_managed')) {
+  // G-024 B-4: 远端机自己没有以太网, 共享上级近端机的 IP, 跳过 IP 强校验
+  if (hasCap('driver_managed') && form.value.type !== '远端机') {
     const ip = (form.value.device_ip || '').trim()
     if (!ip) {
       formError.value = '该产品为网关托管类, 必须填写设备 IP (用于网关白名单)'
@@ -581,6 +607,40 @@ async function handleSave() {
     }
   }
 
+  // G-024 N-1: 设备编号 (SBBH) 校验 — 近端机/远端机的驱动协议路由 key
+  if (form.value.type === '近端机' || form.value.type === '远端机') {
+    const sbbh = (form.value.device_channel_id || '').trim()
+    if (!sbbh) {
+      formError.value = '请输入设备编号 (SBBH), 这是驱动协议路由 key (出厂烧录值)'
+      return
+    }
+    const editingId = props.editing ? props.editing.id : null
+    if (form.value.type === '远端机') {
+      // 同一 parent_id (上级近端机) 下不能重复
+      const dup = (props.allDevices || []).find(d =>
+        d.id !== editingId &&
+        d.type === '远端机' &&
+        d.parent_id != null && d.parent_id === form.value.parent_id &&
+        ((d.device_channel_id || '').trim() === sbbh)
+      )
+      if (dup) {
+        formError.value = `设备编号 "${sbbh}" 已被同近端机下设备「${dup.name}」占用`
+        return
+      }
+    } else {
+      // 近端机: 跨近端机不能重复 (同 type)
+      const dup = (props.allDevices || []).find(d =>
+        d.id !== editingId &&
+        d.type === '近端机' &&
+        ((d.device_channel_id || '').trim() === sbbh)
+      )
+      if (dup) {
+        formError.value = `设备编号 "${sbbh}" 已被近端机「${dup.name}」占用`
+        return
+      }
+    }
+  }
+
   saving.value = true
   try {
     const payload = {
@@ -588,8 +648,13 @@ async function handleSave() {
       type:           form.value.type,
       location_desc:  form.value.location_desc.trim() || null,
       product_type_id: form.value.product_type_id ? parseInt(form.value.product_type_id) : null,
-      device_ip:      (form.value.device_ip || '').trim() || null,
+      // G-024 B-4: 远端机 device_ip 留空 (共享上级近端机 IP, 让 uq_proj_ip partial unique 不触发)
+      device_ip:      form.value.type === '远端机' ? null : ((form.value.device_ip || '').trim() || null),
       location_mode:  form.value.location_mode || 'indoor',  // Sprint 2.4
+    }
+    // G-024 N-1: 近端机/远端机的设备编号 (SBBH) → device_channel_id
+    if (form.value.type === '近端机' || form.value.type === '远端机') {
+      payload.device_channel_id = (form.value.device_channel_id || '').trim() || null
     }
     // 室外 mode 带 GPS (如填了)
     if (form.value.location_mode === 'outdoor') {
@@ -769,6 +834,30 @@ async function handleSave() {
 .ctrl-input:disabled:hover,
 .ctrl-input[disabled]:hover { border-color: #e5e7eb; }
 textarea.ctrl-input:disabled { resize: none; }
+
+/* G-024 B-4: 远端机 IP 字段只读提示框 (跟 ctrl-input 视觉一致但不可输入) */
+.ctrl-input-readonly {
+  height: 36px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--text-3);
+  background: #f9fafb;
+}
+
+/* G-024 N-4: 远端机分批安装的橙色提示横幅 */
+.hint-remote-restart-row .hint-banner {
+  padding: 8px 12px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  border-radius: var(--radius-sm);
+  color: #9a3412;
+  font-size: 12px;
+  line-height: 1.6;
+}
 
 .cap-hint {
   display: flex; flex-wrap: wrap; gap: 4px; align-items: center;

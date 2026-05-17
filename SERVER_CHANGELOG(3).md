@@ -1035,3 +1035,278 @@ GROUP BY effective_version_id;
 - G-020 「指派」vs「激活」语义拆分 + 历史 UI
 - G-021 驱动库 UI 优化 + 生效徽章 + 禁删保护
 - **G-022 收尾批: rollback fix + 死表清理 + 版本溯源** (本次)
+
+
+---
+
+## G-024 模拟光端机驱动落地（含准备 + B 系列 + N 系列）
+
+时间：2026-05-16 ~ 2026-05-17
+
+### 背景
+
+收到驱动包 `udp_simulation_near_num-1.0.0.zip`，目标支持"1 近端机 + N 远端机共享 IP"的拓扑。完整改造覆盖：驱动注册 + 产品库绑定 + 元数据修复（一阶段）+ 边缘 schema/sync/compat 改造（二阶段）+ 前端 DeviceDrawer 表单改造（三阶段）。仅 F-1/F-2 现场联调 + O-1/O-2/O-3 驱动包标准化推迟到 G-025（等现场设备 + 重打 1.0.1）。
+
+### 一、分析与计划（无代码改动）
+
+- 项目根新增 `模拟光端机驱动分析报告.md`：基于 javap 反编译事实，确认驱动是 TCP（包名误导）/ codeMap key = `ip+"/"+devNumber` / 远端机靠 parent_id 关联近端机共享 IP / TCP 60003 + Spring 8039 端口
+- 项目根新增 `模拟光端机驱动落地_plan.md`：识别 5 个 Blocker（B-1~B-5）+ 4 个非 Blocker（N-1~N-4）+ 3 个标准化（O-1~O-3），含 §0 上传后实测 + §-1 待查证核证结果
+
+### 二、DB 数据改动（4 条 SQL）
+
+#### C-1：上传驱动 ZIP（前端 admin UI）
+
+- 复用 `driver_types.id=7 slug=udp_simulation_near_num`（之前预留的占位槽）
+- 入库结果：
+  - `drivers.id=10 name=和源模拟近远端机驱动 type_id=7`
+  - `driver_versions.id=15 version=V1.0.0 spring_port=8039 sha256=5051450eb0...`
+  - `driver_versions.device_models` 自动解析入库（共 10 款型号，但**带 `,DEV_JDJ`/`,DEV_YDJ` 后缀**，详 B-5）
+
+#### C-2：10 个 ProductType 绑定 driver_version_id=15
+
+```sql
+UPDATE product_types SET driver_version_id = 15
+ WHERE deleted_at IS NULL
+   AND name IN ('智能光纤近端机', '智能光纤远端直放站')
+   AND brand = '和源通信'
+   AND model IN ('RFS-100 LT/M','RFS-400 LT/M','RFS-800 LT/M','RFS-88 LT/M',
+                 'RFT-BDA110 LT/M','RFT-BDA310 LT/M','RFT-BDA410 LT/M',
+                 'RFT-BDA400B LT/M','RFT-BDA810 LT/M','RFT-BDA88 LT/M');
+-- UPDATE 10
+```
+
+10 款型号（id=10/11/12/13/14/63/64/65/66/67）driver_version_id 从 NULL → 15。
+
+#### N-2：DriverType 友好名
+
+```sql
+UPDATE driver_types SET name = '和源模拟近远端机驱动' WHERE slug = 'udp_simulation_near_num';
+-- UPDATE 1
+```
+
+`driver_types.id=7` name 从 `"未分类 (udp_simulation_near_num)"` → `"和源模拟近远端机驱动"`。
+
+#### B-5：去 device_models 后缀（修 xml_parser 把驱动 xml `<model>` 原文存进 JSON 的副作用）
+
+驱动 xml `<model>RFS-100 LT/M,DEV_JDJ</model>` 带 `,DEV_JDJ` 后缀，xml_parser 老老实实存进 `driver_versions.device_models` JSON 数组。G-017 边缘过滤代码（`routes/devices.py:159-163`）用 `ProductType.name IN edge_models OR ProductType.model IN edge_models` 字面比，`'RFS-100 LT/M' != 'RFS-100 LT/M,DEV_JDJ'` → 边缘 device_sync 拿空设备列表。
+
+短期 SQL 修：
+
+```sql
+UPDATE driver_versions
+   SET device_models = '["RFS-100 LT/M","RFS-400 LT/M","RFS-800 LT/M","RFS-88 LT/M",
+                        "RFT-BDA110 LT/M","RFT-BDA310 LT/M","RFT-BDA410 LT/M",
+                        "RFT-BDA400B LT/M","RFT-BDA810 LT/M","RFT-BDA88 LT/M"]'::json
+ WHERE id = 15;
+-- UPDATE 1
+```
+
+长期：重打驱动 1.0.1 时去掉 xml `<model>` 后缀（标准化 O-3），或改 xml_parser 按 `,` 分段（影响面更大，先不做）。
+
+### 三、Blocker 改造（B-1 ~ B-4）
+
+#### B-2：edge.device 表加 parent_id 列
+
+`netflex-edge-gateway/app/models/device.py` 加列：
+
+```python
+parent_id = db.Column(
+    db.Integer,
+    db.ForeignKey('device.id', ondelete='SET NULL'),
+    nullable=True, index=True,
+)
+```
+
+`app/__init__.py` 加幂等 ALTER（沿用现有 try/except 吞错风格）：
+
+```python
+try:
+    db.session.execute(text('ALTER TABLE device ADD COLUMN parent_id INT NULL'))
+    db.session.commit()
+    app.logger.info('[migrate] device.parent_id added')
+except Exception:
+    db.session.rollback()
+try:
+    db.session.execute(text('ALTER TABLE device ADD INDEX ix_device_parent_id (parent_id)'))
+    db.session.commit()
+    app.logger.info('[migrate] device.parent_id index added')
+except Exception:
+    db.session.rollback()
+```
+
+`to_dict()` 也加 `parent_id` 输出。**不加 DB 层 FK constraint**——简化迁移，删父行为靠 sync 应用层保证。
+
+部署：`docker compose build gateway` + `up -d gateway`。container 启动后 migration log 显示 `[migrate] device.parent_id added` + `index added`。`DESCRIBE device` 看到 `parent_id int YES MUL NULL`。
+
+#### B-1：device_sync 拉 device_channel_id + parent_id（两阶段解析，含双写避让 fix）
+
+`netflex-edge-gateway/app/services/device_sync.py` 两处改：
+
+1. `_cloud_to_local` 加 `dev_id` 字段。⚠️ **双写避让**：云端 `device_channel_id` 为 NULL/空 时**不输出** `dev_id` 字段，避免覆盖 G-018 L1 路径（驱动协议抓取硬件 devId）已经填好的值。只有云端非空时才作为权威值同步：
+
+```python
+out = {...}
+cloud_channel_id = cloud_dev.get('device_channel_id')
+if cloud_channel_id:
+    out['dev_id'] = cloud_channel_id
+return out
+```
+
+2. `sync_from_cloud` 第一阶段 upsert 后加**第二阶段 parent_id 解析**：
+
+```python
+db.session.flush()  # 让第一阶段 INSERT 拿到 local.id
+cloud_id_to_code = {cd.get('id'): cd.get('device_code')
+                    for cd in rows if cd.get('id') and cd.get('device_code')}
+for cd in rows:
+    code = cd.get('device_code')
+    if cd.get('deleted_at') or not code: continue
+    local = Device.query.filter_by(code=code).first()
+    if local is None or local.deleted_at is not None: continue
+    cloud_parent_id = cd.get('parent_id')
+    if cloud_parent_id is None:
+        if local.parent_id is not None:
+            local.parent_id = None
+            stats['parent_cleared'] += 1
+        continue
+    parent_code = cloud_id_to_code.get(cloud_parent_id)
+    if not parent_code:
+        stats['parent_skipped'] += 1   # 本批没父, 等下次全量 sync 自愈
+        continue
+    local_parent = Device.query.filter_by(code=parent_code).first()
+    if local_parent is None or local_parent.deleted_at is not None:
+        stats['parent_skipped'] += 1
+        continue
+    if local.parent_id != local_parent.id:
+        local.parent_id = local_parent.id
+        stats['parent_resolved'] += 1
+```
+
+验证：单元测试 3 cases (`cloud 有值` / `cloud None` / `cloud 空字符串`) 全过；端到端 sync 前后 dev_id='00 00 27 12' 不变（L1 路径数据被保护）。
+
+#### B-3：compat.py /connect/getDriveParamAlarmInfo 改造
+
+`netflex-edge-gateway/app/routes/compat.py` 三件事：
+
+1. **新增远端机分支**：`device_type == 'far_end_machine'` 时按 ip 找近端机 → 用 `near.id` 找它名下的远端机。远端机不落 RejectedAttempt（让管理员通过近端机的 attempt 解决）：
+
+```python
+if device_type == 'far_end_machine':
+    near = Device.query.filter_by(
+        ip=ip, device_type='near_end_machine', deleted_at=None,
+    ).first()
+    if near is None:
+        return _err(f'no near_end_machine registered for ip={ip}...')
+    devs = Device.query.filter_by(
+        parent_id=near.id, device_type='far_end_machine', deleted_at=None,
+    ).all()
+    dict_dev = near
+    return _build_drive_param_alarm_resp(ip=ip, device_type=device_type,
+                                         dict_dev=dict_dev, devs=devs)
+```
+
+2. **非远端机分支加 ip 过滤**（之前 SQL 没按 ip 过滤会跨套近端机串数据；信道机单 IP 场景没显现但是潜伏 bug）：
+
+```python
+devs = Device.query.filter_by(
+    ip=ip, device_type=device_type, deleted_at=None,
+).all()
+```
+
+3. **devCodeList 加 `devNumber` 字段 + ip fallback**：
+
+```python
+dev_code_list = [
+    {
+        'ip': d.ip or ip,                       # 远端机 d.ip=NULL, fallback 到近端机 ip
+        'code': d.code,
+        'devNumber': d.dev_id or '',            # ★ 关键: driver codeMap key 后半段
+        'sn': d.sn or '', 'mn': d.mn or '',
+    }
+    for d in devs
+]
+```
+
+抽出辅助函数 `_build_drive_param_alarm_resp` 收敛两路逻辑（远端机/非远端机均调用）。
+
+验证：5 个 case 全过
+
+| # | 场景 | 结果 |
+|---|------|------|
+| 1 | 信道机 ip=192.168.2.21 type=4 回归 | 1 条 devCode, `devNumber: "00 00 27 12"` |
+| 2 | 远端机 type=3 无近端机 | errorNo=-1 + "no near_end_machine registered..." |
+| 3 | 近端机 fixture type=2 | 1 条 devCode, `devNumber: "NEAR-001"` |
+| 4 | 远端机 fixture type=3 (1 近 + 3 远) | **3 条 devCode, devNumber=REM-001/002/003 互不覆盖** |
+| 5 | 未知 ip type=2 | RejectedAttempt +1 行 status=pending |
+
+#### B-4 + N-1 + N-4：前端 DeviceDrawer.vue 三件套
+
+`Netflex/frontend/src/components/DeviceDrawer.vue`：
+
+- **B-4 远端机 IP 处理**：
+  - `form.value` 加 `device_channel_id` 字段
+  - 模板 IP 输入框 v-if 加 `form.type !== '远端机'` 排除条件
+  - 远端机时改显示只读虚框 `<div class="ctrl-input-readonly">共享上级近端机的 IP — 驱动按 parent_id 关联</div>`
+  - `handleSave` driver_managed IP 强校验跳过远端机：`if (hasCap('driver_managed') && form.value.type !== '远端机')`
+  - `payload.device_ip` 远端机时强制 null（防触发 `uq_proj_ip` partial unique）
+- **N-1 设备编号 (SBBH) 输入框**：
+  - 仅近端机/远端机展示，必填 + mono 字体
+  - `handleSave` 同 parent_id 下 device_channel_id 不重复校验（远端机）；近端机间 device_channel_id 不重复（全局）
+  - `payload.device_channel_id` 携带
+- **N-4 远端机分批安装提示横幅**：
+  - 远端机时在"上级近端机"下拉之后显示橙色横幅"⚠️ 新增远端机后, 如果上级近端机已经在线, 需要在【网关详情】页重启对应驱动..."
+- **CSS 配套**：加 `.ctrl-input-readonly` + `.hint-remote-restart-row .hint-banner` 样式（按 [feedback_ui_class_with_css] 必须同步）
+
+部署：`docker run --rm -v $(pwd):/workdir -w /workdir node:20-slim npm run build`（vite build 1.63s）+ `docker cp dist/. netflex-app:/app/frontend/dist/` 零 downtime。`curl -s http://localhost:5003/ | md5sum` = host dist md5 = container dist md5 = `f190f834c3c5...` 三方一致。
+
+视觉验证：用户截图确认三种 type 表单 + UI 走查通过。
+
+### 四、未做（推迟到 G-025）
+
+| ID | 改造 | 阻塞原因 |
+|----|------|------|
+| F-1 | 现场抓 TCP 报文确认 devNumber 字面格式 | 现场设备未到位 |
+| F-2 | 1 近端 + 3 远端端到端联调 | 同上 |
+| O-1 | 驱动 xml 每个 `<param>` 加 `<dataClass>` 分类标记（跟信道机 1.0.2 对齐）| 等 F-1 抓字面格式后一并重打 |
+| O-2 | `bin/start.sh` 中 `APP_HOME` 版本字符串 → 重打时同步 sed | 同上 |
+| O-3 | 重打 1.0.1 | 同上 |
+
+### 五、影响文件
+
+#### 平台 repo (Netflex)
+
+| Type | Path | 改动 |
+|------|------|------|
+| **DB** | `drivers` | INSERT 1 行（id=10）|
+| **DB** | `driver_versions` | INSERT 1 行（id=15）+ UPDATE device_models 去 ,DEV_JDJ/,DEV_YDJ 后缀 |
+| **DB** | `driver_params` / `driver_alarm_codes` | xml_parser 自动入库（条数未计）|
+| **DB** | `product_types` | UPDATE 10 行 driver_version_id |
+| **DB** | `driver_types` | UPDATE 1 行 name |
+| M | `frontend/src/components/DeviceDrawer.vue` | B-4 + N-1 + N-4 三件套（模板+script+CSS, +97 行）|
+| M (dist) | `frontend/dist/` | vite build 产物（hash 化新 chunk）|
+| 文件 | `D:\ETC_project\Netflex_claude_ni\模拟光端机驱动分析报告.md` | 新建（本地）|
+| 文件 | `D:\ETC_project\Netflex_claude_ni\模拟光端机驱动落地_plan.md` | 新建（本地）|
+
+#### 边缘 repo (netflex-edge-gateway)
+
+| Type | Path | 改动 |
+|------|------|------|
+| M | `app/models/device.py` | B-2 加 parent_id 列 + to_dict |
+| M | `app/__init__.py` | B-2 migration ALTER TABLE + index |
+| M | `app/services/device_sync.py` | B-1 加 dev_id 字段（双写避让）+ 两阶段 parent_id 解析 |
+| M | `app/routes/compat.py` | B-3 远端机分支 + ip 过滤 + devCodeList 加 devNumber + 抽辅助函数 |
+
+#### 服务器其它
+
+| Path | 说明 |
+|------|------|
+| `/tmp/udp_simulation_near_num-1.0.0.zip` | scp 上服务器（临时备份，可清理）|
+
+### 六、待解决（开 G-025 前先确认）
+
+| 项 | 影响 | 备选 |
+|---|------|-----|
+| EVERTAC 品牌 id=119/120 撞 model 字面 | G-017 多匹配 2 行，目前无害 | A. 软删；B. G-017 改优先 driver_version_id 关联 |
+| 远端机分批添加要重启驱动 | UX 不友好 | N-4 前端加提示文案（已完成）；长期可考虑 driver 加 reload codeMap 接口（改 Java 源码，本期不做）|
+| 现场设备未到位 | F-1/F-2 阻塞 | 一周内约 |
+| device_sync 双写避让的副作用 | 云端管理员清空 device_channel_id 后边缘 dev_id 不会跟随清空 | 业务上 acceptable；未来需要明确清空可加 sentinel 或显式 PATCH 接口 |
