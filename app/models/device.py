@@ -182,7 +182,10 @@ class Device(db.Model):
             'active_time': self.active_time,
             'source': self.source or 'manual',
             'gateway_id': self.gateway_id,
-            'last_seen_at': self.last_seen_at.isoformat() if self.last_seen_at else None,
+            # G-024 S4.1: last_seen_at 是 TIMESTAMP WITHOUT TIME ZONE 存的 UTC, isoformat() 无后缀
+            # 浏览器把它当本地时间渲染 → 北京区少 8h, 跟 active_time (bigint UTC 秒, 前端 unix 转本地)
+            # 对不齐. 加 'Z' 后缀让浏览器识别 UTC 自动 +8h.
+            'last_seen_at': (self.last_seen_at.isoformat() + 'Z') if self.last_seen_at else None,
             'major': self.major,
             'minor': self.minor,
             'tx_power': self.tx_power,

@@ -155,15 +155,20 @@ def _record_inbound(resp, rec: dict):
                     dev_code = path_parts[idx + 1]
         except Exception:
             pass
+    dev_obj = None
     if dev_code:
         try:
             dev = Device.query.filter_by(device_code=dev_code).filter(Device.deleted_at.is_(None)).first()
             if dev:
                 device_id = dev.id
-                # G-023: 接 last_seen_at — 边缘任何设备相关 push 都算 "看见过"
-                _now = datetime.now(timezone.utc)
-                if not dev.last_seen_at or dev.last_seen_at < _now:
-                    dev.last_seen_at = _now
+                dev_obj = dev
+                # G-023 + G-024 S3.1: 接 last_seen_at — 边缘任何设备相关 push 都算 "看见过".
+                # 注意 dev.last_seen_at 是 DB TIMESTAMP (naive), datetime.now(tz=utc) 是 aware,
+                # Python3 naive vs aware 比较抛 TypeError 被外层 except 吞掉 → last_seen_at 永远不更新.
+                # 这里统一用 naive UTC 写入 + 比较, 跟 DB 列语义一致.
+                _now_naive = datetime.utcnow()
+                if not dev.last_seen_at or dev.last_seen_at < _now_naive:
+                    dev.last_seen_at = _now_naive
         except Exception:
             pass
 
@@ -172,10 +177,26 @@ def _record_inbound(resp, rec: dict):
         rec.get('edge_sa_id'), device_id,
     )
 
+    # G-024 S3.6: driver_name 用 device_type 反查 (永远非空), 代替之前的 None.
+    # None 让 OR NULL filter 把所有 platform→edge 入站记录混进每个驱动视图.
+    # 注意 platform.devices.device_type 是中文 ('近端机'/'信道机'/...), 但
+    # CommLogPanel 调 API 传入的 driver_name 是英文 slug, 这里需要中→英翻译,
+    # 跟边缘 comm_log.driver_name 对齐. 未覆盖的中文型号原样回退避免漏数据.
+    _driver_name = None
+    if dev_obj:
+        _CN_TO_EN_DEVICE_TYPE = {
+            '信道机': 'channel_machine',
+            '近端机': 'near_end_machine',
+            '远端机': 'far_end_machine',
+            '对讲机': 'walkie_talkie',
+            '智能座充': 'charging_cabinet',
+        }
+        _driver_name = _CN_TO_EN_DEVICE_TYPE.get(dev_obj.device_type, dev_obj.device_type)
+
     log = CommLog(
         ts=rec.get('start_ts') or datetime.now(timezone.utc),
         edge_sa_id=rec.get('edge_sa_id'),
-        driver_name=None,   # 平台侧暂不解析驱动名(edge sa 通常一对一绑 driver 集)
+        driver_name=_driver_name,
         device_code=dev_code,
         device_id=device_id,
         source='platform',

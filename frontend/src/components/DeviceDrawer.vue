@@ -121,12 +121,15 @@
             </div>
 
             <!-- G-024 N-1: 设备编号 (SBBH) — 近端机/远端机的驱动协议路由 key (出厂烧录) -->
+            <!-- G-024 S2.5: 强化提示 — 必须跟驱动协议字节解码后的 devNumber 字面一致.
+                 实际坑 (sim 1.0.1): 设备 LCD 显示 0x00, 但驱动协议层字面是 "0" 不是 "00".
+                 填错的话 driver codeMap 反查不命中 → 设备永久 OFFLINE. -->
             <div class="form-row" v-if="form.type === '近端机' || form.type === '远端机'">
               <label>
                 设备编号 (SBBH) <span class="required">*</span>
-                <span class="hint">出厂烧录值, 驱动协议路由 key. {{ form.type === '远端机' ? '同一近端机下不能重复' : '近端机间不能重复' }}.</span>
+                <span class="hint">驱动协议字面值 — <b>不一定等于机身/LCD 显示值</b>. 优先查驱动文档或抓 tcpdump 看上行字节. {{ form.type === '远端机' ? '同一近端机下不能重复' : '近端机间不能重复' }}.</span>
               </label>
-              <input v-model="form.device_channel_id" class="ctrl-input mono" placeholder="如 00 00 27 12 或 NEAR-001" maxlength="64" />
+              <input v-model="form.device_channel_id" class="ctrl-input mono" placeholder='如 "0" / "00" / "00000001" — 看驱动文档' maxlength="64" />
             </div>
 
             <!-- 产品规格 + 产品描述: 来自所选产品型号, 只读, 与详情抽屉同源 -->

@@ -345,7 +345,15 @@
                           <span v-else class="value-none">—</span>
                         </div>
                         <div class="param-cell unit">{{ p.unit || '—' }}</div>
-                        <div class="param-cell rw">
+                        <div class="param-cell rw" style="display:flex;align-items:center;gap:6px;justify-content:flex-end">
+                          <!-- G-024 Fix C: RW 参数加 "下发" 按钮, 调 PATCH /api/devices/<id>/params -->
+                          <button v-if="p.power_rw === 'RW'"
+                                  class="btn-mini-edit"
+                                  :disabled="writingParam"
+                                  @click="onWriteParam(p)"
+                                  :title="`下发新值到设备 (当前 ${p.current_value ?? '未上报'})`">
+                            下发
+                          </button>
                           <span class="rw-badge" :class="p.power_rw === 'RW' ? 'writable' : 'readonly'">
                             {{ p.power_rw || 'R' }}
                           </span>
@@ -622,6 +630,43 @@ watch(alarmRange, () => { if (props.visible) refreshAll() })
 
 function handleClose() { emit('update:visible', false) }
 function handleEdit() { emit('edit', props.device); emit('update:visible', false) }
+
+// G-024 Fix C: 参数下发 — 弹 prompt 输入新值, 调平台 PATCH /api/devices/<id>/params,
+// 平台转发到 edge → driver:8039 /operation/modify → 设备硬件设值.
+const writingParam = ref(false)
+async function onWriteParam(p) {
+  if (writingParam.value) return
+  const promptTitle = `下发 ${p.param_name || p.param_code} 到 ${props.device?.name || '设备'}`
+  const promptMsg = `当前值: ${p.current_value ?? '未上报'}${p.unit ? p.unit : ''}\n输入新值${p.unit ? ` (${p.unit})` : ''}:`
+  // eslint-disable-next-line no-alert
+  const newVal = window.prompt(`${promptTitle}\n\n${promptMsg}`, p.current_value ?? '')
+  if (newVal === null) return  // 用户取消
+  if (newVal === '') {
+    // eslint-disable-next-line no-alert
+    window.alert('值不能为空')
+    return
+  }
+  writingParam.value = true
+  try {
+    const result = await api.patch(`/api/devices/${props.device.id}/params`, {
+      params: [{ paramCode: p.param_code, paramValue: newVal }],
+    })
+    if (result?.success) {
+      // eslint-disable-next-line no-alert
+      window.alert(`下发成功${result.data ? ' (' + result.data + ')' : ''}。设备会在下个轮询周期反馈最新值。`)
+      // 立即刷新一次, 后续会通过 SynchronizationTask 自动同步真实新值
+      setTimeout(refreshAll, 1500)
+    } else {
+      // eslint-disable-next-line no-alert
+      window.alert(`下发失败: ${result?.errorMsg || '未知错误'}`)
+    }
+  } catch (e) {
+    // eslint-disable-next-line no-alert
+    window.alert(`下发失败: ${e?.message || e}`)
+  } finally {
+    writingParam.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -834,6 +879,20 @@ function handleEdit() { emit('edit', props.device); emit('update:visible', false
 }
 .rw-badge.readonly { background: var(--surface); color: var(--text-3); }
 .rw-badge.writable { background: var(--accent-bg); color: var(--accent); }
+/* G-024 Fix C: 参数下发按钮 */
+.btn-mini-edit {
+  padding: 2px 8px;
+  font-size: 11px;
+  border: 1px solid var(--accent);
+  background: var(--white);
+  color: var(--accent);
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: var(--font-cn);
+  transition: all 0.15s ease;
+}
+.btn-mini-edit:hover:not(:disabled) { background: var(--accent); color: var(--white); }
+.btn-mini-edit:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Alarm status */
 .alarm-status-list { display: flex; flex-direction: column; gap: 8px; }

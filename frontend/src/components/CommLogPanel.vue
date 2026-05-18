@@ -250,7 +250,7 @@ function formatPayload(p) {
   }
 }
 
-watch([range], () => load())
+watch([range, () => props.driverName], () => load())
 
 onMounted(load)
 </script>

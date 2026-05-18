@@ -737,6 +737,48 @@ import os as _os
 import requests as _requests
 
 
+# G-024 Fix C: 平台 → 边缘 → driver 同步配置下发
+@bp.route('/api/devices/<int:did>/params', methods=['PATCH'])
+@role_required('admin', 'service')
+def patch_device_params(did):
+    """同步下发参数到设备 (经边缘网关 driver).
+
+    Body: {"params": [{"paramCode": "V_ZBBGJMX", "paramValue": "25"}, ...]}
+    Return: {success, errorMsg, data} — 等待 driver 返回确认 (timeout 15s).
+    """
+    d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first_or_404()
+    if not d.gateway_id:
+        return jsonify({'success': False,
+                        'errorMsg': 'device not bound to any gateway'}), 400
+    body = request.get_json(silent=True) or {}
+    params = body.get('params') or []
+    if not isinstance(params, list) or not params:
+        return jsonify({'success': False,
+                        'errorMsg': 'params must be non-empty array'}), 400
+
+    sa = ServiceAccount.query.filter_by(id=d.gateway_id, deleted_at=None).first()
+    if not sa or not sa.last_used_ip:
+        return jsonify({'success': False, 'errorMsg': 'gateway offline'}), 503
+
+    edge_port = _os.getenv('EDGE_API_PORT', '5000')
+    host = sa.last_used_ip
+    if host.startswith('172.') or host == '127.0.0.1':
+        host = 'host.docker.internal'
+    url = (f'http://{host}:{edge_port}/api/admin/devices/by-code/'
+           f'{d.device_code}/write-params')
+    try:
+        # 同步等响应 (跟 _passthrough_to_edge 的 fire-and-forget 不一样): 用户需要立即知道写成功否
+        r = _requests.post(url, json={'params': params}, timeout=15)
+        try:
+            payload = r.json()
+        except ValueError:
+            payload = {'success': False, 'errorMsg': f'edge bad response: {r.text[:200]}'}
+        return jsonify(payload), r.status_code
+    except _requests.RequestException as e:
+        return jsonify({'success': False,
+                        'errorMsg': f'edge unreachable: {e}'}), 502
+
+
 def _passthrough_to_edge(sa_id: int, method: str, sub_path: str, json_body=None):
     """异步透传给指定网关 (不阻塞前端响应)。失败下次边缘 push 会用真实状态覆盖 mirror。"""
     sa = ServiceAccount.query.filter_by(id=sa_id, deleted_at=None).first()
@@ -1098,7 +1140,9 @@ def delete_device(did):
 
 # Edge gateway heartbeat: update by device_code (cloud-side id unknown to edge).
 # Only status fields are writable — no schema-level mutation over this path.
-_BY_CODE_ALLOWED = {'is_online', 'status', 'active_time', 'sn', 'mn'}
+# G-024 S3.3: 加 last_seen_at — 边缘 driver 每次收到设备数据时上行更新 (语义: 最后收到该设备数据的时刻).
+# active_time 仍在 ALLOWED 但 handler 内有"仅首次写入"保护 (语义: 当前驱动首次收到该设备数据的时刻).
+_BY_CODE_ALLOWED = {'is_online', 'status', 'active_time', 'last_seen_at', 'sn', 'mn'}
 
 
 @bp.route('/api/devices/by-code/<string:code>', methods=['PATCH'])
@@ -1152,9 +1196,15 @@ def patch_device_by_code(code):
 
     touched = []
     for k, v in data.items():
-        if k in _BY_CODE_ALLOWED:
-            setattr(d, k, v)
-            touched.append(k)
+        if k not in _BY_CODE_ALLOWED:
+            continue
+        # G-024 S3.3: active_time 语义是 "当前驱动首次收到设备数据时刻", 只在 NULL 时写入,
+        # 后续 update 一律忽略. 之前每次 update_drive_status 都覆盖, 导致 active_time
+        # 始终是"最后一次心跳时刻", 跟 last_seen_at 语义重叠且常出现 active_time > last_seen_at.
+        if k == 'active_time' and d.active_time is not None:
+            continue
+        setattr(d, k, v)
+        touched.append(k)
     if not touched:
         return jsonify({'error': 'no allowed fields provided', 'allowed': sorted(_BY_CODE_ALLOWED)}), 400
     db.session.commit()
@@ -1262,6 +1312,18 @@ def device_driver_info(did):
 
     # Optionally attach XML drive metadata by quick parse (same as driver_manifest).
     xml_drive = {}
+    # G-024 FixE: driver_params 表没有 devType 列 → 同一驱动 (sim) 既管近端机又管远端机的
+    # paramCode 全混在一起返给 UI, 设备详情参数 Tab 显示 24 个 (近 7 + 远 17). 用 xml 解析
+    # 时的 devType 字段反过来过滤 — 只保留跟当前设备 device_type 匹配的子集.
+    _PT_CN_TO_DEV_X = {
+        '近端机': 'DEV_JDJ',
+        '远端机': 'DEV_YDJ',
+        '信道机': 'DEV_XDJ',
+        '对讲机': 'DEV_DJJ',
+        '智能座充': 'DEV_ZNZC',
+    }
+    xml_param_dev_types = {}  # paramCode → devType, 用于过滤
+    xml_alarm_codes_for_type = None  # alarmCode set 跟当前 device 匹配的; None=不过滤
     if driver:
         try:
             import tempfile as _tempfile
@@ -1273,10 +1335,44 @@ def device_driver_info(did):
                 if meta.get('device_xml'):
                     parsed = parse_device_xml(meta['device_xml'])
                     xml_drive = parsed.get('drive', {}) or {}
+                    for p in parsed.get('params', []):
+                        pc = p.get('paramCode')
+                        if pc:
+                            xml_param_dev_types[pc] = p.get('devType') or ''
             finally:
                 _shutil.rmtree(scratch, ignore_errors=True)
         except Exception:
             pass
+
+    # G-024 FixE: 按 devType 过滤 params_def
+    target_dev_type = _PT_CN_TO_DEV_X.get(d.device_type)
+    if target_dev_type and xml_param_dev_types:
+        params_def = [
+            p for p in params_def
+            if xml_param_dev_types.get(p.param_code) in (target_dev_type, '')
+        ]
+        # devType 为空字符串视为通用 (e.g. 万一某些参数 xml 没填 devType), 仍然显示
+
+    # G-024 FixE-2: 按 alarmCode 命名约定过滤 alarms_def.
+    # xml <alarm> 只有 alarmName + alarmCode 没 devType 字段, 但 alarmCode 命名
+    # 含明确的 _JD/_YD/_XD/_DJ hint (e.g. MNB_GJZT_JDSWG 近端收无光,
+    # MNB_GJZT_YDZB 远端驻波比). 用 hint 匹配, 同时保留无 hint 的通用告警.
+    _DEV_X_TO_ALARM_HINT = {
+        'DEV_JDJ': '_JD',  # 近端
+        'DEV_YDJ': '_YD',  # 远端
+        'DEV_XDJ': '_XD',  # 信道
+        'DEV_DJJ': '_DJ',  # 对讲
+    }
+    if target_dev_type and alarms_def:
+        my_hint = _DEV_X_TO_ALARM_HINT.get(target_dev_type)
+        other_hints = [h for h in _DEV_X_TO_ALARM_HINT.values() if h != my_hint]
+        if my_hint:
+            alarms_def = [
+                a for a in alarms_def
+                # 含本类型 hint 的留下; 或不属于任何明确类型 (通用告警) 也留下
+                if (my_hint in (a.code or ''))
+                or not any(h in (a.code or '') for h in other_hints)
+            ]
 
     driver_out = None
     if driver:

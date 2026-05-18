@@ -1310,3 +1310,163 @@ dev_code_list = [
 | 远端机分批添加要重启驱动 | UX 不友好 | N-4 前端加提示文案（已完成）；长期可考虑 driver 加 reload codeMap 接口（改 Java 源码，本期不做）|
 | 现场设备未到位 | F-1/F-2 阻塞 | 一周内约 |
 | device_sync 双写避让的副作用 | 云端管理员清空 device_channel_id 后边缘 dev_id 不会跟随清空 | 业务上 acceptable；未来需要明确清空可加 sentinel 或显式 PATCH 接口 |
+
+
+---
+
+## G-025 模拟光端机驱动业务闭环 (远端机轮询 / 参数下发 / UI 精细化)
+
+时间: 2026-05-18
+
+### 背景
+
+G-024 完成基础落地后 (近远端机 parent_id + 转正 + 自动上线最小通路), 设备显示在线但
+业务层面 7 个缺陷:
+
+1. 设备参数 24 个 MNB_* 全部 "—" (driver 不知道该 query 哪些 paramCode)
+2. 告警字典空白, 设备告警状态永远 0
+3. CommLogPanel 按驱动过滤不准 (driver_name=NULL 跨视图混合)
+4. 激活时间 / 最后活动时间显示时区错乱 (last_seen_at < active_time)
+5. driver SynchronizationTask NPE 阻断后续 MakeCodeAndSendThread (devAlarmList=[] fastjson 反序列化成 null)
+6. 直接添加新设备 / 远端机 driver codeMap 不刷新 (channelActive 只一次)
+7. 没有配置下发链路 (用户不能编辑参数值)
+
+### 根因 (跨多个层次)
+
+#### 主线: G-022 删了字典 bootstrap, 留下 driver query 死循环
+
+driver `MakeCodeAndSendThread.run` 字节码确认: 给设备发 query 命令的 paramCode 列表
+唯一来源是网关 `/connect/getDriveParamAlarmInfo` 返回的 `devParamList`. 当前 edge
+`_build_drive_param_alarm_resp` 从 `DeviceParam` 表 join 查 — 新设备 device_param 表
+为空 → 返 `[]` → driver Phase 1 `if size > 0` 短路 → 不发 query → 表永远空 (鸡生蛋).
+
+2.21 信道机有 16 个 V_* 参数值是因为 G-022 之前 `_refresh_manifest()` bootstrap 流程
+在 2026-04-16 留下了占位行 (db 验证 earliest=2026-04-16 latest=2026-05-18). 新装的
+sim driver (V1.0.1) 设备全部空表.
+
+#### 远端机轮询完整机制 (反编译还原)
+
+driver `deviceInfoTaskWorker` 字节码 line 246-309: 对每个 channel 内部, 遍历
+`ConnectDriveResp.getDevCodeList()` 每个 entry 起独立 MakeCodeAndSendThread,
+devNumber 不同. 实现了"近端机一个物理 TCP + 多个远端机透传"的轮询模型.
+
+driver `OperationMachineController.modifyMachine` 字节码: `POST /operation/modify`
+body 含 `devParamList` (JSON 字符串, 每条带 ip+code+paramCode+paramValue) + `type=1`.
+内部从 `NettyConfig.codeMap` 反查 `ip+"/"+devNumber` 找物理 channel, 拼 SET 命令字节
+通过 channel.writeAndFlush 发送. 这就是配置下发接口.
+
+### 改造主轴
+
+Fix A — `_build_drive_param_alarm_resp` 改为从 driver xml 实时解析:
+按 device_type → DEV_X (DEV_JDJ/DEV_YDJ/DEV_XDJ/...) map 过滤 `<deviceParam>/<devType>`,
+返回完整 paramList + alarmList. `@lru_cache(128)` 按 (driver_id, zip_path, device_type)
+缓存避免重复 IO. 取代 G-022 删除的 _refresh_manifest bootstrap 流程, 数据流路径变成:
+
+```
+driver channelActive → 调 paramAlarmUrl → 网关读 xml schema → 返完整 paramList
+  → driver Phase 1 给 codeMap 每个 devNumber 起 thread 发 query → 设备回数据
+  → driver 调 /connect/updateDriveInfo → 网关写 device_param + 上行 platform device_param_values
+```
+
+Fix B — 新建 `app/services/driver_dispatcher.py` (130 行) + edge endpoint
+`POST /api/admin/devices/by-code/<code>/write-params`. dispatch_param_write() 反查
+device → 通过 device_type pattern 反查 driver → 调 driver:spring_port `/operation/modify`.
+对远端机 ip=NULL 走 parent.ip fallback (保持跟 codeMap key 一致).
+
+Fix C — platform `PATCH /api/devices/<id>/params` 同步转发 (timeout 15s) 到 edge,
+前端 DeviceDetailDrawer 参数 Tab RW 字段加 "下发" 按钮, window.prompt 输入新值, 调 API
+等驱动确认, 1.5s 后刷新参数值.
+
+Fix D — `device_sync.py` 末尾 `inserted_types` 不空时, 按 device_type → driver pattern
+map 反查 driver 调 `driver_runtime.stop+start`. 解决用户直接 POST /api/devices 路径
+codeMap 不刷新问题, 跟 S2.1 promote-hook (转正路径) 互补覆盖. 一轮 sync 加多个同 type
+设备只重启一次.
+
+Fix E — `device_driver_info` endpoint 用现有 xml 解析的 devType 信息按当前设备
+device_type 过滤 params; 告警按 alarmCode 命名约定 (`_JD/_YD/_XD/_DJ` hint) 过滤.
+driver_params 表无 dev_type 列, 这是改动局限.
+
+### 配套修复 (S 系列)
+
+| ID | 范围 | 修法 |
+|---|---|---|
+| S2.1 | edge `ops.py` | promote-hook: rejected_attempts status='promoted' 时 stop+start 对应 driver |
+| S2.2 | platform `driver_xml.py` | model 解析 `.split(',')[0]` 剥 `,DEV_*` 后缀, 防 G-017 ProductType.model 字面 in_() 全部失配 |
+| S2.3 | edge `device_sync.py` | snapshot_iso 减 60s buffer 防 cursor 越过转正瞬间漏拉 |
+| S2.5 | platform `DeviceDrawer.vue` | SBBH 提示加强: 协议字面 != 机身/LCD 显示 |
+| S3.1 | platform `comm_log_hook.py` | last_seen_at naive vs aware 比较抛 TypeError 被 except 吞掉永远不写; 改用 datetime.utcnow() naive 跟 DB TIMESTAMP 一致 |
+| S3.2 / S4.4 | platform `comm_logs.py` | API filter 加 `__gateway_global__` 特殊值映射 (device_id IS NULL AND driver_name IS NULL); 去掉 OR NULL fallback 让单驱动视图严格匹配 |
+| S3.3 | platform `devices.py` | _BY_CODE_ALLOWED 加 last_seen_at; active_time 只在 d.active_time IS NULL 时接受 (首次语义) |
+| S3.4 | edge `compat.py` update_drive_status | body 加 last_seen_at; active_time 改为只在 offline->online 翻转时传 |
+| S3.5 | edge `compat.py` update_device_basic_info | 重写支持新驱动 paramCode/paramValue 形式; 4 个 C_SBXX_* (SBBH/SBSN/SBMN/ZDBH) 同时写 dev.sn/mn/dev_id + device_param 表 |
+| S3.6 | edge `compat.py` + platform hook | comm_log driver_name 反查 `dev.driver_name or dev.device_type` fallback; hook 加中文->英文 device_type map ('近端机' -> 'near_end_machine') |
+| S4.1 | platform `models/device.py` | last_seen_at `.isoformat() + 'Z'` 让浏览器识别 UTC 自动 +8h |
+| S4.2 | edge `cloud_uplink.py` | `_resolve_driver_by_code` fallback `dev.driver_name or dev.device_type` |
+| B1 | platform `CommLogPanel.vue` | watch 数组加 `() => props.driverName` 让切换驱动重新拉日志 (前 sprint deploy 漏 commit) |
+| N-2 | edge `compat.py` _build resp | devAlarmList 空时塞 `_PLACEHOLDER` 防 driver fastjson 反序列化成 null 触发 NPE (Fix A 后正常路径覆盖, 此为兜底) |
+
+### 修改文件
+
+#### platform repo (Netflex)
+
+| Type | Path | 说明 |
+|------|------|------|
+| M | `app/models/device.py` | S4.1 |
+| M | `app/routes/devices.py` | S3.3 + Fix C endpoint + Fix E xml-based filter |
+| M | `app/routes/comm_logs.py` | S3.2 / S4.4 |
+| M | `app/utils/comm_log_hook.py` | S3.1 + S3.6 |
+| M | `app/utils/driver_xml.py` | S2.2 |
+| M | `frontend/src/views/GatewayDetail.vue` | S4.4 网关全局选项 |
+| M | `frontend/src/components/CommLogPanel.vue` | B1 |
+| M | `frontend/src/components/DeviceDrawer.vue` | S2.5 |
+| M | `frontend/src/components/DeviceDetailDrawer.vue` | Fix C 下发按钮 + CSS |
+
+#### edge repo (netflex-edge-gateway)
+
+| Type | Path | 说明 |
+|------|------|------|
+| M | `app/routes/compat.py` | Fix A xml 解析 + N-2 + S3.5 重写 update_device_basic_info + S3.6 |
+| M | `app/routes/ops.py` | S2.1 promote-hook + Fix B write_device_params endpoint |
+| M | `app/services/cloud_uplink.py` | S4.2 |
+| M | `app/services/device_sync.py` | S2.3 cursor buffer + Fix D 新设备自动重启 |
+| A | `app/services/driver_dispatcher.py` | 新文件 Fix B (~130 行) |
+| M | `docker-compose.yml` | 加 60003 TCP 映射 (SIMULATION_TCP_HOST_PORT) |
+
+#### 服务器其它
+
+| Path | 说明 |
+|---|---|
+| edge `.env` | 加 SIMULATION_TCP_HOST_PORT=60003 (.env 在 .gitignore 内, 不入 git) |
+| `gateway_drive/udp_simulation_near_num-1.0.1.zip` | 本地重打 (start.sh APP_HOME 动态推导 + driVersion=V1.0.1 + bsdtar 兼容 Python zipfile) |
+| platform DB `driver_versions` id=16 | UPDATE device_models 去 `,DEV_*` 后缀 (历史数据 hotfix, S2.2 后新上传自动正确) |
+
+### 验证
+
+- Fix A: edge `device_param` 表 2.13 出现 8 个 MNB_JD* 真实值 + 4 个 C_SBXX_* basic info
+- Fix B: `curl edge:5000 .../write-params` 返 `{success: true}`, driver 收到命令字节给设备
+- Fix D: kill driver -> driver_runtime 30-60s 拉起 -> 远端机出现在 codeMap -> updateDriveStatus 含远端 code -> 远端机 ONLINE; device_sync 检测新增设备自动触发
+- Fix E: 2.13 近端机详情参数 Tab 7 项 MNB_JD*; 真实模拟远端机 lite 详情 17 项 MNB_YD*; 告警 Tab 同样分流 (近端 2 条 / 远端 6 条)
+- S4.1: 设备详情时间字段 "激活" / "最后活动" 显示正确时序 (last_seen >= active)
+- S4.4: CommLogPanel 选模拟近远端机驱动只显示该驱动相关流量; 切换到 "网关全局" 选项只看心跳/sync 等无设备关联流量
+
+### 关键反编译证据
+
+整套方案以反编译字节码为铁证, 不是猜测:
+
+```
+sim driver MNBUtil: hardcode 24 个 MNB_* + 4 个 C_SBXX_* 常量, 支持 driver xml 所有 paramCode
+sim driver ServerHandler.channelActive: 调 paramAlarmUrl 拿 devCodeList, 入 codeMap (ip+/+devNumber -> code)
+sim driver MakeCodeAndSendThread.run: 唯一从 ConnectDriveResp.getDevParamList() 取 paramCode 发 query
+sim driver SynchronizationTask.deviceInfoTaskWorker: 对每个 channel 内的 devCodeList 多 entry 起独立 thread (远端机 routing 实现)
+sim driver OperationMachineController POST /operation/modify: ip+code 在 codeMap 反查 devNumber 路由 + getSCommands 拼 SET 命令
+channel driver: 完全相同 schema (channel + sim 是同套老 NetFlex driver 设计)
+```
+
+### 待做 / Follow-up
+
+| 项 | 影响 | 备选 |
+|---|---|---|
+| driver_params 表加 dev_type 列 | FixE 现靠运行时 xml 解析, 性能可接受但耦合 xml 文件 | 加 migration + driver upload 时写入 |
+| `<deviceAlarm>` xml 加 devType 字段 | FixE-2 现靠 alarmCode 命名约定, 不稳健 | 跟驱动方协调 xml schema 扩展 |
+| driver hot-reload codeMap | Fix D 现每次新增设备触发整体重启 30-60s 中断 | 跟驱动方协调加 `POST /operation/reload-codemap` 接口, 需改 Java 源码 |
+| 配置下发 type 参数 | 暂只用 type='1' 单设备模式; modifyMachine 还有 type!=1 分支没探查 | 看 SET 操作场景需要时再反编译完整 |

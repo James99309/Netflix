@@ -157,11 +157,18 @@ def query_comm_logs(sa_id, driver_name):
         CommLog.edge_sa_id == sa.id,
         CommLog.ts >= since,
     )
-    # driver_name 匹配 OR NULL — NULL 是"网关整体活动":
-    #   - 平台 hook 入站记录 (network 网关→平台, 平台无法识别 driver_name)
-    #   - 边缘 sync 上传的非驱动归属请求 (边缘代理本身发的, 如 device sync)
-    # 这些都是"网关↔平台"链路的合法流量, 应当显示在驱动视图里
-    q = q.filter((CommLog.driver_name == driver_name) | (CommLog.driver_name.is_(None)))
+    # G-024 S4.4: driver_name 过滤分三种模式
+    #   1. driver_name='__gateway_global__'  → 只看 NULL 且 device_id IS NULL 的流量 (网关全局)
+    #   2. driver_name='channel_machine' 等  → 严格匹配, 不再 OR NULL 兜底 (每个驱动只显示自己)
+    #   3. 老兼容: 不传或未知值 → 旧行为兜底 (尽量不丢数据)
+    if driver_name == '__gateway_global__':
+        # 网关全局: 心跳/同步/陌生访问推送等无设备关联的流量
+        q = q.filter(
+            (CommLog.driver_name.is_(None)) & (CommLog.device_id.is_(None))
+        )
+    else:
+        # 单驱动: 严格按驱动 device_type slug 过滤 (S3.6 hook 已正确填充)
+        q = q.filter(CommLog.driver_name == driver_name)
 
     def _csv(k):
         v = request.args.get(k) or ''

@@ -90,7 +90,11 @@ def parse_device_xml(xml_path: str) -> dict:
     if dm is not None:
         for m in dm.findall('model'):
             if m.text and m.text.strip():
-                models.append(m.text.strip())
+                # G-024 S2.2: 部分驱动 device-xml.xml 把 model 写成 "RFS-400 LT/M,DEV_JDJ"
+                # 形式 (逗号后是 driveType 后缀)。G-017 边缘过滤是把这字段跟 ProductType.model
+                # 做精确字面 in_(...) 比对, 后缀会让所有匹配失败 → 设备永不被边缘拉到。
+                # 这里入库前剥掉 ",DEV_*" 后缀, 保持跟 ProductType.model 一致。
+                models.append(m.text.strip().split(',')[0].strip())
 
     params = []
     dp = root.find('deviceParam')
