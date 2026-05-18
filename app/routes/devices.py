@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify, current_app
 from flask_jwt_extended import verify_jwt_in_request, get_jwt
@@ -191,6 +192,19 @@ def list_devices():
         items = [d for d in items
                  if cap in pt_caps.get(d.get('product_type_id'), [])]
     return jsonify(items)
+
+
+# G-026 #3 refine: 抽屉"设备信息"tab refresh-device 用此单设备接口 (避免重拉整表)
+# Shape 跟 GET /api/devices 列表中每条 row 完全一致 (d.to_dict()).
+@bp.route('/api/devices/<int:did>', methods=['GET'])
+@login_required
+def get_device(did):
+    q = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None))
+    q = apply_project_scope(q, Device.project_id)
+    d = q.first()
+    if not d:
+        return jsonify({'error': 'device not found'}), 404
+    return jsonify(d.to_dict())
 
 
 @bp.route('/api/devices/positionable', methods=['GET'])
@@ -737,14 +751,16 @@ import os as _os
 import requests as _requests
 
 
-# G-024 Fix C: 平台 → 边缘 → driver 同步配置下发
+# G-024 Fix C + G-026: 平台 → 边缘 → driver 同步配置下发, 含审计日志
 @bp.route('/api/devices/<int:did>/params', methods=['PATCH'])
 @role_required('admin', 'service')
 def patch_device_params(did):
     """同步下发参数到设备 (经边缘网关 driver).
 
     Body: {"params": [{"paramCode": "V_ZBBGJMX", "paramValue": "25"}, ...]}
-    Return: {success, errorMsg, data} — 等待 driver 返回确认 (timeout 15s).
+    Return: {success, errorMsg, data, results} — results 为每条 paramCode 的 sent 状态.
+
+    G-026: 落 DeviceOpLog action=param_write, detail 含 paramCode/old/new/sent + errorMsg
     """
     d = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None)).first_or_404()
     if not d.gateway_id:
@@ -758,7 +774,10 @@ def patch_device_params(did):
 
     sa = ServiceAccount.query.filter_by(id=d.gateway_id, deleted_at=None).first()
     if not sa or not sa.last_used_ip:
-        return jsonify({'success': False, 'errorMsg': 'gateway offline'}), 503
+        payload = {'success': False, 'errorMsg': 'gateway offline'}
+        _log_param_write(d, params, payload)
+        # G-026: 业务错统一 200 + success=false, 让前端走 then 分支, 不依赖 HTTP status
+        return jsonify(payload), 200
 
     edge_port = _os.getenv('EDGE_API_PORT', '5000')
     host = sa.last_used_ip
@@ -767,16 +786,53 @@ def patch_device_params(did):
     url = (f'http://{host}:{edge_port}/api/admin/devices/by-code/'
            f'{d.device_code}/write-params')
     try:
-        # 同步等响应 (跟 _passthrough_to_edge 的 fire-and-forget 不一样): 用户需要立即知道写成功否
         r = _requests.post(url, json={'params': params}, timeout=15)
         try:
             payload = r.json()
         except ValueError:
             payload = {'success': False, 'errorMsg': f'edge bad response: {r.text[:200]}'}
-        return jsonify(payload), r.status_code
+        _log_param_write(d, params, payload)
+        return jsonify(payload), 200
     except _requests.RequestException as e:
-        return jsonify({'success': False,
-                        'errorMsg': f'edge unreachable: {e}'}), 502
+        payload = {'success': False, 'errorMsg': f'edge unreachable: {e}'}
+        _log_param_write(d, params, payload)
+        return jsonify(payload), 200
+
+
+def _log_param_write(device, params, payload):
+    """G-026: 落参数下发审计. detail 含每条 paramCode/old_value/new_value/sent + errorMsg."""
+    try:
+        # 旧值: 查 device_param_value (避免 N+1, 一次性查所有 paramCode)
+        old_map = {}
+        codes = [str(p.get('paramCode') or '') for p in params if p.get('paramCode')]
+        if codes:
+            from app.models.device_param_value import DeviceParamValue
+            for pv in DeviceParamValue.query.filter_by(device_id=device.id).filter(
+                    DeviceParamValue.param_code.in_(codes)).all():
+                old_map[pv.param_code] = pv.value
+        results_by_code = {}
+        for r in (payload.get('results') or []):
+            results_by_code[r.get('paramCode')] = r
+        # 按 paramCode 落一条 detail JSON
+        items = []
+        for p in params:
+            code = str(p.get('paramCode') or '')
+            new_v = p.get('paramValue')
+            r = results_by_code.get(code) or {}
+            items.append({
+                'paramCode': code,
+                'old_value': old_map.get(code),
+                'new_value': str(new_v) if new_v is not None else None,
+                'sent': bool(r.get('sent', payload.get('success', False))),
+                'errorMsg': r.get('errorMsg') or (payload.get('errorMsg') if not payload.get('success') else None),
+            })
+        result_tag = 'success' if payload.get('success') else 'failed'
+        detail = json.dumps({'items': items,
+                             'overall_error': payload.get('errorMsg')},
+                            ensure_ascii=False)
+        _log_op(device.project_id, device, 'param_write', result_tag, detail=detail)
+    except Exception as e:
+        current_app.logger.warning('param_write audit log failed: %s', e)
 
 
 def _passthrough_to_edge(sa_id: int, method: str, sub_path: str, json_body=None):

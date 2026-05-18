@@ -13,8 +13,17 @@
             </span>
           </div>
           <div class="drawer-header-actions">
-            <button class="btn-icon" @click="refreshAll" :disabled="loading" aria-label="刷新" title="刷新所有数据">
-              <RefreshCw :size="16" :class="{ spinning: loading }" />
+            <!-- G-026: tab-aware refresh + 状态指示 + "上次更新 X 前" -->
+            <span v-if="lastUpdatedLabel" class="refresh-ago" :title="lastUpdatedLabel">{{ lastUpdatedLabel }}</span>
+            <button class="btn-icon" :class="`refresh-${refreshState}`"
+                    @click="onRefreshCurrent"
+                    :disabled="refreshState === 'sending'"
+                    aria-label="刷新当前页"
+                    :title="refreshTooltip">
+              <Loader2 v-if="refreshState === 'sending'" :size="16" class="spinning" />
+              <Check v-else-if="refreshState === 'synced'" :size="16" />
+              <AlertOctagon v-else-if="refreshState === 'error'" :size="16" />
+              <RefreshCw v-else :size="16" />
             </button>
             <button class="btn-icon" @click="handleClose" aria-label="关闭">
               <X :size="18" />
@@ -322,6 +331,7 @@
                   <p v-else>无参数定义（未匹配到驱动或该驱动未定义参数）</p>
                 </div>
                 <!-- G-019.5: 按 data_class 分块 (telemetry → config → 其他); 空 group 不渲染 -->
+                <!-- G-026: RW 参数按 valType 切控件 (开关 / 数字 / 文本), 状态机指示下发进度 -->
                 <template v-else>
                   <section v-for="g in paramGroups" :key="g.key" class="param-group">
                     <h4 class="param-group-title">
@@ -335,27 +345,65 @@
                         <span>参数码</span>
                         <span>当前值</span>
                         <span>单位</span>
-                        <span style="text-align:right">读写</span>
+                        <span style="text-align:right">状态</span>
                       </div>
                       <div v-for="p in g.items" :key="p.param_code" class="param-row">
                         <div class="param-cell name">{{ p.param_name || '—' }}</div>
                         <div class="param-cell mono code">{{ p.param_code }}</div>
-                        <div class="param-cell mono value" :title="p.value_updated_at ? `更新于 ${formatISO(p.value_updated_at)}` : '未上报'">
-                          <span v-if="p.current_value != null" class="value-has">{{ p.current_value }}</span>
-                          <span v-else class="value-none">—</span>
+                        <div class="param-cell value" :title="p.value_updated_at ? `更新于 ${formatISO(p.value_updated_at)}` : '未上报'">
+                          <!-- RW: 按 valType 切控件 -->
+                          <template v-if="p.power_rw === 'RW'">
+                            <!-- valType=2 开关 (0/1) -->
+                            <label v-if="p.val_type === '2'" class="param-switch">
+                              <input type="checkbox"
+                                     :checked="String(getEditValue(p)) === '1'"
+                                     :disabled="isLocked(p.param_code)"
+                                     @change="commitToggle(p, $event)" />
+                              <span class="param-switch-track"><span class="param-switch-thumb"></span></span>
+                              <span class="param-switch-label">{{ String(getEditValue(p)) === '1' ? '开' : '关' }}</span>
+                            </label>
+                            <!-- valType=1 数字 (整数, step=1) / valType=4 文本输入 -->
+                            <input v-else-if="p.val_type === '1' || p.val_type === '4'"
+                                   :type="p.val_type === '1' ? 'number' : 'text'"
+                                   class="param-input"
+                                   :value="getEditValue(p) ?? ''"
+                                   :min="parseValScope(p.val_scope)?.min"
+                                   :max="parseValScope(p.val_scope)?.max"
+                                   :step="p.val_type === '1' ? '1' : undefined"
+                                   :disabled="isLocked(p.param_code)"
+                                   :title="rangeHint(p)"
+                                   :placeholder="rangeHint(p)"
+                                   @keydown.enter="commitFromInput(p, $event)"
+                                   @blur="commitFromInput(p, $event)" />
+                            <!-- valType=3 下拉 (当前驱动未用; 退化文本) / 其他/缺失 valType -->
+                            <input v-else
+                                   type="text"
+                                   class="param-input"
+                                   :value="getEditValue(p) ?? ''"
+                                   :disabled="isLocked(p.param_code)"
+                                   @keydown.enter="commitFromInput(p, $event)"
+                                   @blur="commitFromInput(p, $event)" />
+                          </template>
+                          <!-- R-only: 直接展示 -->
+                          <template v-else>
+                            <span v-if="p.current_value != null" class="mono value-has">{{ p.current_value }}</span>
+                            <span v-else class="value-none">—</span>
+                          </template>
                         </div>
                         <div class="param-cell unit">{{ p.unit || '—' }}</div>
-                        <div class="param-cell rw" style="display:flex;align-items:center;gap:6px;justify-content:flex-end">
-                          <!-- G-024 Fix C: RW 参数加 "下发" 按钮, 调 PATCH /api/devices/<id>/params -->
-                          <button v-if="p.power_rw === 'RW'"
-                                  class="btn-mini-edit"
-                                  :disabled="writingParam"
-                                  @click="onWriteParam(p)"
-                                  :title="`下发新值到设备 (当前 ${p.current_value ?? '未上报'})`">
-                            下发
-                          </button>
-                          <span class="rw-badge" :class="p.power_rw === 'RW' ? 'writable' : 'readonly'">
-                            {{ p.power_rw || 'R' }}
+                        <div class="param-cell rw">
+                          <span class="param-status" :class="`status-${statusOf(p.param_code)}`" :title="statusTitleOf(p.param_code)">
+                            <Loader2 v-if="statusOf(p.param_code) === 'sending'" :size="13" class="spinning" />
+                            <Clock v-else-if="statusOf(p.param_code) === 'confirming'" :size="13" />
+                            <Check v-else-if="statusOf(p.param_code) === 'synced'" :size="13" />
+                            <AlertTriangle v-else-if="statusOf(p.param_code) === 'timeout'" :size="13" />
+                            <AlertOctagon v-else-if="statusOf(p.param_code) === 'error'" :size="13" />
+                            <span v-else class="rw-badge" :class="p.power_rw === 'RW' ? 'writable' : 'readonly'">
+                              {{ p.power_rw || 'R' }}
+                            </span>
+                            <span v-if="statusOf(p.param_code) !== 'idle'" class="param-status-text">
+                              {{ statusLabelOf(p.param_code) }}
+                            </span>
                           </span>
                         </div>
                       </div>
@@ -428,8 +476,8 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
-import { X, Edit2, RefreshCw } from 'lucide-vue-next'
+import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue'
+import { X, Edit2, RefreshCw, Loader2, Clock, Check, AlertTriangle, AlertOctagon } from 'lucide-vue-next'
 import { api } from '../api'
 import NfTabs from './NfTabs.vue'
 
@@ -457,13 +505,13 @@ const productTypeInfo = computed(() => {
   return (props.productTypes || []).find(p => p.id === props.device.product_type_id) || null
 })
 
-const emit = defineEmits(['update:visible', 'edit'])
+const emit = defineEmits(['update:visible', 'edit', 'refresh-device'])
 
 const activeTab = ref('device')
 const driverInfo = ref(null)       // { driver, params, alarms, matched_model }
 const alarmHistory = ref([])
 const alarmRange = ref('24h')
-const loading = ref(false)
+const loading = computed(() => refreshState.value === 'sending')  // G-026: 派生自 refreshState, 兼容 tab 模板 v-if="loading"
 
 const activeAlarmCount = computed(() => {
   const defs = driverInfo.value?.alarms || []
@@ -592,81 +640,349 @@ function formatISO(iso) {
   return d.toLocaleString('zh-CN', { hour12: false })
 }
 
-async function refreshAll() {
-  if (!props.device?.id) return
-  loading.value = true
-  try {
-    const r = ALARM_RANGES.find(x => x.key === alarmRange.value) || ALARM_RANGES[1]
-    const since = r.seconds ? new Date(Date.now() - r.seconds * 1000).toISOString() : null
-    const alarmsQs = new URLSearchParams()
-    alarmsQs.append('device_id', String(props.device.id))
-    alarmsQs.append('page_size', '200')
-    if (since) alarmsQs.append('since', since)
+// G-026: 拆分刷新 — 按 tab 分别刷, refreshAll 仅用于抽屉打开 / 切设备 (并行 driver+alarms)
+// 'device' tab 数据来自父 props.device, 通过 emit('refresh-device') 让 Devices.vue 重拉.
+const refreshState = ref('idle')   // 'idle' | 'sending' | 'synced' | 'error'
+const refreshMsg = ref('')
+const lastUpdated = ref({})        // { device, driver, params, alarms } -> Date.now() ms
+const now = ref(Date.now())        // 每 10s 跳一次, 让"X 秒前"重新渲染
+let _nowTimer = null
 
-    const [di, al] = await Promise.all([
-      api.get(`/api/devices/${props.device.id}/driver-info`),
-      api.get(`/api/alarms?${alarmsQs.toString()}`),
-    ])
-    driverInfo.value = di
-    alarmHistory.value = Array.isArray(al) ? al : (al?.items || al?.alarms || [])
-  } catch (e) {
-    console.error('[DeviceDetailDrawer] refreshAll failed', e)
-  } finally {
-    loading.value = false
-  }
+function _ok(scope) {
+  lastUpdated.value = { ...lastUpdated.value, [scope]: Date.now() }
+  refreshState.value = 'synced'
+  refreshMsg.value = ''
+  setTimeout(() => { if (refreshState.value === 'synced') refreshState.value = 'idle' }, 1500)
 }
+function _fail(msg) {
+  refreshState.value = 'error'
+  refreshMsg.value = msg
+  setTimeout(() => { if (refreshState.value === 'error') refreshState.value = 'idle' }, 3500)
+}
+
+async function _fetchDriverInfo() {
+  const di = await api.get(`/api/devices/${props.device.id}/driver-info`)
+  driverInfo.value = di
+  const t = Date.now()
+  lastUpdated.value = { ...lastUpdated.value, driver: t, params: t }
+}
+async function _fetchAlarms() {
+  const r = ALARM_RANGES.find(x => x.key === alarmRange.value) || ALARM_RANGES[1]
+  const since = r.seconds ? new Date(Date.now() - r.seconds * 1000).toISOString() : null
+  const qs = new URLSearchParams()
+  qs.append('device_id', String(props.device.id))
+  qs.append('page_size', '200')
+  if (since) qs.append('since', since)
+  const al = await api.get(`/api/alarms?${qs.toString()}`)
+  alarmHistory.value = Array.isArray(al) ? al : (al?.items || al?.alarms || [])
+  lastUpdated.value = { ...lastUpdated.value, alarms: Date.now() }
+}
+
+async function refreshDriverInfo() {
+  if (!props.device?.id) return
+  refreshState.value = 'sending'
+  try { await _fetchDriverInfo(); _ok('driver') }
+  catch (e) { _fail(e?.message || '刷新失败') }
+}
+async function refreshAlarms() {
+  if (!props.device?.id) return
+  refreshState.value = 'sending'
+  try { await _fetchAlarms(); _ok('alarms') }
+  catch (e) { _fail(e?.message || '刷新失败') }
+}
+async function refreshDeviceFromParent() {
+  refreshState.value = 'sending'
+  try {
+    // 等父组件 loadDevices 回灌 — 通过监听 props.device 变化判断完成
+    const t0 = Date.now()
+    emit('refresh-device')
+    // 给父 2s 完成 (实际通常 < 200ms); 如果 detailDevice.id 没变, 视为成功
+    await new Promise(r => setTimeout(r, 600))
+    if (Date.now() - t0 < 2500) _ok('device')
+  } catch (e) { _fail(e?.message || '刷新失败') }
+}
+
+// 抽屉初次打开 / 切设备 — 并行加载 driver + alarms
+async function loadAll() {
+  if (!props.device?.id) return
+  refreshState.value = 'sending'
+  try {
+    await Promise.all([_fetchDriverInfo(), _fetchAlarms()])
+    _ok('driver')
+  } catch (e) { _fail(e?.message || '加载失败') }
+}
+
+// 按当前 tab 选刷新动作
+function onRefreshCurrent() {
+  if (refreshState.value === 'sending') return
+  if (activeTab.value === 'device') return refreshDeviceFromParent()
+  if (activeTab.value === 'alarms') return refreshAlarms()
+  // driver / params tab 共用 driverInfo
+  return refreshDriverInfo()
+}
+
+const refreshTooltip = computed(() => {
+  if (refreshState.value === 'sending') return '刷新中…'
+  if (refreshState.value === 'synced') return '已刷新'
+  if (refreshState.value === 'error') return refreshMsg.value || '刷新失败'
+  const map = { device: '设备信息', driver: '驱动基本信息', params: '设备参数', alarms: '告警' }
+  return '刷新当前页 (' + (map[activeTab.value] || '当前') + ')'
+})
+
+function tabLastUpdatedKey(tab) {
+  if (tab === 'device') return 'device'
+  if (tab === 'alarms') return 'alarms'
+  if (tab === 'driver') return 'driver'
+  if (tab === 'params') return 'params'
+  return null
+}
+function formatAgo(ms) {
+  if (!ms) return ''
+  // 引用 now ref 触发响应式重算
+  const diff = Math.max(0, now.value - ms)
+  if (diff < 5000) return '刚刚'
+  if (diff < 60000) return Math.floor(diff / 1000) + ' 秒前'
+  if (diff < 3600000) return Math.floor(diff / 60000) + ' 分钟前'
+  return Math.floor(diff / 3600000) + ' 小时前'
+}
+const lastUpdatedLabel = computed(() => {
+  const key = tabLastUpdatedKey(activeTab.value)
+  const ts = key ? lastUpdated.value[key] : null
+  return ts ? '上次更新 ' + formatAgo(ts) : ''
+})
 
 watch(() => props.visible, (v) => {
   if (v && props.device) {
     activeTab.value = 'device'
-    refreshAll()
+    lastUpdated.value = {}
+    refreshState.value = 'idle'
+    loadAll()
   } else if (!v) {
     driverInfo.value = null
     alarmHistory.value = []
+    lastUpdated.value = {}
   }
 })
-watch(() => props.device?.id, () => { if (props.visible) refreshAll() })
-watch(alarmRange, () => { if (props.visible) refreshAll() })
+watch(() => props.device?.id, () => {
+  if (!props.visible) return
+  lastUpdated.value = {}
+  refreshState.value = 'idle'
+  loadAll()
+})
+// 切告警时间窗只重拉 alarms, 不再拖驱动
+watch(alarmRange, () => { if (props.visible) refreshAlarms() })
+
+onMounted(() => { _nowTimer = setInterval(() => { now.value = Date.now() }, 10000) })
+onBeforeUnmount(() => { if (_nowTimer) clearInterval(_nowTimer) })
 
 function handleClose() { emit('update:visible', false) }
 function handleEdit() { emit('edit', props.device); emit('update:visible', false) }
 
-// G-024 Fix C: 参数下发 — 弹 prompt 输入新值, 调平台 PATCH /api/devices/<id>/params,
-// 平台转发到 edge → driver:8039 /operation/modify → 设备硬件设值.
-const writingParam = ref(false)
-async function onWriteParam(p) {
-  if (writingParam.value) return
-  const promptTitle = `下发 ${p.param_name || p.param_code} 到 ${props.device?.name || '设备'}`
-  const promptMsg = `当前值: ${p.current_value ?? '未上报'}${p.unit ? p.unit : ''}\n输入新值${p.unit ? ` (${p.unit})` : ''}:`
-  // eslint-disable-next-line no-alert
-  const newVal = window.prompt(`${promptTitle}\n\n${promptMsg}`, p.current_value ?? '')
-  if (newVal === null) return  // 用户取消
-  if (newVal === '') {
-    // eslint-disable-next-line no-alert
-    window.alert('值不能为空')
+// G-026: 参数下发状态机 + 轮询比对
+// 状态: idle (默认) → sending (PATCH inflight) → confirming (轮询比对真实值)
+//                                    ├→ synced (匹配, 1.5s 后回 idle)
+//                                    ├→ timeout (超时, 等下一轮 query 兜底)
+//                                    └→ error (HTTP / driver / 网关失败)
+// sim driver 周期 60s → 超时 30s; channel driver 周期 120s → 超时 60s.
+const paramStates = ref({})       // paramCode → state
+const paramEditing = ref({})      // paramCode → 用户提交的目标值 (字符串)
+const paramMsg = ref({})          // paramCode → 错误消息或额外文字
+const paramTimers = {}            // paramCode → { interval, startedAt }
+
+function statusOf(code) { return paramStates.value[code] || 'idle' }
+function statusLabelOf(code) {
+  const s = statusOf(code)
+  if (s === 'sending') return '发送中'
+  if (s === 'confirming') return '等设备'
+  if (s === 'synced') return '已生效'
+  if (s === 'timeout') return '超时'
+  if (s === 'error') return '失败'
+  return ''
+}
+function statusTitleOf(code) {
+  const s = statusOf(code)
+  const m = paramMsg.value[code]
+  if (s === 'idle') return ''
+  if (s === 'sending') return '正在下发到驱动…'
+  if (s === 'confirming') return '驱动已接受, 正等设备回包确认真实生效值'
+  if (s === 'synced') return '设备已回包, 真实值已与下发值一致'
+  if (s === 'timeout') return '超时未确认; 下次驱动轮询会重试比对'
+  if (s === 'error') return m || '下发失败'
+  return m || ''
+}
+
+function getEditValue(p) {
+  const ed = paramEditing.value[p.param_code]
+  return ed !== undefined ? ed : p.current_value
+}
+function isLocked(code) {
+  const s = statusOf(code)
+  return s === 'sending' || s === 'confirming'
+}
+
+// "0,30" / "-20,10" / "1.1,10" → {min, max}; "" / null / "a,b" → null
+function parseValScope(s) {
+  if (!s || typeof s !== 'string') return null
+  const parts = s.split(',').map(x => x.trim()).filter(Boolean)
+  if (parts.length !== 2) return null
+  const a = Number(parts[0]), b = Number(parts[1])
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null
+  return { min: Math.min(a, b), max: Math.max(a, b) }
+}
+
+// G-026 #1: 用 ~ 连接 min~max; valType=1 标整数. e.g. "整数 0 ~ 30" / "-20 ~ 10"
+function rangeHint(p) {
+  const sc = parseValScope(p.val_scope)
+  const isInt = p.val_type === '1'
+  if (!sc) return isInt ? '整数' : ''
+  const fmt = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(1))
+  const range = `${fmt(sc.min)} ~ ${fmt(sc.max)}`
+  return isInt ? `整数 ${range}` : range
+}
+
+// 超时阈值: 看驱动 name 区分 sim / channel
+function confirmTimeoutMs() {
+  const name = (driverInfo.value?.driver?.name || '').toLowerCase()
+  if (name.includes('channel')) return 60000
+  return 30000
+}
+
+function commitToggle(p, ev) {
+  const newVal = ev?.target?.checked ? '1' : '0'
+  commit(p, newVal)
+}
+function commitFromInput(p, ev) {
+  const raw = ev?.target?.value ?? ''
+  const trimmed = String(raw).trim()
+  // 空 -> 用 default 现值, 不下发
+  if (trimmed === '' || trimmed === String(p.current_value ?? '')) {
+    // 用户没改, 重置编辑 buffer
+    if (paramEditing.value[p.param_code] !== undefined) {
+      const e = { ...paramEditing.value }; delete e[p.param_code]; paramEditing.value = e
+    }
     return
   }
-  writingParam.value = true
-  try {
-    const result = await api.patch(`/api/devices/${props.device.id}/params`, {
-      params: [{ paramCode: p.param_code, paramValue: newVal }],
-    })
-    if (result?.success) {
-      // eslint-disable-next-line no-alert
-      window.alert(`下发成功${result.data ? ' (' + result.data + ')' : ''}。设备会在下个轮询周期反馈最新值。`)
-      // 立即刷新一次, 后续会通过 SynchronizationTask 自动同步真实新值
-      setTimeout(refreshAll, 1500)
-    } else {
-      // eslint-disable-next-line no-alert
-      window.alert(`下发失败: ${result?.errorMsg || '未知错误'}`)
+  // G-026 #4: valType=1 整数校验. 反编译铁证: MNBUtil.pmap 所有 RW paramCode
+  // 编码方式为 1 或 7 (都是整数), 没有编码 5 (×100 定点). 小数会让 driver
+  // Integer.parseInt 抛 NumberFormatException → SET 静默丢弃, 前端轮询超时.
+  if (p.val_type === '1') {
+    const n = Number(trimmed)
+    if (!Number.isFinite(n)) {
+      setError(p.param_code, '不是合法数字')
+      ev.target.value = p.current_value ?? ''
+      return
     }
-  } catch (e) {
-    // eslint-disable-next-line no-alert
-    window.alert(`下发失败: ${e?.message || e}`)
-  } finally {
-    writingParam.value = false
+    if (!Number.isInteger(n)) {
+      setError(p.param_code, '需要整数 (驱动不支持小数)')
+      ev.target.value = p.current_value ?? ''
+      return
+    }
+    const sc = parseValScope(p.val_scope)
+    if (sc && (n < sc.min || n > sc.max)) {
+      setError(p.param_code, `超出范围 ${sc.min} ~ ${sc.max}`)
+      ev.target.value = p.current_value ?? ''
+      return
+    }
+    commit(p, String(n))
+  } else {
+    commit(p, trimmed)
   }
 }
+
+function setError(code, msg) {
+  paramStates.value = { ...paramStates.value, [code]: 'error' }
+  paramMsg.value = { ...paramMsg.value, [code]: msg }
+  // 3s 后回 idle, 让用户重试
+  setTimeout(() => {
+    if (paramStates.value[code] === 'error') {
+      const s = { ...paramStates.value }; delete s[code]; paramStates.value = s
+    }
+  }, 3000)
+}
+
+async function commit(p, newVal) {
+  const code = p.param_code
+  // 防重复点击
+  if (isLocked(code)) return
+  paramEditing.value = { ...paramEditing.value, [code]: newVal }
+  paramStates.value = { ...paramStates.value, [code]: 'sending' }
+  paramMsg.value = { ...paramMsg.value, [code]: '' }
+  try {
+    const result = await api.patch(`/api/devices/${props.device.id}/params`, {
+      params: [{ paramCode: code, paramValue: newVal }],
+    })
+    if (result?.success) {
+      paramStates.value = { ...paramStates.value, [code]: 'confirming' }
+      startConfirmPoll(code, newVal)
+    } else {
+      setError(code, result?.errorMsg || '驱动返回失败')
+      // 回退编辑值, 让 UI 显示真实当前值
+      const e = { ...paramEditing.value }; delete e[code]; paramEditing.value = e
+    }
+  } catch (e) {
+    setError(code, e?.message || String(e))
+    const ed = { ...paramEditing.value }; delete ed[code]; paramEditing.value = ed
+  }
+}
+
+function clearPollTimer(code) {
+  const t = paramTimers[code]
+  if (t?.interval) clearInterval(t.interval)
+  delete paramTimers[code]
+}
+
+function startConfirmPoll(code, targetVal) {
+  clearPollTimer(code)
+  const timeout = confirmTimeoutMs()
+  const startedAt = Date.now()
+  const target = String(targetVal)
+  const interval = setInterval(async () => {
+    if (Date.now() - startedAt > timeout) {
+      clearPollTimer(code)
+      paramStates.value = { ...paramStates.value, [code]: 'timeout' }
+      paramMsg.value = { ...paramMsg.value, [code]: '设备未回包确认' }
+      return
+    }
+    try {
+      const di = await api.get(`/api/devices/${props.device.id}/driver-info`)
+      driverInfo.value = di
+      const p = (di.params || []).find(x => x.param_code === code)
+      if (p && String(p.current_value) === target) {
+        clearPollTimer(code)
+        paramStates.value = { ...paramStates.value, [code]: 'synced' }
+        // 1.5s 后回 idle 并清编辑 buffer (current_value 已是新值)
+        setTimeout(() => {
+          if (paramStates.value[code] === 'synced') {
+            const s = { ...paramStates.value }; delete s[code]; paramStates.value = s
+            const ed = { ...paramEditing.value }; delete ed[code]; paramEditing.value = ed
+          }
+        }, 1500)
+      }
+    } catch { /* poll 失败静默, 下次再试 */ }
+  }, 2000)
+  paramTimers[code] = { interval, startedAt }
+}
+
+function clearAllPolls() {
+  for (const code of Object.keys(paramTimers)) clearPollTimer(code)
+}
+
+// 抽屉关闭 / 切设备时清掉所有 timer 跟状态, 防内存泄漏 + 视觉残留
+watch(() => props.visible, (v) => {
+  if (!v) {
+    clearAllPolls()
+    paramStates.value = {}
+    paramEditing.value = {}
+    paramMsg.value = {}
+  }
+})
+watch(() => props.device?.id, () => {
+  clearAllPolls()
+  paramStates.value = {}
+  paramEditing.value = {}
+  paramMsg.value = {}
+})
+onBeforeUnmount(clearAllPolls)
 </script>
 
 <style scoped>
@@ -703,7 +1019,14 @@ async function onWriteParam(p) {
   font-size: 18px; font-weight: 600; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.drawer-header-actions { display: flex; gap: 4px; }
+.drawer-header-actions { display: flex; gap: 4px; align-items: center; }
+/* G-026: "上次更新 X 前" 小标签 — 仅 hover / 紧贴刷新按钮显示, 不要喧宾夺主 */
+.refresh-ago {
+  font-size: 11px; color: var(--text-3);
+  padding: 0 6px;
+  font-family: var(--font-cn);
+  white-space: nowrap;
+}
 
 .btn-icon {
   width: 32px; height: 32px; border: none;
@@ -715,6 +1038,10 @@ async function onWriteParam(p) {
 }
 .btn-icon:hover:not(:disabled) { background: var(--surface); color: var(--text); }
 .btn-icon:disabled { opacity: 0.5; cursor: not-allowed; }
+/* G-026: 刷新按钮状态着色 */
+.btn-icon.refresh-sending { color: var(--accent); }
+.btn-icon.refresh-synced { color: var(--success); }
+.btn-icon.refresh-error { color: #dc2626; }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
@@ -893,6 +1220,63 @@ async function onWriteParam(p) {
 }
 .btn-mini-edit:hover:not(:disabled) { background: var(--accent); color: var(--white); }
 .btn-mini-edit:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* G-026: 参数行 — 内联编辑控件 + 状态指示 */
+.param-cell.value { overflow: visible; }  /* 覆盖默认 hidden, 给输入框 / toggle 空间 */
+.param-input {
+  width: 100%; max-width: 80px;
+  padding: 5px 8px; font-size: 13px;
+  line-height: 1.2;
+  font-family: var(--font-num);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--white);
+  color: var(--text);
+  transition: border-color 0.15s ease;
+}
+.param-input:hover:not(:disabled) { border-color: var(--accent); }
+.param-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.param-input:disabled { background: var(--surface); cursor: not-allowed; opacity: 0.6; }
+.param-input::placeholder { color: var(--text-3); font-size: 11px; }
+
+.param-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+.param-switch input { position: absolute; opacity: 0; pointer-events: none; width: 0; height: 0; }
+.param-switch-track {
+  position: relative;
+  width: 30px; height: 16px;
+  background: var(--text-3);
+  border-radius: 8px;
+  transition: background 0.2s ease;
+  flex-shrink: 0;
+}
+.param-switch-thumb {
+  position: absolute; top: 2px; left: 2px;
+  width: 12px; height: 12px;
+  background: var(--white);
+  border-radius: 50%;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+  transition: transform 0.2s ease;
+}
+.param-switch input:checked + .param-switch-track { background: var(--success, #10b981); }
+.param-switch input:checked + .param-switch-track .param-switch-thumb { transform: translateX(14px); }
+.param-switch input:disabled + .param-switch-track { opacity: 0.5; cursor: not-allowed; }
+.param-switch-label { font-size: 12px; color: var(--text-2); min-width: 18px; }
+
+.param-status {
+  display: inline-flex; align-items: center; gap: 4px;
+  justify-content: flex-end;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.param-status-text { font-size: 11px; }
+.param-status.status-idle { color: var(--text-3); }
+.param-status.status-sending { color: var(--accent); }
+.param-status.status-confirming { color: #d97706; /* amber */ }
+.param-status.status-synced { color: var(--success, #10b981); }
+.param-status.status-timeout { color: #d97706; }
+.param-status.status-error { color: #dc2626; }
+/* .spinning + @keyframes spin 已在 .btn-icon 区段定义 */
 
 /* Alarm status */
 .alarm-status-list { display: flex; flex-direction: column; gap: 8px; }

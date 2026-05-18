@@ -397,7 +397,8 @@
     :systems="projectStore.systems"
     :gateways="projectStore.gateways"
     :product-types="cachedProductTypes"
-    @edit="openDeviceDialog" />
+    @edit="openDeviceDialog"
+    @refresh-device="refreshDetailDevice" />
 
   <RejectedAttemptDetailDrawer
     v-model:visible="rejectedDetailVisible"
@@ -756,6 +757,28 @@ watch(dialogVisible, (v) => {
 const detailDrawerVisible = ref(false)
 const detailDevice = ref(null)
 function openDetail(d) { detailDevice.value = d; detailDrawerVisible.value = true }
+
+// G-026 #3 refine: 抽屉"设备信息"tab 单独刷新 — 只拉这一台设备 (避免整表抖动);
+// 404 视为该设备已被移除 → 关抽屉 + toast 提示.
+async function refreshDetailDevice() {
+  if (!detailDevice.value) return
+  const id = detailDevice.value.id
+  try {
+    const fresh = await api.get(`/api/devices/${id}`)
+    detailDevice.value = fresh
+    // 顺便同步表格行 (避免 detail 跟 list 不一致)
+    const idx = (allDevices.value || []).findIndex(d => d.id === id)
+    if (idx >= 0) allDevices.value[idx] = fresh
+  } catch (e) {
+    if (e?.status === 404) {
+      detailDrawerVisible.value = false
+      showOpLogToast('该设备已被移除', 'warning')
+    } else {
+      console.error('[Devices] refreshDetailDevice failed', e)
+      showOpLogToast(e?.message || '刷新失败', 'error')
+    }
+  }
+}
 
 // === 删除确认 (单条 + 批量) ===
 const deleteConfirmVisible = ref(false)

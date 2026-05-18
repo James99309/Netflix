@@ -1470,3 +1470,289 @@ channel driver: 完全相同 schema (channel + sim 是同套老 NetFlex driver �
 | `<deviceAlarm>` xml 加 devType 字段 | FixE-2 现靠 alarmCode 命名约定, 不稳健 | 跟驱动方协调 xml schema 扩展 |
 | driver hot-reload codeMap | Fix D 现每次新增设备触发整体重启 30-60s 中断 | 跟驱动方协调加 `POST /operation/reload-codemap` 接口, 需改 Java 源码 |
 | 配置下发 type 参数 | 暂只用 type='1' 单设备模式; modifyMachine 还有 type!=1 分支没探查 | 看 SET 操作场景需要时再反编译完整 |
+
+
+---
+
+## G-026 设备参数下发抽屉打磨 + 通信日志驱动归属修正 + 驻波比标准化
+
+时间: 2026-05-18
+
+### 背景
+
+G-025 把模拟光端机驱动业务闭环 (远端机轮询 + 参数下发链路 + UI 精细化), 用户后续反馈
+打磨了 5 轮:
+
+1. 设备参数 Tab 只显示 (写) 不能编辑 — 当前值列只是文本, 不像信道机那样有写入控件
+2. 抽屉刷新按钮是 "全部刷新" 一锅端, 设备信息 Tab 又用 props 数据父组件不感知
+3. 驻波比物理值上报是 ×10 整数 (15 表示 1.5), 落库时没还原标准
+4. 参数下发的步进 / 小数支持没核实就上线了 — 反编译铁证 sim/channel 都只接整数
+5. CommLogPanel 选模拟近远端机驱动后 0 条日志 — driver_name 字段存的是 device_type slug, 跟下拉真名字面不匹配
+
+每个问题都不是孤立 UI 调整, 涉及"驱动协议铁证 / 数据形态语义 / 跨层标准化", 一个一个搞.
+
+### 模拟光端机驱动 V1.0.2 (xml `<dataClass>` 补全)
+
+G-025 落地后抽屉 24 个 RW 参数全部落 "其他" 块, 因为 sim driver `device-xml.xml` 没标
+`<dataClass>` 字段. 信道机驱动 V1.0.2 早就标好了 (14/14 全 classified). 这次重打 sim
+驱动 V1.0.2, 按 `powerRW` 划分 9 telemetry (R-only 光功率/温度/驻波比) + 15 config
+(RW 衰减/门限/告警使能). 全 24 个 `<param>` 块加 `<dataClass>` 子节点.
+
+打包: 服务器 `unzip` 解开 → `python3 patch_sim_xml.py` 加 24 个 dataClass + 改
+`<driVersion>V1.0.2</driVersion>` + 改 `<description>` → `zip -qr` 重新打 (Linux
+zip 自带 Info-ZIP 兼容 Python zipfile, 不用 bsdtar). 验证: `parse_device_xml` 实际
+读 24 项 dataClass = {config: 15, telemetry: 9} ✓.
+
+落点: `gateway_drive/udp_simulation_near_num-1.0.2.zip`. 用户在平台 UI 上传后生效.
+
+### Fix A — 设备参数 Tab valType 控件 (Phase 1 全套)
+
+#### A.1 按 valType 切控件
+
+XML 注释里写过 `1:增减数字框 / 2:开关(1开,0关) / 3:下拉 / 4:文本输入`. 之前
+G-024 Fix C 只给所有 RW 一个 "下发" 按钮弹 window.prompt, 极不优雅. 改成:
+
+| valType | 控件 | 触发提交 |
+|---|---|---|
+| 2 | 自定义 CSS toggle | `@change` (toggle 即发) |
+| 1 / 4 | `<input type=number/text>` | `@blur` 或 Enter |
+| 3 | (退化文本, 当前驱动未用到) | 同上 |
+| R-only | 直接显示文本 | — |
+
+`val_scope='0,30'` 解析为 `{min: 0, max: 30}`, 加到 `<input min max>` 属性.
+
+#### A.2 写入确认状态机 + 轮询比对
+
+反编译铁证 (driver `OperationMachineController.modifyMachine`):
+
+- sim driver `writeAndFlush(setBytes)` 后立刻 return SUCCESS, **不等设备回包**
+- 设备回包后驱动异步调 `/connect/updateDriveInfo` 把新值 push 回平台
+- 轮询周期: sim 60s, channel 120s — 这只是"设备不回包"的兜底, 正常 RTT 几百 ms
+
+UI 状态机:
+```
+idle → (用户改值) → sending → (PATCH 200) → confirming
+                              ↓ (PATCH 非200)
+                              error ⛔ (3.5s 后回 idle)
+confirming → (poll 2s 一次比对 current_value == target) → synced ✅ (1.5s 后回 idle)
+confirming → (超时 sim 30s / channel 60s) → timeout ⚠️
+```
+
+实现: `paramStates` / `paramEditing` / `paramMsg` / `paramTimers` 四个 ref, 每个
+paramCode 一份状态. 抽屉关闭 / 切设备时 `clearAllPolls()` 防 timer 泄漏.
+
+#### A.3 整数限制 (反编译铁证 sim/channel 全部 RW 不支持小数)
+
+反编译 `MNBUtil.pmap` 静态初始化, 全 15 个 sim RW paramCode 的编码:
+
+| paramCode | pmap | 编码 |
+|---|---|---|
+| MNB_JDSXSJ / JDXXSJ / YDSXSJ / YDXXSJ (ATT) | `40/41 04\|04\|1` | 1 (整数) |
+| MNB_JDXXSRGGL (过功率门限) | `54 04\|04\|7` | 7 (signed 整数) |
+| MNB_YDXXSCQGL (欠功率门限) | `55 04\|04\|7` | 7 |
+| MNB_YDXXZBBMX (驻波比告警门限) | `50 04\|04\|1` | 1 |
+| MNB_GJSN_* (8 个告警使能) | `XX 02\|04\|1` | 1 |
+
+**编码 1/7 都是 plain integer**. 没有任何 RW 使用编码 5 (×100 定点小数).
+channel driver `SZBUtil.getSCommand` 也是 `intToHex(...)`, V_ZBBGJMX 同样整数.
+
+用户输入 `5.5` → driver `Integer.parseInt("5.5")` 抛 NumberFormatException →
+`getSCommands` 返 null → SET 静默丢弃, HTTP 还是返 SUCCESS, 前端轮询永远等不到 →
+timeout. 表面无错本质失败.
+
+UI 改: `:step="1"` + `commitFromInput` 加 `Number.isInteger(n)` 校验 +
+placeholder/title 标 "整数". 越界 → 红色 ⚠ 3.5s 提示 + 回退原值.
+
+#### A.4 范围连接符 + 输入框尺寸
+
+`整数 0 ~ 30` 取代 `0,30`. 输入框 width 110→80px / padding 2/8→5/8 (高了 + 紧凑).
+
+#### A.5 tab-aware 刷新 + 状态指示 + 时间戳 + 单设备 GET
+
+原 refresh 按钮一锅端 ("设备信息" Tab 还实际是 no-op 因为数据从 props 来).
+拆成三条路径:
+
+| 当前 tab | 刷新动作 | API |
+|---|---|---|
+| 设备信息 | emit `refresh-device` 让父组件拉单条 | **新加** `GET /api/devices/<int:did>` |
+| 驱动基本信息 / 设备参数 | 只刷 driverInfo | `/driver-info` |
+| 告警 | 只刷 alarmHistory | `/alarms` |
+
+刷新按钮 4 态着色 (`idle/sending/synced/error`), tooltip 跟随 tab 切. 旁边加
+"上次更新 X 前" 时间戳, 每 10s tick 重算. 切告警时间窗 (`alarmRange`) 也只重拉
+alarms 不再拖驱动一起.
+
+单设备 GET 接口避免老办法 (拉整列表然后 find by id) 的列表抖动副作用: 表格不重排、
+选中不丢, 父组件 (`Devices.vue`) 顺便用同条 row 更新 list 中对应位置. 404 → 自动
+关抽屉 + toast "该设备已被移除".
+
+#### A.6 配置下发 partial-failure + 审计
+
+反编译铁证 channel driver controller 用 `list.get(0)` **只接受首条 paramCode, 多余
+静默丢弃**; sim driver 才会遍历整 list 拼单帧 SET. `driver_dispatcher.py` 按
+`device_type` 二选一:
+
+- sim (`near_end_machine` / `far_end_machine`): 一次 POST 多 paramCode
+- channel (`channel_machine`): 串行 N 次 POST, 每次单条, 间隔 200ms 防淹设备
+
+返回结构加 `results[]` 让前端按 paramCode 区分成功/失败.
+
+平台 `patch_device_params` 落 `device_op_logs` 行 `action=param_write`, detail
+JSON 含 `[{paramCode, old_value, new_value, sent, errorMsg}]` + overall_error.
+业务错统一 HTTP 200 + `success=false`, 让前端走 then 分支不依赖 status code.
+
+### Fix B — 驻波比 ÷10 后端标准化
+
+设备硬件上报驻波比是 ×10 整数 (15 表示 VSWR=1.5, 22 表示 2.2). 用户要求**在
+后端统一变换, 让落库 + 任何下游页面都用标准值**.
+
+实现: edge `compat.py update_drive_info` 入库前应用 transform map:
+
+```python
+_PARAM_VALUE_TRANSFORMS = {
+    'MNB_YDXXZBB': 'vswr_div10',
+    'V_ZBB':       'vswr_div10',
+}
+```
+
+`vswr_div10` 用 Python `f'{v:g}'` 格式化: 11→"1.1", 22→"2.2", 10→"1" (整数省小数).
+
+变换在**单点** (update_drive_info入站), 同步影响:
+- 边缘 `device_param.value`
+- 平台 `device_param_values.value` (因为 by_code uplink 列表用的就是 stored_val)
+- 任何后续读取 (设备抽屉显示 / 健康度规则 / 报表)
+
+**不影响下发** (RW 阈值用户输入 5 就传 5, transform 只在入站读取路径).
+
+验证: 部署后 1 分钟驱动新一轮 query, DB 实测 `MNB_YDXXZBB 11 → 1.1`,
+`V_ZBB 11 → 1.1` ✓.
+
+老数据继续显示原值直到下一轮 query 覆盖 (sim 60s / channel 120s 内自愈), 不做
+迁移避免误改非 VSWR 类 11.
+
+### Fix C — 通信日志 driver_name 真名修正 + 网关全局重定义
+
+#### C.1 问题
+
+用户在 CommLogPanel 选 "和源模拟近远端机驱动" 后 0 条日志, 但在"网关全局" 反而
+能看到该驱动相关的下发 / 心跳. 数据流向反了.
+
+#### C.2 根因 (4 处历史偷懒)
+
+| 位置 | G-024 S 系列偷懒 |
+|---|---|
+| platform `comm_log_hook.py:194` | `driver_name = device_type slug` (例 `near_end_machine`) |
+| platform `comm_logs.py` 查询过滤 | `__gateway_global__` 限定为 NULL & device_id IS NULL (排他), 跟用户认知反过来 |
+| edge `cloud_uplink.py _resolve_driver_by_code` | 返 `dev.driver_name or dev.device_type` slug |
+| edge `compat.py _record_comm` | 同样 slug 兜底 |
+
+但 CommLogPanel 下拉的值是 `drivers.name` 真名 (`udp_channel_machine` /
+`和源模拟近远端机驱动`). 字面字符串跟 DB 不匹配 → 0 行.
+
+更复杂: edge `drivers.name` 跟 platform `drivers.name` 命名不同 — platform 取
+XML `<name>` (`和源模拟近远端机驱动` 中文), edge 取 XML `<uniqueKey>` 或包名
+(`udp_simulation_near_num` 英文). 同一驱动两边两个名.
+
+#### C.3 修法
+
+新建 `normalize_driver_name(raw)` 三层匹配 (`platform/comm_log_hook.py`):
+
+1. **Tier 1**: raw 已是 `drivers.name` 真名 → 原样返
+2. **Tier 2**: raw 是中文 device_type ('信道机') 或英文 slug ('channel_machine')
+   → CN→EN map → pattern → `drivers.name`
+3. **Tier 3**: raw 含某 pattern token (`'udp_simulation_near_num'` 含 `'simulation'`)
+   → 用该 device_type 的 patterns 反查
+4. 都查不到 → 原样返 raw (不丢日志)
+
+pattern map 含中文 token (`模拟近`, `近远端`, `信道`, `对讲`, `座充`) 兼容
+platform/edge 两边命名差异:
+
+```python
+_DEVICE_TYPE_TO_DRIVER_PATTERNS = {
+    'channel_machine':  ['channel_machine', 'channel', '信道'],
+    'near_end_machine': ['simulation_near', 'simulation', 'near_end', '模拟近', '近远端'],
+    'far_end_machine':  ['simulation_near', 'simulation', 'far_end', '模拟近', '近远端'],
+    'walkie_talkie':    ['walkie', 'talkie', '对讲'],
+    'charging_cabinet': ['charge', 'cabinet', 'znzc', '座充', '智能座充'],
+}
+```
+
+落点:
+
+| 文件 | 改动 |
+|---|---|
+| platform `comm_log_hook.py` | 加 `normalize_driver_name` + 设备相关用 device_type 反查; driver-self (e.g. `/api/drivers/me/report-status`) 用 body 的 `driver_name` slug → normalize |
+| platform `comm_logs.py batch_ingest` | 收 edge 上传后 normalize 每条 |
+| platform `comm_logs.py query` | 入参先 normalize 再过滤, 兼容前端传 slug |
+| edge `cloud_uplink.py _resolve_driver_by_code` | pattern map 反查 (edge 局部 drivers) |
+| edge `compat.py _record_comm` | 复用 `_resolve_driver_by_code`, 不再 device_type slug 兜底 |
+
+#### C.4 网关全局语义反转
+
+用户定义: **"网关全局 = 网关全部通信内容 (含所有驱动 + 设备 + 网关层流量)"**.
+G-024 S4.4 把它做成"无 device_id 且无 driver_name"(排他)反了.
+
+改: `query_comm_logs` 收 `__gateway_global__` → 无 driver_name 过滤. 前端
+`GatewayDetail.vue` dropdown 文案 "网关全局 (心跳/sync/陌生访问)" → "网关全局 (全部)".
+
+#### C.5 历史数据迁移
+
+```sql
+UPDATE comm_logs SET driver_name = '和源模拟近远端机驱动'
+  WHERE driver_name IN ('near_end_machine','far_end_machine');  -- 6634 行
+UPDATE comm_logs SET driver_name = 'udp_channel_machine'
+  WHERE driver_name = 'channel_machine';  -- 41151 行
+```
+
+总 47785 行迁好, 下拉立即生效.
+
+#### C.6 验证
+
+| 名称 | normalize 结果 |
+|---|---|
+| `'udp_simulation_near_num'` (edge 局部) | `'和源模拟近远端机驱动'` |
+| `'channel_machine'` (device_type slug) | `'udp_channel_machine'` |
+| `'near_end_machine'` (slug) | `'和源模拟近远端机驱动'` |
+| `'和源模拟近远端机驱动'` (已真名) | 原样 |
+| `'udp_channel_machine'` (已真名) | 原样 |
+
+部署后 2 分钟入库分布: `udp_channel_machine 141 / 和源模拟近远端机驱动 56 / 空 295`.
+空那批是 talkie-reports + `/connect/getDriveParamAlarmInfo` 等 driver-self
+无设备绑定路径, 留作下轮 follow-up.
+
+### 修改文件
+
+#### platform repo (Netflex)
+
+| Type | Path | 说明 |
+|------|------|------|
+| M | `app/routes/devices.py` | + `GET /api/devices/<id>`(单设备) + `_log_param_write` 审计 + 平台 PATCH params 返 200/`success=false` |
+| M | `app/utils/comm_log_hook.py` | + `normalize_driver_name` + 中文 token + body driver_name 提取 + 真驱动名反查 |
+| M | `app/routes/comm_logs.py` | batch_ingest normalize + 网关全局=全部 + query 入参 normalize |
+| M | `frontend/src/components/DeviceDetailDrawer.vue` | Phase 1 全套: valType 控件 + 状态机 + poll + tab-aware refresh + 时间戳 + 整数 + `~` 连接符 + 输入框样式 |
+| M | `frontend/src/views/Devices.vue` | + `@refresh-device` emit handler → 单设备 GET 替换 detailDevice + 表格同步 + 404 优雅关 |
+| M | `frontend/src/views/GatewayDetail.vue` | 网关全局文案 "全部" |
+
+#### edge repo (netflex-edge-gateway)
+
+| Type | Path | 说明 |
+|------|------|------|
+| M | `app/services/driver_dispatcher.py` | `_DEVICE_TYPE_RULES` (sim batch / channel 串行) + `results[]` partial-failure |
+| M | `app/services/cloud_uplink.py` | `_resolve_driver_by_code` 走 pattern map + 中文 token |
+| M | `app/routes/compat.py` | + `_PARAM_VALUE_TRANSFORMS` VSWR ÷10 入库前应用 + `_record_comm` 复用 `_resolve_driver_by_code` |
+
+#### 服务器其它
+
+| Path | 说明 |
+|---|---|
+| `gateway_drive/udp_simulation_near_num-1.0.2.zip` | XML 24 个 `<param>` 加 `<dataClass>`, driVersion V1.0.2 (本地包, 用户 UI 上传) |
+| platform DB `comm_logs` | UPDATE 47785 行: slug → 真驱动名 (`near_end_machine`/`far_end_machine` → `和源模拟近远端机驱动`; `channel_machine` → `udp_channel_machine`) |
+
+### 待做 / Follow-up
+
+| 项 | 影响 | 备选 |
+|---|---|---|
+| driver-self 路径补 driver_name | talkie-reports / `/connect/getDriveParamAlarmInfo` 等无设备绑定路径仍 NULL (网关全局能看, 单驱动看不到 — 量约 295/分钟) | edge `compat.py` form 加 `driveName` 字段提取 + platform talkie-reports hook 加 `talkieId → device → driver` 反查 |
+| `device_param_values` 时序写入 | telemetry hypertable 早已建好但还没 INSERT, 当前抽屉读的是覆盖式单值 (`device_param_values.value`) | edge update_drive_info hook 加 `INSERT INTO device_telemetry_ts`, telemetry data_class 才写 |
+| 告警事件 hypertable | alarms 表是 OLTP heap, 同 device+type 重复触发被 unique partial index 合并; 业务"告警时序"语义缺失 | 新建 `alarm_events (ts, device_id, alarm_code, action='raised/cleared')` hypertable + alarms hook 同步写 events |
+| `device_op_logs` UI | 审计已落库但前端没列表/详情入口 | 设备抽屉新增"操作日志" Tab |

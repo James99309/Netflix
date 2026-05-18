@@ -20,6 +20,88 @@ logger = logging.getLogger(__name__)
 _PAYLOAD_MAX = 4096
 
 
+# G-026: device_type → drivers.name 反查 (跟 driver_dispatcher.py 同一份 PATTERN map)
+# 让 comm_logs.driver_name 跟 CommLogPanel 下拉值 (drivers.name 真名) 严格对齐.
+_CN_TO_EN_DEVICE_TYPE = {
+    '信道机': 'channel_machine',
+    '近端机': 'near_end_machine',
+    '远端机': 'far_end_machine',
+    '对讲机': 'walkie_talkie',
+    '智能座充': 'charging_cabinet',
+}
+_DEVICE_TYPE_TO_DRIVER_PATTERNS = {
+    # G-026: 含中文 token 是因为平台 drivers.name 可能是 xml <name> 中文显示名
+    # (e.g. '和源模拟近远端机驱动'), edge drivers.name 是英文 slug (e.g. 'udp_simulation_near_num').
+    # 两边的 pattern 需要兼容
+    'channel_machine':  ['channel_machine', 'channel', '信道'],
+    'near_end_machine': ['simulation_near', 'simulation', 'near_end', '模拟近', '近远端'],
+    'far_end_machine':  ['simulation_near', 'simulation', 'far_end', '模拟近', '近远端'],
+    'walkie_talkie':    ['walkie', 'talkie', '对讲'],
+    'charging_cabinet': ['charge', 'cabinet', 'znzc', '座充', '智能座充'],
+}
+
+
+def _resolve_real_driver_name(device_type):
+    """device_type (中/英) → drivers.name 真名, 查不到回 None.
+
+    缓存级别: 仅函数内一次 query, 不做跨请求缓存 (driver 表改了立即生效).
+    """
+    if not device_type:
+        return None
+    dt_en = _CN_TO_EN_DEVICE_TYPE.get(device_type, device_type)
+    try:
+        from app.models import Driver
+        for p in _DEVICE_TYPE_TO_DRIVER_PATTERNS.get(dt_en, [dt_en]):
+            d = (Driver.query
+                 .filter(Driver.deleted_at.is_(None))
+                 .filter(Driver.name.like(f'%{p}%'))
+                 .order_by(Driver.id.desc())
+                 .first())
+            if d:
+                return d.name
+    except Exception:
+        pass
+    return None
+
+
+def normalize_driver_name(raw):
+    """任意 driver_name 字符串 → drivers.name 真名 (跟 CommLogPanel 下拉一致).
+
+    分层尝试:
+      1. raw 已是真名 → 直接返回
+      2. raw 是中文 device_type ('信道机') → CN→EN → pattern map → 真名
+      3. raw 是英文 slug 或 edge 局部驱动名 (e.g. 'udp_simulation_near_num')
+         → 含 token (simulation/channel/...) → pattern map → 真名
+      4. 都查不到 → 原样返回 raw (不丢日志)
+    """
+    if not raw:
+        return None
+    try:
+        from app.models import Driver
+        # Tier 1: 直接命中
+        if Driver.query.filter(Driver.deleted_at.is_(None), Driver.name == raw).first():
+            return raw
+        # Tier 2: device_type → pattern (中文 or 标准英文 slug)
+        name = _resolve_real_driver_name(raw)
+        if name:
+            return name
+        # Tier 3: raw 含某个 driver_type pattern token (e.g. 'udp_simulation_near_num' 含 'simulation')
+        raw_lower = raw.lower()
+        for dt_en, patterns in _DEVICE_TYPE_TO_DRIVER_PATTERNS.items():
+            if any(p in raw_lower for p in patterns):
+                for q in patterns:
+                    d = (Driver.query
+                         .filter(Driver.deleted_at.is_(None))
+                         .filter(Driver.name.like(f'%{q}%'))
+                         .order_by(Driver.id.desc())
+                         .first())
+                    if d:
+                        return d.name
+    except Exception:
+        pass
+    return raw   # 不丢: 真没匹配上, 至少留着原值, 不要变 NULL 漏到"网关全局"
+
+
 def log_edge_inbound(func):
     @wraps(func)
     def wrapper(*args, **kwargs):
@@ -126,6 +208,7 @@ def _record_inbound(resp, rec: dict):
     # Try to extract devCode from json body for device_id linkage
     dev_code = None
     device_id = None
+    body_driver_name = None    # G-026: /api/drivers/me/report-status 等驱动自身端点 body 里有
     try:
         if request.is_json:
             data = request.get_json(silent=True) or {}
@@ -134,6 +217,7 @@ def _record_inbound(resp, rec: dict):
                 if v:
                     dev_code = str(v)
                     break
+            body_driver_name = data.get('driver_name') or data.get('driverName')
             # batch events may carry devCode in first item
             if not dev_code:
                 for k in ('events', 'logs', 'params'):
@@ -177,21 +261,14 @@ def _record_inbound(resp, rec: dict):
         rec.get('edge_sa_id'), device_id,
     )
 
-    # G-024 S3.6: driver_name 用 device_type 反查 (永远非空), 代替之前的 None.
-    # None 让 OR NULL filter 把所有 platform→edge 入站记录混进每个驱动视图.
-    # 注意 platform.devices.device_type 是中文 ('近端机'/'信道机'/...), 但
-    # CommLogPanel 调 API 传入的 driver_name 是英文 slug, 这里需要中→英翻译,
-    # 跟边缘 comm_log.driver_name 对齐. 未覆盖的中文型号原样回退避免漏数据.
-    _driver_name = None
-    if dev_obj:
-        _CN_TO_EN_DEVICE_TYPE = {
-            '信道机': 'channel_machine',
-            '近端机': 'near_end_machine',
-            '远端机': 'far_end_machine',
-            '对讲机': 'walkie_talkie',
-            '智能座充': 'charging_cabinet',
-        }
-        _driver_name = _CN_TO_EN_DEVICE_TYPE.get(dev_obj.device_type, dev_obj.device_type)
+    # G-026: 解析真驱动名, 优先级:
+    #   1. 设备相关: dev.device_type → pattern map → drivers.name 真名
+    #   2. driver-self (e.g. /api/drivers/me/report-status): body 'driver_name' slug
+    #      → 经 normalize_driver_name 反查到真名
+    # 都失败 → None (落"网关全局" 之外的 catch-all 视图也能查到)
+    _driver_name = _resolve_real_driver_name(dev_obj.device_type) if dev_obj else None
+    if not _driver_name and body_driver_name:
+        _driver_name = normalize_driver_name(body_driver_name)
 
     log = CommLog(
         ts=rec.get('start_ts') or datetime.now(timezone.utc),

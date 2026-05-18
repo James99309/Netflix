@@ -9,6 +9,7 @@ from sqlalchemy import desc
 from app.extensions import db
 from app.models import CommLog, Device, DriverTarget, ServiceAccount
 from app.utils.auth import login_required, role_required
+from app.utils.comm_log_hook import normalize_driver_name  # G-026
 
 bp = Blueprint('comm_logs', __name__)
 logger = logging.getLogger(__name__)
@@ -92,7 +93,9 @@ def batch_ingest_comm_logs():
                 'ts': ts,
                 'edge_sa_id': edge_sa_id,
                 'client_id': client_id,
-                'driver_name': item.get('driver_name'),
+                # G-026: edge 可能发其本地驱动名 (udp_simulation_near_num) 或 device_type slug;
+                # 在平台侧反查 drivers.name 真名, 跟 CommLogPanel 下拉值严格对齐
+                'driver_name': normalize_driver_name(item.get('driver_name')),
                 'device_code': dev_code,
                 'device_id': device_id,
                 'source': source,
@@ -157,18 +160,14 @@ def query_comm_logs(sa_id, driver_name):
         CommLog.edge_sa_id == sa.id,
         CommLog.ts >= since,
     )
-    # G-024 S4.4: driver_name 过滤分三种模式
-    #   1. driver_name='__gateway_global__'  → 只看 NULL 且 device_id IS NULL 的流量 (网关全局)
-    #   2. driver_name='channel_machine' 等  → 严格匹配, 不再 OR NULL 兜底 (每个驱动只显示自己)
-    #   3. 老兼容: 不传或未知值 → 旧行为兜底 (尽量不丢数据)
+    # G-026: 重新定义"网关全局"语义 — "网关全部内容" (含所有驱动的所有通信).
+    # 单驱动入参可能是 driver_type slug ('channel_machine'/'near_end_machine') 或
+    # drivers.name 真名, normalize 之后跟 DB 存的真名严格匹配.
     if driver_name == '__gateway_global__':
-        # 网关全局: 心跳/同步/陌生访问推送等无设备关联的流量
-        q = q.filter(
-            (CommLog.driver_name.is_(None)) & (CommLog.device_id.is_(None))
-        )
+        pass
     else:
-        # 单驱动: 严格按驱动 device_type slug 过滤 (S3.6 hook 已正确填充)
-        q = q.filter(CommLog.driver_name == driver_name)
+        real_name = normalize_driver_name(driver_name) or driver_name
+        q = q.filter(CommLog.driver_name == real_name)
 
     def _csv(k):
         v = request.args.get(k) or ''

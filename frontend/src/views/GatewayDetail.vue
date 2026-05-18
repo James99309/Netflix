@@ -301,11 +301,9 @@
           <option v-for="t in (gateway?.targets || [])" :key="t.id" :value="t.driver_name">
             {{ t.type_name }} · {{ t.driver_display_name || t.driver_name }}
           </option>
-          <!-- G-024 S4.4: 网关全局选项 — 不关联具体设备的网关 ↔ 平台流量
-               (心跳/sync/陌生访问 push 等). 后端按 driver_name=__gateway_global__ 特殊值
-               过滤 device_id IS NULL 的记录 -->
+          <!-- G-026: 网关全局 = 网关全部通信 (所有驱动 + 设备 + 网关层流量) -->
           <option :value="'__gateway_global__'" v-if="gateway?.targets?.length">
-            网关全局 (心跳 / sync / 陌生访问)
+            网关全局 (全部)
           </option>
         </select>
       </div>
