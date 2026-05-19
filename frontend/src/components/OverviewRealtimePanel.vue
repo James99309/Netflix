@@ -150,6 +150,14 @@ function saveConfig() {
   } catch (_) { /* quota / privacy */ }
 }
 
+// 死设备清理: 已选 deviceId 不在 allDevices 里(白名单删除/区域切换), 静默剔除
+// 注意: allDevices 为空时不动 (API 失败的兜底, 防误伤)
+function pruneStaleSelections() {
+  if (!allDevices.value.length) return
+  const validIds = new Set(allDevices.value.map(d => d.id))
+  selectedDevices.value = selectedDevices.value.filter(e => validIds.has(e.deviceId))
+}
+
 // ── 数据加载 ──
 async function loadAllDevices() {
   if (!props.projectId) return
@@ -273,6 +281,7 @@ watch(() => `${props.projectId}|${props.areaId || ''}`, async () => {
   for (const k of Object.keys(historyOptions)) delete historyOptions[k]
   await loadAllDevices()
   loadConfig()
+  pruneStaleSelections()
   await refreshAllSelected()
 }, { immediate: true })
 

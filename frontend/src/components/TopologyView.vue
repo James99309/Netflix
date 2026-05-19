@@ -772,6 +772,8 @@ function renderToGraph() {
         })
       } else {
         // 折叠: 1 个聚合节点 + ×N 角标
+        // memberDevs 全空 (聚合内成员全被白名单删除) → 跳过, 不显示孤儿 "其他 ×0" 节点
+        if (memberDevs.length === 0) continue
         // 状态: 取成员中最高严重度
         let aggStatus = 'online'
         for (const dev of memberDevs) {
@@ -794,11 +796,11 @@ function renderToGraph() {
               class: `topo-node-body topo-node-aggregate topo-status-${aggStatus}`,
             },
             label: {
-              text: `${style.label} ×${memberIds.length}`,
+              text: `${style.label} ×${memberDevs.length}`,
               fill: '#e5e7eb', fontSize: 13, fontWeight: 700,
             },
           },
-          data: { dbId: n.id, isAggregate: true, members: memberIds, typeName, statusKey: aggStatus },
+          data: { dbId: n.id, isAggregate: true, members: memberDevs.map(d => d.id), typeName, statusKey: aggStatus },
         })
       }
       continue
@@ -899,7 +901,7 @@ function renderToGraph() {
       graph.addNode({
         id: `sys-label-${key}`,
         shape: 'rect',
-        x: n.grid_x - 6, y: n.grid_y - 28,
+        x: n.grid_x - 6, y: n.grid_y - 52,
         width: 96, height: 20,
         attrs: {
           body: {

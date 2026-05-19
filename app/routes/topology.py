@@ -29,6 +29,115 @@ START_X = 80         # 第一列左边距
 START_Y = 80         # 第一行顶部边距
 
 
+def _resolve_col_idx(dev_pt):
+    """根据 ProductType 推算它在 LAYOUT_COLS 里的列索引, 推不出返 None."""
+    if dev_pt is None:
+        return None
+    for i, col_def in enumerate(LAYOUT_COLS):
+        if col_def['col_type'] == dev_pt.product_type:
+            sub = col_def.get('sub_type')
+            if sub is None or sub == dev_pt.sub_type:
+                return i
+            # 合路器兜底: sub_type=same_band 时也接 NULL sub_type 设备
+            if col_def['col_type'] == '合路器' and dev_pt.sub_type is None and sub == 'same_band':
+                return i
+    return None
+
+
+def _reconcile_canvas(canvas):
+    """打开拓扑时 lazy 同步白名单到画布:
+      1B 已删: 单设备节点 device_id 不在 live → 删 (含其相关 link)
+              聚合 aggregate_device_ids 里筛掉非 live, 全员死 → 删整聚合
+      2B 新增: live 设备未在任何节点出现 → 追加到对应 LAYOUT_COLS 列尾
+      手动位置: 已存在节点的 grid_x/grid_y 不动
+      不处理 system_id 变化 (决策 3 暂不做, 节点位置不变)
+      空画布不补 (避免首次进入意外铺满, 用户应主动点 自动布局)
+    """
+    if canvas is None or canvas.level != 1:
+        return  # 二级画布单独逻辑, 不在此处理
+
+    nodes = list(canvas.nodes)
+    if not nodes:
+        return  # 空画布不动
+
+    project_id = canvas.project_id
+
+    # 1) 拉当前活设备 (含 product_type 用于推列)
+    live_rows = (db.session.query(Device, ProductType)
+                 .outerjoin(ProductType, Device.device_type_id == ProductType.id)
+                 .filter(Device.project_id == project_id,
+                         Device.deleted_at.is_(None))
+                 .all())
+    live_devs = {d.id: d for d, _pt in live_rows}
+    live_pt = {d.id: pt for d, pt in live_rows}
+    live_ids = set(live_devs.keys())
+
+    changed = False
+
+    # 2) 1B: 单设备节点 / 聚合节点死 ID 清理
+    for n in nodes:
+        if not n.is_aggregate and n.device_id and n.device_id not in live_ids:
+            # 显式删 link, FK CASCADE 应生效但 SQLAlchemy 默认会先 update FK 到 NULL,
+            # 这里直接物理删除 link 行更安全
+            TopologyLink.query.filter(
+                db.or_(TopologyLink.from_node_id == n.id,
+                       TopologyLink.to_node_id == n.id)
+            ).delete(synchronize_session=False)
+            db.session.delete(n)
+            changed = True
+        elif n.is_aggregate and n.aggregate_device_ids:
+            new_ids = [i for i in n.aggregate_device_ids if i in live_ids]
+            if not new_ids:
+                TopologyLink.query.filter(
+                    db.or_(TopologyLink.from_node_id == n.id,
+                           TopologyLink.to_node_id == n.id)
+                ).delete(synchronize_session=False)
+                db.session.delete(n)
+                changed = True
+            elif new_ids != n.aggregate_device_ids:
+                n.aggregate_device_ids = new_ids
+                changed = True
+
+    if changed:
+        db.session.flush()
+
+    # 3) 2B: 新增 live 设备追加 (重新拉一次 canvas.nodes, 上面可能删了)
+    nodes_after = list(canvas.nodes)
+    covered = set()
+    for n in nodes_after:
+        if n.is_aggregate:
+            covered.update(n.aggregate_device_ids or [])
+        elif n.device_id:
+            covered.add(n.device_id)
+    new_ids = [i for i in live_ids if i not in covered]
+
+    if new_ids:
+        # 按列分桶, 找该列已存在节点的 max grid_y, 在下面 +ROW_SPACING
+        max_y_by_col = {}
+        for n in nodes_after:
+            max_y_by_col[n.grid_x] = max(max_y_by_col.get(n.grid_x, START_Y - ROW_SPACING),
+                                          n.grid_y)
+        for dev_id in new_ids:
+            pt = live_pt.get(dev_id)
+            col_idx = _resolve_col_idx(pt)
+            if col_idx is None:
+                # 类型不在 5 列定义内 (如对讲机/天线/信标) — 跳过追加
+                continue
+            col_x = START_X + col_idx * COL_WIDTH
+            y = max_y_by_col.get(col_x, START_Y - ROW_SPACING) + ROW_SPACING
+            db.session.add(TopologyNode(
+                canvas_id=canvas.id,
+                device_id=dev_id,
+                grid_x=col_x, grid_y=y,
+                is_aggregate=False, collapsed=False,
+            ))
+            max_y_by_col[col_x] = y
+            changed = True
+
+    if changed:
+        db.session.commit()
+
+
 @bp.route('/api/topology/canvas/<int:project_id>', methods=['GET'])
 @login_required
 def get_canvas(project_id):
@@ -63,6 +172,15 @@ def get_canvas(project_id):
             db.session.commit()
         else:
             return jsonify({'error': 'canvas not found'}), 404
+
+    # 决策 1B+2B: 打开时 lazy 同步白名单 (死设备清理 + 新增追加)
+    try:
+        _reconcile_canvas(canvas)
+    except Exception as e:
+        # 同步失败不阻断 GET, 仍返回旧数据让前端先有显示
+        db.session.rollback()
+        import logging
+        logging.getLogger(__name__).warning('topology reconcile failed: %s', e)
 
     nodes = canvas.nodes.all()
     links = canvas.links.all()
