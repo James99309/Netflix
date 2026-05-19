@@ -40,17 +40,31 @@ _DEVICE_TYPE_TO_DRIVER_PATTERNS = {
     'charging_cabinet': ['charge', 'cabinet', 'znzc', '座充', '智能座充'],
 }
 
+# G-026 第二阶段: device_type "宿主驱动" 关系 — 该设备类型没有独立驱动进程,
+# 业务流量通过另一类型的驱动透传. 例: 对讲机数据由信道机驱动收集. 当 pattern map
+# 找不到自身驱动时, 沿 host 链找宿主驱动.
+_DEVICE_TYPE_HOST_DRIVER = {
+    'walkie_talkie': 'channel_machine',  # 对讲机靠信道机驱动收集 BLE + 通话/录音
+}
+
 
 def _resolve_real_driver_name(device_type):
     """device_type (中/英) → drivers.name 真名, 查不到回 None.
 
-    缓存级别: 仅函数内一次 query, 不做跨请求缓存 (driver 表改了立即生效).
+    流程:
+      1. 用 device_type 自身 patterns 反查 drivers 表 → 命中则返
+      2. 自身没驱动 → 看 _DEVICE_TYPE_HOST_DRIVER 有无宿主驱动 (e.g. 对讲机 → 信道机)
+         → 用宿主 device_type 重试
+      3. 都不行 → None
+
+    不做跨请求缓存 — driver 表改了立即生效.
     """
     if not device_type:
         return None
     dt_en = _CN_TO_EN_DEVICE_TYPE.get(device_type, device_type)
     try:
         from app.models import Driver
+        # 1. 自身 pattern 反查
         for p in _DEVICE_TYPE_TO_DRIVER_PATTERNS.get(dt_en, [dt_en]):
             d = (Driver.query
                  .filter(Driver.deleted_at.is_(None))
@@ -59,6 +73,17 @@ def _resolve_real_driver_name(device_type):
                  .first())
             if d:
                 return d.name
+        # 2. 宿主驱动 fallback (对讲机 → 信道机)
+        host = _DEVICE_TYPE_HOST_DRIVER.get(dt_en)
+        if host:
+            for p in _DEVICE_TYPE_TO_DRIVER_PATTERNS.get(host, [host]):
+                d = (Driver.query
+                     .filter(Driver.deleted_at.is_(None))
+                     .filter(Driver.name.like(f'%{p}%'))
+                     .order_by(Driver.id.desc())
+                     .first())
+                if d:
+                    return d.name
     except Exception:
         pass
     return None
@@ -262,13 +287,15 @@ def _record_inbound(resp, rec: dict):
     )
 
     # G-026: 解析真驱动名, 优先级:
-    #   1. 设备相关: dev.device_type → pattern map → drivers.name 真名
-    #   2. driver-self (e.g. /api/drivers/me/report-status): body 'driver_name' slug
-    #      → 经 normalize_driver_name 反查到真名
-    # 都失败 → None (落"网关全局" 之外的 catch-all 视图也能查到)
+    #   1. 设备相关: dev.device_type → pattern map (含宿主驱动 fallback) → drivers.name
+    #   2. driver-self (e.g. /api/drivers/me/report-status): body 'driver_name' slug normalize
+    #   3. 端点静态映射: /api/talkie-reports → 信道机驱动 (devCode 多为 null)
+    # 都失败 → None
     _driver_name = _resolve_real_driver_name(dev_obj.device_type) if dev_obj else None
     if not _driver_name and body_driver_name:
         _driver_name = normalize_driver_name(body_driver_name)
+    if not _driver_name and request.path == '/api/talkie-reports':
+        _driver_name = _resolve_real_driver_name('walkie_talkie')  # 走 host fallback → channel
 
     log = CommLog(
         ts=rec.get('start_ts') or datetime.now(timezone.utc),
