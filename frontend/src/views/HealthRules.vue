@@ -403,14 +403,25 @@
         </aside>
       </div>
     </Teleport>
+
+    <!-- G-027 D: 统一确认弹窗 (替换原生 confirm/alert) -->
+    <NfConfirm
+      v-model:visible="confirmDialog.visible"
+      :title="confirmDialog.title"
+      :message="confirmDialog.message"
+      :confirm-text="confirmDialog.confirmText"
+      @confirm="onConfirmYes"
+      @cancel="onConfirmNo"
+    />
   </PageLayout>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, reactive } from 'vue'
 import { api } from '../api'
 import PageLayout from '../components/PageLayout.vue'
 import NfSelect from '../components/NfSelect.vue'
+import NfConfirm from '../components/NfConfirm.vue'
 
 // 2+3 E (2026-05-11): 维度从 4 (online/alarm/param/link) 改成 4 类业务类别加权
 // online 不进滑块 (它是基础门槛, 离线直接 0), 但预览 breakdown 仍显示
@@ -633,15 +644,47 @@ async function createDraft() {
   }
 }
 
+// G-027 D: 用 NfConfirm 替换原生 confirm/alert (规范: NetFlex CLAUDE.md 禁止原生)
+const confirmDialog = reactive({
+  visible: false,
+  title: '确认操作',
+  message: '',
+  confirmText: '确定',
+  _resolve: null,
+})
+
+function askConfirm(message, { title = '确认操作', confirmText = '确定' } = {}) {
+  confirmDialog.title = title
+  confirmDialog.message = message
+  confirmDialog.confirmText = confirmText
+  confirmDialog.visible = true
+  return new Promise(resolve => { confirmDialog._resolve = resolve })
+}
+
+function onConfirmYes() {
+  if (confirmDialog._resolve) confirmDialog._resolve(true)
+  confirmDialog._resolve = null
+}
+
+function onConfirmNo() {
+  if (confirmDialog._resolve) confirmDialog._resolve(false)
+  confirmDialog._resolve = null
+}
+
 async function cancelEdit() {
   if (isNewRule.value && editing.value?.id) {
-    if (!confirm(`本次新建的规则 "${editing.value.name}" 将被删除, 是否继续?`)) return
+    const ok = await askConfirm(
+      `本次新建的规则 "${editing.value.name}" 将被删除, 是否继续?`,
+      { title: '取消并删除草稿', confirmText: '删除' },
+    )
+    if (!ok) return
     try {
       await api.delete(`/api/health-rules/${editing.value.id}`)
     } catch (e) {
       // 404 (已删) 视为成功, 其他错才报
       if (e?.status !== 404) {
-        alert(e?.message || '删除失败')
+        saveMsg.value = e?.message || '删除失败'
+        saveErr.value = true
         return
       }
     }
@@ -790,14 +833,23 @@ async function saveRule() {
 }
 
 async function confirmDelete(rule) {
-  if (rule.name === 'default-global') { alert('default-global 是内置规则, 不允许删除'); return }
-  if (!confirm(`确定删除规则 "${rule.name}"?`)) return
+  if (rule.name === 'default-global') {
+    saveMsg.value = 'default-global 是内置规则, 不允许删除'
+    saveErr.value = true
+    setTimeout(() => { if (saveMsg.value.startsWith('default-global')) { saveMsg.value = ''; saveErr.value = false } }, 3000)
+    return
+  }
+  const ok = await askConfirm(`确定删除规则 "${rule.name}"?`, {
+    title: '删除规则', confirmText: '删除',
+  })
+  if (!ok) return
   try {
     await api.delete(`/api/health-rules/${rule.id}`)
   } catch (e) {
     // 404 (已删) 视为成功, 其他错才报
     if (e?.status !== 404) {
-      alert(e?.message || '删除失败')
+      saveMsg.value = e?.message || '删除失败'
+      saveErr.value = true
       return
     }
   }

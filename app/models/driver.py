@@ -115,6 +115,9 @@ class DriverAlarmCode(db.Model):
     name = db.Column(db.String(128), nullable=False)
     level = db.Column(db.String(16), nullable=True)
     description = db.Column(db.Text, nullable=True)
+    # G-027 (2026-05-19): 业务类别 (fault/performance/connectivity/environment).
+    # admin 在字典管理 UI 按驱动版本独立标; alarms 入库时 fallback 优先级 = template > 此 > 全局字典.
+    category = db.Column(db.String(16), nullable=True)
 
     __table_args__ = (
         db.UniqueConstraint('driver_version_id', 'code', name='uq_driver_alarm_code_version'),
@@ -122,10 +125,13 @@ class DriverAlarmCode(db.Model):
 
     def to_dict(self):
         return {
+            'id': self.id,
+            'driver_version_id': self.driver_version_id,
             'code': self.code,
             'name': self.name,
             'level': self.level,
             'description': self.description,
+            'category': self.category,
         }
 
 

@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, request, jsonify
@@ -5,6 +6,9 @@ from flask_jwt_extended import get_jwt_identity
 
 from app.extensions import db
 from app.models import Alarm, AlarmCode, AlarmRule, Device, User
+from app.models.alarm import AlarmRuleTemplateItem
+from app.models.device import ProductType
+from app.models.org import System
 from app.utils.auth import login_required, role_required
 from app.utils.comm_log_hook import log_edge_inbound
 from app.utils.data_scope import apply_project_scope
@@ -13,6 +17,7 @@ from app.services.sse_hub import hub  # Sprint 3 F
 from app.utils.timezone_helper import (project_now, utc_naive_to_local_hour_bucket, utc_naive_to_local_day_bucket)  # Sprint -1
 
 bp = Blueprint('alarms', __name__)
+logger = logging.getLogger(__name__)
 
 
 def _snapshot_location(alarm, device_id):
@@ -24,6 +29,60 @@ def _snapshot_location(alarm, device_id):
     alarm.location_desc = dev.location
     alarm.position_lng = dev.position_lng
     alarm.position_lat = dev.position_lat
+
+
+# G-027 (2026-05-19): 告警入库 helper.
+# 之前 batch_report_alarms 入库时不填 category, 全靠模型 default='fault' 兜底,
+# 健康度算法的 4 类业务桶就全归 fault 桶, 失去了 category 加权意义.
+def _resolve_driver_version_id_for_device(device_id):
+    """device → product_type.driver_version_id (NULL = 反查不到)."""
+    if not device_id:
+        return None
+    dev = Device.query.get(device_id)
+    if not dev or not dev.device_type_id:
+        return None
+    pt = ProductType.query.get(dev.device_type_id)
+    return pt.driver_version_id if pt else None
+
+
+def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None):
+    """解析 alarm 入库时 (category, alarm_name).
+
+    优先级 (G-027 修订 — 3 层 fallback):
+      1. AlarmRuleTemplateItem (device → system.alarm_template_id → product_type+alarm_code → event)
+      2. driver_alarm_codes (按驱动版本独立字典, admin 在字典 UI 给该 alarm_code 打的 category)
+      3. AlarmCode 全局字典 (跨驱动通用 fallback)
+      4. 默认: category='fault', name=alarm_type 原码
+    """
+    from app.models.driver import DriverAlarmCode
+    dev = Device.query.get(device_id) if device_id else None
+    if dev and dev.device_type_id and dev.system_id:
+        sys = System.query.get(dev.system_id)
+        if sys and sys.alarm_template_id:
+            it = AlarmRuleTemplateItem.query.filter_by(
+                template_id=sys.alarm_template_id,
+                product_type_id=dev.device_type_id,
+                alarm_code=alarm_type,
+                trigger_type='event',
+            ).first()
+            if it:
+                return (
+                    it.category or 'fault',
+                    code.name if code else alarm_type,
+                )
+    # G-027: 驱动版本字典 (按 device → product_type → driver_version_id 反查)
+    if driver_version_id:
+        dac = DriverAlarmCode.query.filter_by(
+            driver_version_id=driver_version_id, code=alarm_type,
+        ).first()
+        if dac:
+            return (
+                dac.category or (code.category if code else None) or 'fault',
+                dac.name or (code.name if code else alarm_type),
+            )
+    if code:
+        return (code.category or 'fault', code.name)
+    return ('fault', alarm_type)
 
 
 # ── Alarm list / detail / stats ──────────────────────────────────────
@@ -254,6 +313,11 @@ def batch_report_alarms():
     events = data.get('events') or []
     if not events:
         return jsonify({'error': '缺少 events'}), 400
+    # G-027: edge 透传告警归属 (driver_name), 平台仅记日志, driver_version_id 自己反查
+    payload_driver_name = data.get('driver_name')
+    if payload_driver_name:
+        logger.info('batch_report_alarms from driver=%s events=%d',
+                    payload_driver_name, len(events))
 
     code_map = {c.code: c for c in AlarmCode.query.all()}
     # 批量解析 device_code -> id (一次 IN 查询,避免 N+1)
@@ -283,31 +347,45 @@ def batch_report_alarms():
         except (TypeError, ValueError):
             alarm_value = 1
 
-        if not device_id or not alarm_type or alarm_type not in code_map:
+        # G-027: 放宽校验 — 仅 device_id/alarm_type 为空才 ignore;
+        # alarm_type 不在 alarm_codes 字典也软入库 (驱动迭代时新码不丢).
+        if not device_id or not alarm_type:
             result['ignored'].append(ev)
             continue
+        code = code_map.get(alarm_type)
+        if code is None:
+            logger.warning('unknown alarm_code %r from edge — soft-insert (device_id=%s)',
+                           alarm_type, device_id)
 
         existing = Alarm.query.filter_by(
             device_id=device_id, alarm_type=alarm_type, status='pending'
         ).first()
 
         if alarm_value == 1 and existing is None:
-            code = code_map[alarm_type]
+            # G-027: 入库时填 category (3 层 fallback: template → driver_alarm_codes → 全局字典 → fault)
+            #         + driver_version_id (device → product_type 反查)
+            driver_version_id = _resolve_driver_version_id_for_device(device_id)
+            alarm_category, alarm_name = _resolve_alarm_metadata(
+                device_id, alarm_type, code, driver_version_id,
+            )
+
             alarm = Alarm(
                 device_id=device_id,
                 system_id=ev.get('system_id', 0),
                 alarm_type=alarm_type,
-                alarm_name=code.name,
+                alarm_name=alarm_name,
                 alarm_times=1,
                 status='pending',
+                category=alarm_category,
+                driver_version_id=driver_version_id,
             )
             _snapshot_location(alarm, device_id)
             db.session.add(alarm)
             db.session.flush()
             dev = Device.query.get(device_id)
             dev_name = dev.name if dev else f'设备{device_id}'
-            notify_admins('alarm', f'新告警：{code.name}',
-                          f'设备「{dev_name}」触发{code.name}',
+            notify_admins('alarm', f'新告警：{alarm_name}',
+                          f'设备「{dev_name}」触发{alarm_name}',
                           ref_type='alarm', ref_id=alarm.id)
             result['inserted'] += 1
             try:
@@ -318,7 +396,8 @@ def batch_report_alarms():
                         'device_id': device_id,
                         'device_name': dev_name,
                         'alarm_type': alarm_type,
-                        'alarm_name': code.name,
+                        'alarm_name': alarm_name,
+                        'category': alarm_category,
                         'created_at': alarm.created_at.isoformat() if alarm.created_at else None,
                     })
             except Exception:

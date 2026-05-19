@@ -41,6 +41,12 @@ class Alarm(db.Model):
     system_id = db.Column(db.Integer, nullable=True, default=0)
     # 2+3 B0 (2026-05-11): 业务类别, 告警落库时由来源/规则决定, 默认 fault
     category = db.Column(db.String(16), nullable=False, default='fault')
+    # G-027 (2026-05-19): 追溯告警出处的驱动版本 (NULL = 历史数据或反查不到)
+    driver_version_id = db.Column(
+        db.Integer,
+        db.ForeignKey('driver_versions.id', ondelete='SET NULL'),
+        nullable=True,
+    )
 
     location_desc = db.Column(db.String(200))
     area_id = db.Column(db.Integer, db.ForeignKey('areas.id', ondelete='SET NULL'))
@@ -65,6 +71,7 @@ class Alarm(db.Model):
             'alarm_type': self.alarm_type,
             'alarm_name': self.alarm_name,
             'category': self.category or 'fault',
+            'driver_version_id': self.driver_version_id,
             'alarm_times': self.alarm_times,
             'status': self.status,
             'location_desc': self.location_desc,

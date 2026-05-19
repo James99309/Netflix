@@ -24,6 +24,9 @@ def create_app():
     with app.app_context():
         _auto_migrate()
 
+    # G-027 (2026-05-19): 健康度调度 (文件锁限制 single-instance, 多 worker 时只一个跑)
+    _maybe_start_scheduler(app)
+
     return app
 
 
@@ -665,6 +668,21 @@ def _auto_migrate():
     ))
     db.session.commit()
 
+    # G-027 (2026-05-19): alarms.driver_version_id 追溯告警出处的驱动版本
+    insp = inspect(db.engine)
+    alarm_cols = [c['name'] for c in insp.get_columns('alarms')]
+    if 'driver_version_id' not in alarm_cols:
+        db.session.execute(text(
+            'ALTER TABLE alarms ADD COLUMN driver_version_id INTEGER '
+            'REFERENCES driver_versions(id) ON DELETE SET NULL'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS ix_alarms_driver_version_id '
+            'ON alarms(driver_version_id) WHERE driver_version_id IS NOT NULL'
+        ))
+        db.session.commit()
+        print('[migrate] G-027: alarms.driver_version_id added')
+
     # Work order system
     from app.models.workorder import (
         WorkOrder, WorkOrderAlarmItem, WorkOrderMaintenanceItem, WorkOrderHistory,
@@ -741,6 +759,16 @@ def _auto_migrate():
     # 旧 uq_drivers_name_version_active 索引由迁移 SQL 在老 drivers 表 rename 时已带走,
     # 新 drivers 表的唯一约束由 migration SQL 创建 (type_id, name)。这里不再 CREATE。
     db.session.commit()
+
+    # G-027 (2026-05-19): driver_alarm_codes.category 列 (admin 按驱动版本独立打)
+    insp = inspect(db.engine)
+    dac_cols = [c['name'] for c in insp.get_columns('driver_alarm_codes')]
+    if 'category' not in dac_cols:
+        db.session.execute(text(
+            'ALTER TABLE driver_alarm_codes ADD COLUMN category VARCHAR(16)'
+        ))
+        db.session.commit()
+        print('[migrate] G-027: driver_alarm_codes.category added')
 
     # G-011 配对码: 短码 → 边缘首次接入
     from app.models.pairing_code import PairingCode
@@ -1740,3 +1768,136 @@ def _auto_migrate():
         db.session.commit()
         print(f'[migrate] icon_assets seeded with {len(seed_assets)} emoji-placeholder rows')
 
+
+# ──────────────────────────────────────────────────────────────────────────
+# G-027 (2026-05-19): 健康度调度器装载
+# ──────────────────────────────────────────────────────────────────────────
+# Why: health_calculator / parameter_alarm_service 在线 (代码 OK), 但从未被周期触发,
+#      health_score_history hypertable 0 行. 通过 APScheduler 每 5 分钟跑一次,
+#      把 project / system 分数固化到 hypertable, 大屏 + 趋势图都能读时序.
+#
+# 多 worker 防重: fcntl 文件锁 (Linux). Windows 无 fcntl 时 fallback 单进程 always-on.
+# 当前 gunicorn workers=1, 锁开销 ~0, 但保留以备未来扩 worker.
+
+_SCHEDULER_LOCK_FH = None
+_SCHEDULER_LOCK_PATH = '/tmp/netflex-scheduler.lock'
+
+
+def _acquire_scheduler_lock():
+    """fcntl 抢锁; 抢到 = 该进程跑 scheduler. Windows / 无 fcntl 时 always True (dev)."""
+    global _SCHEDULER_LOCK_FH
+    try:
+        import fcntl
+    except ImportError:
+        # Windows 本地开发 — 没 fcntl, 直接通过 (单进程跑无锁也无害)
+        return True
+    try:
+        fh = open(_SCHEDULER_LOCK_PATH, 'w')
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        import os as _os
+        fh.write(f'{_os.getpid()}\n')
+        fh.flush()
+        _SCHEDULER_LOCK_FH = fh
+        import atexit as _atexit
+        _atexit.register(_release_scheduler_lock)
+        return True
+    except (BlockingIOError, OSError):
+        return False
+
+
+def _release_scheduler_lock():
+    global _SCHEDULER_LOCK_FH
+    if _SCHEDULER_LOCK_FH is not None:
+        try:
+            import fcntl as _fcntl
+            _fcntl.flock(_SCHEDULER_LOCK_FH.fileno(), _fcntl.LOCK_UN)
+            _SCHEDULER_LOCK_FH.close()
+        except Exception:
+            pass
+        _SCHEDULER_LOCK_FH = None
+
+
+def _maybe_start_scheduler(app):
+    """抢到锁的进程: add jobs + start scheduler. 否则静默跳过."""
+    if not _acquire_scheduler_lock():
+        app.logger.info('[scheduler] another instance holds the lock — skip')
+        return
+
+    from app.extensions import scheduler
+    if scheduler.running:
+        # 多次 create_app (Flask debug reload) — 保留运行中的实例
+        app.logger.info('[scheduler] already running (pid=%s)', os.getpid())
+        return
+
+    def _job_health_score_all():
+        """每 5 分钟: 遍历未删 project → compute_project_score → 写 health_score_history."""
+        import logging
+        from datetime import datetime
+        from app.services.health_calculator import compute_project_score
+        from app.models.org import Project
+        from app.models.health import HealthScoreHistory
+
+        logger = logging.getLogger('app.scheduler.health_score')
+        with app.app_context():
+            try:
+                now = datetime.utcnow()
+                projects = Project.query.filter(Project.deleted_at.is_(None)).all()
+                n_rows = 0
+                for p in projects:
+                    try:
+                        res = compute_project_score(p.id)
+                    except Exception as e:
+                        logger.error('project %s compute failed: %s', p.id, e)
+                        db.session.rollback()
+                        continue
+                    p_score = res.get('score')
+                    if p_score is not None:
+                        db.session.add(HealthScoreHistory(
+                            ts=now,
+                            scope_type='project',
+                            scope_id=p.id,
+                            score=p_score,
+                            rule_set_version=1,
+                            breakdown={
+                                'grade': res.get('grade'),
+                                'system_count': len(res.get('systems', [])),
+                            },
+                        ))
+                        n_rows += 1
+                    for s in (res.get('systems') or []):
+                        if s.get('score') is None or not s.get('system_id'):
+                            continue
+                        db.session.add(HealthScoreHistory(
+                            ts=now,
+                            scope_type='system',
+                            scope_id=s['system_id'],
+                            score=s['score'],
+                            rule_set_version=1,
+                            breakdown={
+                                'system_name': s.get('system_name'),
+                                'aggregated_count': s.get('aggregated_count'),
+                                'grade': s.get('grade'),
+                            },
+                        ))
+                        n_rows += 1
+                db.session.commit()
+                logger.info('health_score job: %d rows written for %d projects', n_rows, len(projects))
+            except Exception as e:
+                logger.exception('health_score job failed: %s', e)
+                try:
+                    db.session.rollback()
+                except Exception:
+                    pass
+
+    scheduler.add_job(
+        _job_health_score_all,
+        'interval', minutes=5,
+        id='health_score_all_projects',
+        replace_existing=True,
+        misfire_grace_time=120,
+        next_run_time=__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(seconds=30),
+    )
+    scheduler.start()
+    import atexit as _atexit
+    _atexit.register(lambda: scheduler.shutdown(wait=False))
+    app.logger.info('[scheduler] G-027 health_score job armed (interval=5min, first run in ~30s)')
