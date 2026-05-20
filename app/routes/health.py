@@ -196,6 +196,168 @@ def applicable_params(rid: int):
     return jsonify({'product_types': out})
 
 
+# G-029 (2026-05-20): 健康度算分白名单 — 按 driver_version 动态联动 driver_alarm_codes
+@bp.route('/api/health-rules/<int:rid>/applicable-alarm-codes', methods=['GET'])
+@login_required
+def applicable_alarm_codes(rid: int):
+    """该规则适用的 driver_alarm_codes (按 category 桶分组, 含来源标签).
+
+    Scope:
+      - system: 该系统关联网关 active driver_target 的 versions
+      - global: 当前项目 (?project_id=N) 内所有 active 网关 versions 并集
+      - product_type: scope_id=product_type_id → 其 driver_version_id
+
+    Category 解析 3 层 fallback:
+      L1: 该 scope 关联 system 的 alarm_template_id → alarm_rule_template_items.category
+      L2: driver_alarm_codes.category (驱动出厂默认 / admin 在模板编辑器打的)
+      L3: 'fault'
+
+    Response: {"groups": {fault:[...], performance:[...], connectivity:[...], environment:[...]}}
+    每条: {driver_version_id, version, code, name, source: template|driver_default|default}
+    """
+    from sqlalchemy import text
+    from app.models.driver import DriverTarget, DriverVersion, DriverAlarmCode
+    from app.models.org import System
+    from app.models.device import ProductType
+    from app.models.alarm import AlarmRuleTemplateItem
+
+    rule = db.session.get(HealthRuleSet, rid)
+    if rule is None or not rule.is_active:
+        return jsonify({'error': 'rule not found'}), 404
+
+    project_id = request.args.get('project_id', type=int)
+
+    # 1) 解析 active driver_version 集合
+    version_ids: set = set()
+    template_ids: set = set()
+
+    def _collect_versions_for_systems(sys_ids):
+        if not sys_ids:
+            return
+        rows = db.session.execute(text("""
+            SELECT DISTINCT COALESCE(dt.applied_version_id, dt.version_id) AS vid
+              FROM service_accounts sa
+              JOIN driver_targets dt ON dt.edge_sa_id = sa.id
+                                    AND dt.is_active = true
+                                    AND dt.deleted_at IS NULL
+             WHERE sa.system_id = ANY(:ids)
+               AND sa.deleted_at IS NULL
+        """).bindparams(ids=list(sys_ids))).fetchall()
+        for (vid,) in rows:
+            if vid:
+                version_ids.add(vid)
+        # 顺带收集这些 system 关联的 alarm_template_id (用于 L1 lookup)
+        rows2 = db.session.execute(text("""
+            SELECT DISTINCT alarm_template_id FROM systems
+             WHERE id = ANY(:ids) AND deleted_at IS NULL
+               AND alarm_template_id IS NOT NULL
+        """).bindparams(ids=list(sys_ids))).fetchall()
+        for (tid,) in rows2:
+            template_ids.add(tid)
+
+    if rule.scope_type == 'system' and rule.scope_id:
+        _collect_versions_for_systems([rule.scope_id])
+    elif rule.scope_type == 'global':
+        if not project_id:
+            return jsonify({
+                'groups': {c: [] for c in ('fault', 'performance', 'connectivity', 'environment')},
+                'project_id': None, 'version_ids': [], 'reason': 'need ?project_id=',
+            })
+        sys_rows = db.session.execute(text("""
+            SELECT id FROM systems WHERE project_id = :pid AND deleted_at IS NULL
+        """).bindparams(pid=project_id)).fetchall()
+        _collect_versions_for_systems([r[0] for r in sys_rows])
+    elif rule.scope_type == 'product_type' and rule.scope_id:
+        pt = db.session.get(ProductType, rule.scope_id)
+        if pt and pt.driver_version_id:
+            version_ids.add(pt.driver_version_id)
+
+    if not version_ids:
+        return jsonify({
+            'groups': {c: [] for c in ('fault', 'performance', 'connectivity', 'environment')},
+            'project_id': project_id, 'version_ids': [], 'supported_device_types': [],
+        })
+
+    # G-029 fix Bug 2 (修正): 不再用 driver_types.slug → 中文 mapping (slug 含 "udp_" 等驱动前缀不匹配),
+    # 改用 driver_versions.device_models JSON → product_types.model → product_type 中文反查.
+    # 这种方式准: 一份模拟近远端驱动 (slug=udp_simulation_near_num) device_models 同时含
+    # 近端机 model (RFS-*) + 远端机 model (RFT-*) → 自动得到 ['近端机', '远端机'] 两个类型.
+    model_rows = db.session.execute(text("""
+        SELECT dv.device_models
+          FROM driver_versions dv
+         WHERE dv.id = ANY(:vids) AND dv.deleted_at IS NULL
+    """).bindparams(vids=list(version_ids))).fetchall()
+    supported_models: set = set()
+    for (dm_json,) in model_rows:
+        if isinstance(dm_json, list):
+            for m in dm_json:
+                if m:
+                    supported_models.add(m)
+    supported_device_type_names: set = set()
+    if supported_models:
+        type_rows = db.session.execute(text("""
+            SELECT DISTINCT product_type
+              FROM product_types
+             WHERE deleted_at IS NULL
+               AND model = ANY(:models)
+               AND product_type IS NOT NULL
+        """).bindparams(models=list(supported_models))).fetchall()
+        for (pt_name,) in type_rows:
+            if pt_name:
+                supported_device_type_names.add(pt_name)
+
+    # 2) 预查 template items: { (template_id, vid, code): item.category }
+    item_cat_by_key: dict = {}
+    if template_ids:
+        items = AlarmRuleTemplateItem.query.filter(
+            AlarmRuleTemplateItem.template_id.in_(list(template_ids)),
+            AlarmRuleTemplateItem.driver_version_id.in_(list(version_ids)),
+            AlarmRuleTemplateItem.trigger_type == 'event',
+        ).all()
+        for it in items:
+            # 同 (vid, code) 多模板时取第一个 (L1)
+            key = (it.driver_version_id, it.alarm_code)
+            if key not in item_cat_by_key:
+                item_cat_by_key[key] = it.category or 'fault'
+
+    # 3) 拉 driver_alarm_codes + version, 解析 effective category
+    rows = (
+        db.session.query(DriverAlarmCode, DriverVersion)
+        .join(DriverVersion, DriverVersion.id == DriverAlarmCode.driver_version_id)
+        .filter(DriverAlarmCode.driver_version_id.in_(list(version_ids)),
+                DriverVersion.deleted_at.is_(None))
+        .order_by(DriverVersion.id, DriverAlarmCode.code)
+        .all()
+    )
+    groups = {'fault': [], 'performance': [], 'connectivity': [], 'environment': []}
+    for dac, ver in rows:
+        key = (dac.driver_version_id, dac.code)
+        if key in item_cat_by_key:
+            cat = item_cat_by_key[key]
+            source = 'template'
+        elif dac.category:
+            cat = dac.category
+            source = 'driver_default'
+        else:
+            cat = 'fault'
+            source = 'default'
+        if cat not in groups:
+            cat = 'fault'
+        groups[cat].append({
+            'driver_version_id': dac.driver_version_id,
+            'version': ver.version,
+            'code': dac.code,
+            'name': dac.name,
+            'source': source,
+        })
+    return jsonify({
+        'groups': groups,
+        'project_id': project_id,
+        'version_ids': sorted(version_ids),
+        'supported_device_types': sorted(supported_device_type_names),
+    })
+
+
 @bp.route('/api/health-rules/<int:rid>', methods=['DELETE'])
 @role_required('admin')
 def delete_rule(rid: int):

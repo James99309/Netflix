@@ -1210,6 +1210,52 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] G-028: alarm_rule_template_items.driver_version_id + 唯一约束切换')
 
+    # G-029 (2026-05-20): health_rule_sets 老格式数据迁移 + included_alarm_codes 语义变更
+    # Why:
+    #   - weights JSON 当前是老 4 维 {link, alarm, param, online}, health_calculator 已升级到新 5 维
+    #     (online + fault/perf/conn/env), 老 key 不再生效 → 算法走 _DEFAULT_WEIGHTS, 但 UI 显示空
+    #   - alarm_severity_weights JSON 是老 {major, minor, warning, critical}, 跟新 {critical, high,
+    #     medium, low} 不一致 → 影响告警扣分
+    #   - included_alarm_codes 语义从 alarm_codes.code (老数字命名空间) 改为 "v{vid}:{code}"
+    #     prefix 数组 (新 driver_alarm_codes 命名空间), 现存数据都是 [] 无需迁移但显式重置
+    # 策略: 检测到老 keys → 整体重置为新默认 (admin 可重新配)
+    _NEW_WEIGHTS_KEYS = {'fault', 'performance', 'connectivity', 'environment', 'online'}
+    _NEW_SEVERITY_KEYS = {'critical', 'high', 'medium', 'low'}
+    _DEFAULT_NEW_WEIGHTS = {'fault': 0.40, 'performance': 0.25, 'connectivity': 0.20, 'environment': 0.15}
+    _DEFAULT_NEW_SEVERITY = {'critical': 1.0, 'high': 0.7, 'medium': 0.4, 'low': 0.2}
+    try:
+        from app.models.health import HealthRuleSet as _HRS
+        _hrs_all = _HRS.query.all()
+        _migrated = 0
+        for _hrs in _hrs_all:
+            _w_keys = set((_hrs.weights or {}).keys())
+            _s_keys = set((_hrs.alarm_severity_weights or {}).keys())
+            _changed = False
+            # 老 weights → 重置
+            if _w_keys and not _w_keys.issubset(_NEW_WEIGHTS_KEYS):
+                _hrs.weights = dict(_DEFAULT_NEW_WEIGHTS)
+                _changed = True
+            # 老 alarm_severity_weights → 重置
+            if _s_keys and not _s_keys.issubset(_NEW_SEVERITY_KEYS):
+                _hrs.alarm_severity_weights = dict(_DEFAULT_NEW_SEVERITY)
+                _changed = True
+            # included_alarm_codes 命名空间变更, 旧值清空 (数据本来都 [])
+            if _hrs.included_alarm_codes:
+                # 检测老格式: 不带 "v{N}:" prefix → 清空
+                _bad = [c for c in _hrs.included_alarm_codes
+                        if not (isinstance(c, str) and c.startswith('v') and ':' in c)]
+                if _bad:
+                    _hrs.included_alarm_codes = []
+                    _changed = True
+            if _changed:
+                _migrated += 1
+        if _migrated:
+            db.session.commit()
+            print(f'[migrate] G-029: health_rule_sets 老格式 weights/severity 重置 {_migrated} 条')
+    except Exception as _e:
+        db.session.rollback()
+        print(f'[migrate] G-029: health_rule_sets 数据迁移失败 (跳过): {_e}')
+
     # 2+3 重构 D (2026-05-11): health_rule_sets 加 included_alarm_codes
     # 规则级告警代码白名单 (空数组 = 全部告警都算)
     hrs_cols = [c["name"] for c in inspect(db.engine).get_columns("health_rule_sets")]

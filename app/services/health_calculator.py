@@ -75,13 +75,16 @@ def grade(score: float) -> Tuple[str, str]:
     return ('异常', '#EF4444')
 
 
-def _get_rule_set(rule_set: Optional[HealthRuleSet]) -> Tuple[dict, dict, list]:
-    """从 rule_set 解出 weights / severity_weights / included_device_ids.
+def _get_rule_set(rule_set: Optional[HealthRuleSet]) -> Tuple[dict, dict, list, list]:
+    """从 rule_set 解出 weights / severity_weights / included_device_ids / included_alarm_codes.
 
     weights 合并默认: 用户 rule 里没填的 key 用 _DEFAULT_WEIGHTS 兜底.
+
+    G-029 (2026-05-20): 返回值增加 included_alarm_codes (元素格式 "v{driver_version_id}:{code}").
+    空数组 = 不过滤 (默认全部告警都算).
     """
     if rule_set is None:
-        return (dict(_DEFAULT_WEIGHTS), dict(_DEFAULT_SEVERITY), [])
+        return (dict(_DEFAULT_WEIGHTS), dict(_DEFAULT_SEVERITY), [], [])
     weights = dict(_DEFAULT_WEIGHTS)
     if rule_set.weights:
         for k, v in rule_set.weights.items():
@@ -89,7 +92,11 @@ def _get_rule_set(rule_set: Optional[HealthRuleSet]) -> Tuple[dict, dict, list]:
     severity = dict(_DEFAULT_SEVERITY)
     if rule_set.alarm_severity_weights:
         severity.update(rule_set.alarm_severity_weights)
-    return (weights, severity, rule_set.included_device_ids or [])
+    return (
+        weights, severity,
+        rule_set.included_device_ids or [],
+        rule_set.included_alarm_codes or [],
+    )
 
 
 def _resolve_rule_for_device(device: Device) -> Optional[HealthRuleSet]:
@@ -153,11 +160,17 @@ def _online_score(device: Device) -> float:
     return 1.0 if device.is_online else 0.0
 
 
-def _category_scores(device_id: int, severity_weights: dict) -> Tuple[Dict[str, float], Dict[str, List[dict]]]:
+def _category_scores(
+    device_id: int,
+    severity_weights: dict,
+    included_codes_set: Optional[set] = None,
+) -> Tuple[Dict[str, float], Dict[str, List[dict]]]:
     """计算 4 类业务桶的分数 + 各桶的告警明细.
 
     每个桶: max(0, 1 - DECAY × Σ severity_weights[level]).
     优先取 alarm.category 落库值, 兜底 code.category (B0/B1 字典里的).
+
+    G-029: included_codes_set 非空时只算白名单内的告警 (key=v{driver_version_id}:{alarm_type}).
     """
     open_alarms = (
         db.session.query(Alarm, AlarmCode)
@@ -168,6 +181,11 @@ def _category_scores(device_id: int, severity_weights: dict) -> Tuple[Dict[str, 
 
     buckets: Dict[str, List[Tuple[Alarm, Optional[AlarmCode]]]] = {c: [] for c in CATEGORIES}
     for a, code in open_alarms:
+        # G-029: 白名单过滤
+        if included_codes_set:
+            key = f"v{a.driver_version_id or 0}:{a.alarm_type}"
+            if key not in included_codes_set:
+                continue
         cat = a.category or (code.category if code else None) or 'fault'
         if cat in buckets:
             buckets[cat].append((a, code))
@@ -231,7 +249,8 @@ def compute_device_score(
 
     if rule_set is None:
         rule_set = _resolve_rule_for_device(device)
-    weights, severity, _ = _get_rule_set(rule_set)
+    weights, severity, _, included_codes = _get_rule_set(rule_set)
+    included_codes_set = set(included_codes) if included_codes else None
 
     online = _online_score(device)
     if online <= 0:
@@ -253,7 +272,7 @@ def compute_device_score(
             'top_issues': [{'dim': 'online', 'lost_points': 100, 'detail': None}],
         }
 
-    cat_scores, cat_issues = _category_scores(device.id, severity)
+    cat_scores, cat_issues = _category_scores(device.id, severity, included_codes_set)
 
     # 4 类加权和 (允许用户配的权重和不等于 1, 归一化)
     cat_weights = {c: weights.get(c, _DEFAULT_WEIGHTS[c]) for c in CATEGORIES}
@@ -297,7 +316,7 @@ def compute_system_score(
     """系统分聚合 (远端 0.5 + 近端 0.3 + 信道 0.2 加权)."""
     if rule_set is None:
         rule_set = _resolve_rule_for_system(system_id)
-    _, _, included_ids = _get_rule_set(rule_set)
+    _, _, included_ids, _ = _get_rule_set(rule_set)
     included_set = set(included_ids) if included_ids else None
 
     devices: List[Device] = (

@@ -123,42 +123,42 @@
         </div>
         <div v-if="scopeMode === 'custom'" class="device-picker">
           <div class="device-picker-head">
-            <NfSelect
-              v-model="deviceTypeFilter"
-              :options="deviceTypeOptions"
-              placeholder="按类型筛选"
-              style="max-width: 240px"
-            />
             <span class="picker-stat">
-              共 {{ filteredDevices.length }} 台 / 已选 {{ filteredSelectedCount }}
+              共 {{ supportedDevices.length }} 台 (active 驱动支持) / 已选 {{ editing.included_device_ids.length }}
             </span>
-            <button class="ctrl ctrl-sm" @click="selectAllFiltered">全选筛选</button>
-            <button class="ctrl ctrl-sm" @click="clearAllFiltered">清空筛选</button>
+            <button class="ctrl ctrl-sm" @click="selectAllSupported">全选</button>
+            <button class="ctrl ctrl-sm" @click="clearAllSupported">清空</button>
           </div>
-          <div class="device-grid">
-            <label
-              v-for="d in filteredDevices"
-              :key="d.id"
-              class="device-chip"
-              :class="{ selected: isDeviceSelected(d.id) }"
-            >
-              <input
-                type="checkbox"
-                :checked="isDeviceSelected(d.id)"
-                @change="toggleDevice(d.id)"
-              />
-              <span class="dev-name">{{ d.name }}</span>
-              <span class="dev-type">{{ d.product_type || '—' }}</span>
-            </label>
-            <div v-if="filteredDevices.length === 0" class="hint">无设备匹配筛选</div>
+          <div v-if="!supportedDevices.length" class="hint" style="padding: 12px">
+            当前规则 scope 下无 active 驱动支持的设备 (检查关联系统的网关是否启用驱动)
+          </div>
+          <div v-else class="dev-type-groups">
+            <div v-for="grp in devicesByType" :key="grp.type" class="dev-type-group">
+              <div class="dev-type-head" @click="toggleDeviceTypeGroup(grp.type)">
+                <span class="param-type-toggle">{{ expandedDeviceTypes[grp.type] ? '▼' : '▶' }}</span>
+                <span class="dev-type-name">{{ grp.type }}</span>
+                <span class="param-type-stat">{{ grp.selectedCount }} / {{ grp.devices.length }} 已选</span>
+                <button class="ctrl ctrl-xs dev-type-allbtn" @click.stop="toggleAllInType(grp.type)">
+                  {{ grp.allSelected ? '取消全选' : '全选此类' }}
+                </button>
+              </div>
+              <div v-if="expandedDeviceTypes[grp.type]" class="dev-type-body">
+                <label v-for="d in grp.devices" :key="d.id"
+                       class="device-chip" :class="{ selected: isDeviceSelected(d.id) }">
+                  <input type="checkbox" :checked="isDeviceSelected(d.id)" @change="toggleDevice(d.id)" />
+                  <span class="dev-name">{{ d.name }}</span>
+                </label>
+              </div>
+            </div>
           </div>
         </div>
 
         <h3 class="sec-title">
           参与算分的告警类型
-          <span class="sec-hint">勾选哪些告警代码计入算分; 全不勾 = 全部告警都算 (默认)</span>
+          <span class="sec-hint">勾选哪些告警代码计入算分; 全不勾 = 全部告警都算 (默认). 数据源 = 当前项目内 active 驱动的告警字典 (动态)</span>
         </h3>
-        <div v-if="!allAlarmCodes.length" class="hint">加载告警字典中...</div>
+        <div v-if="alarmCodesLoading" class="hint">加载告警字典中...</div>
+        <div v-else-if="!editing?.id" class="hint">先保存规则后才能配置白名单</div>
         <div v-else class="param-types">
           <div v-for="cat in CATEGORIES" :key="cat" class="param-type">
             <div class="param-type-head" @click="toggleCategory(cat)">
@@ -171,15 +171,20 @@
               </span>
             </div>
             <div v-if="expandedCategories[cat]" class="param-rows">
-              <div v-for="c in (alarmCodesByCategory[cat] || [])" :key="c.code" class="param-row alarm-code-row">
+              <div v-for="c in (alarmCodesByCategory[cat] || [])"
+                   :key="alarmCodeKey(c)" class="param-row alarm-code-row">
                 <input
                   type="checkbox"
-                  :checked="isAlarmCodeIncluded(c.code)"
-                  @change="toggleAlarmCode(c.code)"
+                  :checked="isAlarmCodeIncluded(alarmCodeKey(c))"
+                  @change="toggleAlarmCode(alarmCodeKey(c))"
                 />
                 <span class="param-name">
                   <code class="alarm-code-id">{{ c.code }}</code>
                   <span class="alarm-code-name">{{ c.name }}</span>
+                  <span class="ver-chip">v{{ c.version }}</span>
+                  <span :class="['src-chip', sourceClass(c.source)]" :title="'类别来源: ' + sourceLabel(c.source)">
+                    {{ sourceLabel(c.source) }}
+                  </span>
                 </span>
               </div>
               <div v-if="!(alarmCodesByCategory[cat] || []).length" class="hint" style="padding: 8px 16px">
@@ -188,95 +193,111 @@
             </div>
           </div>
           <p class="hint" style="margin-top: 8px">
-            告警代码与业务类别在<a href="/alarm-rule-templates" target="_blank">告警规则模板</a>页面维护.
+            告警代码 + 业务类别 在 <a href="/alarm-rule-templates" target="_blank">告警规则模板</a> 维护. 此处仅"勾选哪些计入算分".
           </p>
         </div>
 
-        <h3 class="sec-title">实时预览 — 系统级</h3>
-        <div class="preview-block">
-          <div class="form-row" style="max-width: 320px">
-            <label>选择系统</label>
-            <NfSelect
-              v-model="previewSystemId"
-              :options="systemOptions"
-              placeholder="选系统看聚合分"
-              @update:modelValue="runPreviewSystem"
-            />
-          </div>
-          <div v-if="previewSystemLoading" class="preview-state">计算中…</div>
-          <div v-else-if="previewSystemResult" class="preview-card">
-            <div class="preview-score" :style="{ color: previewSystemResult.grade_color }">
-              <span class="score-val">{{ previewSystemResult.score ?? '—' }}</span>
-              <span class="score-grade">{{ previewSystemResult.grade ?? '' }}</span>
-            </div>
-            <div class="preview-meta">
-              聚合 {{ previewSystemResult.aggregated_count }} 台 ·
-              跳过跨频 {{ previewSystemResult.skipped_cross_band_combiner }} ·
-              规则排除 {{ previewSystemResult.skipped_excluded_by_rule }} ·
-              非加权类型 {{ previewSystemResult.skipped_non_weighted }}
-            </div>
-            <div v-if="previewSystemResult.devices?.length" class="device-contrib">
-              <div class="contrib-title">设备贡献:</div>
-              <div v-for="d in previewSystemResult.devices.slice(0, 8)" :key="d.device_id" class="contrib-row">
-                <span class="contrib-name">{{ getDeviceName(d.device_id) }}</span>
-                <span class="contrib-weight">权重 {{ d.weight }}</span>
-                <span class="contrib-score">{{ d.score }}</span>
-              </div>
-              <div v-if="previewSystemResult.devices.length > 8" class="hint">
-                +还有 {{ previewSystemResult.devices.length - 8 }} 台…
-              </div>
-            </div>
-          </div>
-          <div v-else class="preview-state hint">选系统后自动算分</div>
+        <h3 class="sec-title">
+          实时预览
+          <span class="sec-hint">配置改动自动算分; 可切换系统级聚合分 / 设备级明细</span>
+        </h3>
+        <div class="preview-mode-tabs">
+          <label class="radio-pill">
+            <input type="radio" v-model="previewMode" value="system" />
+            系统级 (聚合分)
+          </label>
+          <label class="radio-pill">
+            <input type="radio" v-model="previewMode" value="device" />
+            设备级 (明细)
+          </label>
         </div>
-
-        <h3 class="sec-title">实时预览 — 设备级</h3>
         <div class="preview-block">
-          <div class="form-row-2col" style="max-width: 640px">
-            <div class="form-row">
-              <label>设备类型</label>
+          <!-- 系统级模式 -->
+          <template v-if="previewMode === 'system'">
+            <div class="form-row" style="max-width: 320px">
+              <label>选择系统</label>
               <NfSelect
-                v-model="previewDeviceTypeFilter"
-                :options="deviceTypeOptions"
-                @update:modelValue="onPreviewTypeChange"
+                v-model="previewSystemId"
+                :options="systemOptions"
+                placeholder="选系统看聚合分"
+                @update:modelValue="runPreviewSystem"
               />
             </div>
-            <div class="form-row">
-              <label>选择设备 (受白名单 + 类型筛选)</label>
-              <NfSelect
-                v-model="previewDeviceId"
-                :options="previewDeviceOptions"
-                placeholder="选一个设备"
-                @update:modelValue="runPreviewDevice"
-              />
-            </div>
-          </div>
-          <div v-if="previewDeviceLoading" class="preview-state">计算中…</div>
-          <div v-else-if="previewDeviceResult" class="preview-card">
-            <div class="preview-score" :style="{ color: previewDeviceResult.grade_color }">
-              <span class="score-val">{{ previewDeviceResult.score ?? '—' }}</span>
-              <span class="score-grade">{{ previewDeviceResult.grade ?? '' }}</span>
-            </div>
-            <div v-if="previewDeviceResult.is_cross_band_combiner" class="hint hint-info">
-              跨频合路器: {{ previewDeviceResult.note }}
-            </div>
-            <div v-else class="preview-breakdown">
-              <div v-for="dim in ['online','fault','performance','connectivity','environment']" :key="dim" class="bd-row">
-                <span class="bd-label">{{ WEIGHT_LABEL[dim] }}</span>
-                <div class="bd-bar"><div :style="{ width: (previewDeviceResult.breakdown[dim] || 0) + '%' }"></div></div>
-                <span class="bd-val">{{ previewDeviceResult.breakdown[dim] ?? 0 }}</span>
+            <div v-if="previewSystemLoading" class="preview-state">计算中…</div>
+            <div v-else-if="previewSystemResult" class="preview-card">
+              <div class="preview-score" :style="{ color: previewSystemResult.grade_color }">
+                <span class="score-val">{{ previewSystemResult.score ?? '—' }}</span>
+                <span class="score-grade">{{ previewSystemResult.grade ?? '' }}</span>
+              </div>
+              <div class="preview-meta">
+                聚合 {{ previewSystemResult.aggregated_count }} 台 ·
+                跳过跨频 {{ previewSystemResult.skipped_cross_band_combiner }} ·
+                规则排除 {{ previewSystemResult.skipped_excluded_by_rule }} ·
+                非加权类型 {{ previewSystemResult.skipped_non_weighted }}
+              </div>
+              <div v-if="previewSystemResult.devices?.length" class="device-contrib">
+                <div class="contrib-title">设备贡献:</div>
+                <div v-for="d in previewSystemResult.devices.slice(0, 8)" :key="d.device_id" class="contrib-row">
+                  <span class="contrib-name">{{ getDeviceName(d.device_id) }}</span>
+                  <span class="contrib-weight">权重 {{ d.weight }}</span>
+                  <span class="contrib-score">{{ d.score }}</span>
+                </div>
+                <div v-if="previewSystemResult.devices.length > 8" class="hint">
+                  +还有 {{ previewSystemResult.devices.length - 8 }} 台…
+                </div>
               </div>
             </div>
-            <div v-if="previewDeviceResult.top_issues?.length" class="preview-issues">
-              <div class="issues-title">扣分主因:</div>
-              <ul>
-                <li v-for="it in previewDeviceResult.top_issues" :key="it.dim">
-                  <b>{{ WEIGHT_LABEL[it.dim] || it.dim }}</b> 扣 {{ it.lost_points }} 分
-                </li>
-              </ul>
+            <div v-else class="preview-state hint">选系统后自动算分</div>
+          </template>
+
+          <!-- 设备级模式 -->
+          <template v-else>
+            <div class="form-row-2col" style="max-width: 640px">
+              <div class="form-row">
+                <label>设备类型</label>
+                <NfSelect
+                  v-model="previewDeviceTypeFilter"
+                  :options="deviceTypeOptions"
+                  @update:modelValue="onPreviewTypeChange"
+                />
+              </div>
+              <div class="form-row">
+                <label>选择设备 (受白名单 + 类型筛选)</label>
+                <NfSelect
+                  v-model="previewDeviceId"
+                  :options="previewDeviceOptions"
+                  placeholder="选一个设备"
+                  @update:modelValue="runPreviewDevice"
+                />
+              </div>
             </div>
-          </div>
-          <div v-else class="preview-state hint">选设备后自动算分</div>
+            <div v-if="previewDeviceLoading" class="preview-state">计算中…</div>
+            <div v-else-if="previewDeviceResult" class="preview-card">
+              <div class="preview-score" :style="{ color: previewDeviceResult.grade_color }">
+                <span class="score-val">{{ previewDeviceResult.score ?? '—' }}</span>
+                <span class="score-grade">{{ previewDeviceResult.grade ?? '' }}</span>
+              </div>
+              <div v-if="previewDeviceResult.is_cross_band_combiner" class="hint hint-info">
+                跨频合路器: {{ previewDeviceResult.note }}
+              </div>
+              <div v-else class="preview-breakdown">
+                <div v-for="dim in ['online','fault','performance','connectivity','environment']" :key="dim" class="bd-row">
+                  <span class="bd-label">{{ WEIGHT_LABEL[dim] }}</span>
+                  <div class="bd-bar"><div :style="{ width: (previewDeviceResult.breakdown[dim] || 0) + '%' }"></div></div>
+                  <span class="bd-val">{{ previewDeviceResult.breakdown[dim] ?? 0 }}</span>
+                </div>
+              </div>
+              <div v-if="previewDeviceResult.top_issues?.length" class="preview-issues">
+                <div class="issues-title">扣分主因:</div>
+                <ul>
+                  <li v-for="it in previewDeviceResult.top_issues" :key="it.dim">
+                    <b>{{ WEIGHT_LABEL[it.dim] || it.dim }}</b> 扣 {{ it.lost_points }} 分
+                  </li>
+                </ul>
+              </div>
+            </div>
+            <div v-else class="preview-state hint">选设备后自动算分</div>
+          </template>
         </div>
 
         <div class="hr-actions">
@@ -419,9 +440,12 @@
 <script setup>
 import { ref, computed, onMounted, watch, reactive } from 'vue'
 import { api } from '../api'
+import { useProjectStore } from '../stores/project'
 import PageLayout from '../components/PageLayout.vue'
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
+
+const projectStore = useProjectStore()
 
 // 2+3 E (2026-05-11): 维度从 4 (online/alarm/param/link) 改成 4 类业务类别加权
 // online 不进滑块 (它是基础门槛, 离线直接 0), 但预览 breakdown 仍显示
@@ -456,6 +480,8 @@ const CATEGORY_LABEL = { fault: '故障', performance: '性能', connectivity: '
 const allAlarmCodes = ref([])                  // 全局告警字典 [{code, name, category, level, ...}]
 const expandedCategories = ref({})              // {[cat]: true} 折叠状态
 
+// G-029: 合并 实时预览 - 系统级 / 设备级 为单一区块, mode 切换
+const previewMode = ref('system')
 const previewSystemId = ref('')
 const previewSystemResult = ref(null)
 const previewSystemLoading = ref(false)
@@ -489,6 +515,68 @@ const filteredSelectedCount = computed(() => {
   const idsSet = new Set(editing.value.included_device_ids || [])
   return filteredDevices.value.filter(d => idsSet.has(d.id)).length
 })
+
+// G-029 Bugfix 2: 评估范围限定 active 驱动支持的 device_type, 按类型分组折叠
+const supportedDevices = computed(() => {
+  if (!supportedDeviceTypes.value.length) return []
+  const supportedSet = new Set(supportedDeviceTypes.value)
+  return (devices.value || []).filter(d => d.product_type && supportedSet.has(d.product_type))
+})
+
+const expandedDeviceTypes = ref({})
+
+const devicesByType = computed(() => {
+  const includedSet = new Set(editing.value?.included_device_ids || [])
+  const byType = {}
+  for (const d of supportedDevices.value) {
+    const t = d.product_type
+    if (!byType[t]) byType[t] = []
+    byType[t].push(d)
+  }
+  // 默认全部展开 (首次访问)
+  for (const t of Object.keys(byType)) {
+    if (!(t in expandedDeviceTypes.value)) expandedDeviceTypes.value[t] = true
+  }
+  return Object.entries(byType).map(([type, devs]) => {
+    const sorted = devs.slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    const selectedCount = sorted.filter(d => includedSet.has(d.id)).length
+    return {
+      type,
+      devices: sorted,
+      selectedCount,
+      allSelected: sorted.length > 0 && selectedCount === sorted.length,
+    }
+  }).sort((a, b) => a.type.localeCompare(b.type))
+})
+
+function toggleDeviceTypeGroup(t) {
+  expandedDeviceTypes.value[t] = !expandedDeviceTypes.value[t]
+}
+
+function toggleAllInType(t) {
+  if (!editing.value) return
+  const grp = devicesByType.value.find(g => g.type === t)
+  if (!grp) return
+  const idsSet = new Set(editing.value.included_device_ids || [])
+  if (grp.allSelected) {
+    grp.devices.forEach(d => idsSet.delete(d.id))
+  } else {
+    grp.devices.forEach(d => idsSet.add(d.id))
+  }
+  editing.value.included_device_ids = [...idsSet]
+  schedulePreview()
+}
+
+function selectAllSupported() {
+  if (!editing.value) return
+  editing.value.included_device_ids = supportedDevices.value.map(d => d.id)
+  schedulePreview()
+}
+function clearAllSupported() {
+  if (!editing.value) return
+  editing.value.included_device_ids = []
+  schedulePreview()
+}
 const previewDeviceOptions = computed(() => {
   if (!editing.value) return []
   const idsSet = new Set(editing.value.included_device_ids || [])
@@ -510,60 +598,84 @@ function getDeviceName(id) {
   return d ? d.name : `#${id}`
 }
 
-// 2+3 D (2026-05-11): 告警类型勾选 helpers (按 4 类业务类别)
-const alarmCodesByCategory = computed(() => {
-  const result = { fault: [], performance: [], connectivity: [], environment: [] }
-  for (const c of allAlarmCodes.value) {
-    const cat = c.category || 'fault'
-    if (result[cat]) result[cat].push(c)
-  }
-  return result
-})
+// G-029 (2026-05-20): 参与算分告警类型 — 改为动态联动 active driver_version 的 driver_alarm_codes
+// 数据源: /api/health-rules/<rid>/applicable-alarm-codes (按 category 桶分组)
+// 元素 key: "v{driver_version_id}:{code}" (二元组), 跟 alarms.driver_version_id + alarm_type 精准匹配
+const applicableAlarmGroups = ref({ fault: [], performance: [], connectivity: [], environment: [] })
+const alarmCodesLoading = ref(false)
 
-async function loadAllAlarmCodes() {
-  try {
-    allAlarmCodes.value = await api.get('/api/alarm-rule-templates/meta/alarm-codes')
-  } catch (e) {
-    console.warn('loadAllAlarmCodes', e)
-    allAlarmCodes.value = []
+function alarmCodeKey(item) { return `v${item.driver_version_id}:${item.code}` }
+
+const alarmCodesByCategory = computed(() => applicableAlarmGroups.value)
+
+// G-029 Bugfix 2: scope 内 active 驱动覆盖的设备类型 (中文 name 集合, 用于 device picker 过滤)
+const supportedDeviceTypes = ref([])
+
+async function loadApplicableAlarmCodes() {
+  if (!editing.value?.id) {
+    applicableAlarmGroups.value = { fault: [], performance: [], connectivity: [], environment: [] }
+    supportedDeviceTypes.value = []
+    return
   }
+  alarmCodesLoading.value = true
+  try {
+    // G-029 Bugfix 3: 用 projectStore.currentProjectId (localStorage key=netflex_project_id)
+    const pid = projectStore.currentProjectId
+    const url = pid
+      ? `/api/health-rules/${editing.value.id}/applicable-alarm-codes?project_id=${pid}`
+      : `/api/health-rules/${editing.value.id}/applicable-alarm-codes`
+    const data = await api.get(url)
+    applicableAlarmGroups.value = data.groups || { fault: [], performance: [], connectivity: [], environment: [] }
+    supportedDeviceTypes.value = data.supported_device_types || []
+  } catch (e) {
+    console.warn('loadApplicableAlarmCodes', e)
+    applicableAlarmGroups.value = { fault: [], performance: [], connectivity: [], environment: [] }
+    supportedDeviceTypes.value = []
+  } finally { alarmCodesLoading.value = false }
 }
 
 function toggleCategory(cat) {
   expandedCategories.value[cat] = !expandedCategories.value[cat]
 }
 
-function isAlarmCodeIncluded(code) {
+function isAlarmCodeIncluded(key) {
   if (!editing.value) return false
   const arr = editing.value.included_alarm_codes
-  return Array.isArray(arr) && arr.includes(code)
+  return Array.isArray(arr) && arr.includes(key)
 }
 
-function toggleAlarmCode(code) {
+function toggleAlarmCode(key) {
   if (!editing.value) return
   if (!Array.isArray(editing.value.included_alarm_codes)) {
     editing.value.included_alarm_codes = []
   }
   const arr = editing.value.included_alarm_codes
-  const idx = arr.indexOf(code)
+  const idx = arr.indexOf(key)
   if (idx >= 0) arr.splice(idx, 1)
-  else arr.push(code)
+  else arr.push(key)
   schedulePreview()
 }
 
 function categorySelectedCount(cat) {
   if (!editing.value || !Array.isArray(editing.value.included_alarm_codes)) return 0
-  const codes = (alarmCodesByCategory.value[cat] || []).map(c => c.code)
+  const keys = (applicableAlarmGroups.value[cat] || []).map(alarmCodeKey)
   const set = new Set(editing.value.included_alarm_codes)
-  return codes.filter(c => set.has(c)).length
+  return keys.filter(k => set.has(k)).length
+}
+
+function sourceLabel(source) {
+  return { template: '模板', driver_default: '驱动默认', default: '默认' }[source] || ''
+}
+function sourceClass(source) {
+  return 'src-' + (source || 'default')
+}
+// G-029: weightPct 改为读 weightDisplayPct (校正后总和严格 = 100)
+function weightPct(k) {
+  return weightDisplayPct.value[k] || 0
 }
 const weightsSumPct = computed(() =>
   WEIGHT_KEYS.reduce((s, k) => s + weightPct(k), 0),
 )
-
-function weightPct(k) {
-  return Math.round((editing.value?.weights?.[k] || 0) * 100)
-}
 
 function scopeBadgeLabel(r) {
   if (r.scope_type === 'global') return '全局'
@@ -578,7 +690,7 @@ function scopeBadgeLabel(r) {
 async function loadRules() {
   const data = await api.get('/api/health-rules')
   rules.value = data.items || []
-  loadAllAlarmCodes()  // 2+3 D: 拉全局告警字典 (一次)
+  // G-029: 告警字典改为按 rule scope 动态拉 (selectRule 触发), 不再 mounted 一次拉全局
   if (!editing.value && rules.value.length > 0) selectRule(rules.value[0])
 }
 async function loadDevices() {
@@ -614,7 +726,8 @@ function selectRule(r) {
   saveErr.value = false
   previewSystemResult.value = null
   previewDeviceResult.value = null
-  // 2+3 D: 告警字典全局拉, 切规则不重拉 (mounted 时已 loadAllAlarmCodes)
+  // G-029: 按 rule scope 拉适用 driver_alarm_codes (替代 mounted 一次性拉全局字典)
+  loadApplicableAlarmCodes()
   if (previewSystemId.value) runPreviewSystem()
   if (previewDeviceId.value) runPreviewDevice()
 }
@@ -697,33 +810,62 @@ async function cancelEdit() {
 function onScopeChange(newScope) {
   if (newScope === 'global') editing.value.scope_id = null
   else editing.value.scope_id = null
+  // G-029: scope 变更后重新拉告警字典
+  loadApplicableAlarmCodes()
 }
 
-// ── 权重联动 ──
+// G-029: scope_id 变化时 (system 选择变了) 也重新拉
+watch(() => editing.value?.scope_id, () => { if (editing.value?.id) loadApplicableAlarmCodes() })
+
+// ── 权重联动 (G-029: 重写为 remaining ratio fill, 修旧 diff-based 算法 round 累积 bug) ──
+// 数学保证: 4 维浮点 sum 始终 = 1.0 (UI round 后偶尔 ±1, 用 weightDisplayPct 吸收偏到最大那个)
+// G-029 Bugfix 1: 当 others 全 0 (例: 某维度曾拖到 100%), 不再平均分, 按默认权重比例分配
+const _DEFAULT_WEIGHTS_RATIO = { fault: 0.40, performance: 0.25, connectivity: 0.20, environment: 0.15 }
+
 function onWeightChange(changedKey, newPct) {
   if (!editing.value) return
   const newVal = Math.max(0, Math.min(100, Number(newPct) || 0))
-  const oldPct = weightPct(changedKey)
-  const diff = newVal - oldPct
-  if (diff === 0) return
-
   editing.value.weights[changedKey] = newVal / 100
   const others = WEIGHT_KEYS.filter(k => k !== changedKey)
-  const others_pct_sum = others.reduce((s, k) => s + weightPct(k), 0)
-
-  if (others_pct_sum === 0) {
-    const remaining = 100 - newVal
-    others.forEach(k => { editing.value.weights[k] = (remaining / 3) / 100 })
+  const remainingFraction = (100 - newVal) / 100
+  const othersSum = others.reduce((s, k) => s + (editing.value.weights[k] || 0), 0)
+  if (othersSum <= 0) {
+    // Bugfix 1: fallback 到默认 weights 比例 (恢复 "约定权重" 语义), 不再均分
+    const defaultOthersSum = others.reduce((s, k) => s + (_DEFAULT_WEIGHTS_RATIO[k] || 0), 0)
+    if (defaultOthersSum > 0) {
+      others.forEach(k => {
+        editing.value.weights[k] = ((_DEFAULT_WEIGHTS_RATIO[k] || 0) / defaultOthersSum) * remainingFraction
+      })
+    } else {
+      // 最后兜底: 平均 (理论上不会到这, 因为 _DEFAULT_WEIGHTS_RATIO sum > 0)
+      const share = remainingFraction / others.length
+      others.forEach(k => { editing.value.weights[k] = share })
+    }
   } else {
-    others.forEach(k => {
-      const oldOtherPct = weightPct(k)
-      const ratio = oldOtherPct / others_pct_sum
-      const newOtherPct = oldOtherPct - diff * ratio
-      editing.value.weights[k] = Math.max(0, Math.min(100, newOtherPct)) / 100
-    })
+    const scale = remainingFraction / othersSum
+    others.forEach(k => { editing.value.weights[k] = (editing.value.weights[k] || 0) * scale })
   }
   schedulePreview()
 }
+
+// 显示用 round + 校正: 把 round 偏差吸收到当前最大那个 key, 保证 sum 始终 = 100
+const weightDisplayPct = computed(() => {
+  if (!editing.value?.weights) return { fault: 0, performance: 0, connectivity: 0, environment: 0 }
+  const raw = {}
+  let sum = 0
+  WEIGHT_KEYS.forEach(k => {
+    raw[k] = Math.round((editing.value.weights[k] || 0) * 100)
+    sum += raw[k]
+  })
+  const delta = 100 - sum
+  if (delta !== 0) {
+    // 偏 +/-1/2: 加到当前最大值的 key 上 (避免 显示 99/101)
+    let maxKey = WEIGHT_KEYS[0]
+    WEIGHT_KEYS.forEach(k => { if (raw[k] > raw[maxKey]) maxKey = k })
+    raw[maxKey] = Math.max(0, Math.min(100, raw[maxKey] + delta))
+  }
+  return raw
+})
 
 function onSeverityInput(level, e) {
   const v = Number(e.target.value)
@@ -1107,4 +1249,33 @@ onMounted(() => {
   font-family: var(--font-num);
 }
 .alarm-code-row .alarm-code-name { font-size: 13px; color: var(--text); }
+
+/* G-029: 实时预览 mode 切换 */
+.preview-mode-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+
+/* G-029 Bugfix 2: 设备评估范围按类型分组 */
+.dev-type-groups { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }
+.dev-type-group { border: 1px solid var(--border-light); border-radius: 6px; overflow: hidden; }
+.dev-type-head {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  background: var(--surface); cursor: pointer; user-select: none;
+}
+.dev-type-head:hover { background: var(--surface-hover, var(--surface)); }
+.dev-type-name { flex: 1; font-weight: 500; color: var(--text); font-size: 13px; }
+.dev-type-allbtn { padding: 2px 8px; font-size: 11px; }
+.dev-type-body { padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px; background: var(--white); }
+
+/* G-029: 驱动版本 + category 来源标签 */
+.ver-chip {
+  display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px;
+  background: var(--surface); color: var(--text-3); font-family: var(--font-num);
+  margin-left: 4px;
+}
+.src-chip {
+  display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 3px;
+  margin-left: 4px; font-weight: 500;
+}
+.src-template { background: var(--accent-bg); color: var(--accent); }
+.src-driver_default { background: rgba(245,158,11,0.12); color: #92400e; }
+.src-default { background: var(--surface); color: var(--text-3); }
 </style>
