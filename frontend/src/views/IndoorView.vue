@@ -681,11 +681,22 @@ function resetView() {
   zoom.value = 1; yaw.value = 0
   pitch.value = mapMode.value === 'perspective' ? 30 : 0
 }
-// 滚轮 zoom (锚定鼠标点)
+// 滚轮 zoom (锚定鼠标点) — rAF 节流避免高 zoom 时事件堆积造成的卡顿
+let _pendingZoomDelta = 0
+let _zoomRafScheduled = false
+function _flushZoom() {
+  _zoomRafScheduled = false
+  if (_pendingZoomDelta === 0) return
+  zoom.value = Math.max(0.3, Math.min(10, zoom.value + _pendingZoomDelta))
+  _pendingZoomDelta = 0
+}
 function onWheel(e) {
   e.preventDefault()
-  const delta = e.deltaY > 0 ? -0.1 : 0.1
-  zoom.value = Math.max(0.3, Math.min(5, zoom.value + delta))
+  _pendingZoomDelta += e.deltaY > 0 ? -0.1 : 0.1
+  if (!_zoomRafScheduled) {
+    _zoomRafScheduled = true
+    requestAnimationFrame(_flushZoom)
+  }
 }
 // drag state
 let _drag = null
@@ -1747,9 +1758,12 @@ onUnmounted(() => {
   transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
   /* pointer-events: auto (5.13 修): 透视模式下 3D + preserve-3d hit-test 看到祖先 none 会跳过整个 subtree, 导致 marker / cf-badge click 失效 */
   pointer-events: auto;
+}
+.floor-orbit.interacting {
+  transition: none;
+  /* 矢量保真档 2: 仅交互态启用 will-change, 静态展示保留矢量重绘 */
   will-change: transform;
 }
-.floor-orbit.interacting { transition: none; }
 .floor-board {
   position: relative;
   max-width: 100%; max-height: 100%;
@@ -1758,9 +1772,13 @@ onUnmounted(() => {
   transform-style: preserve-3d;
   transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
   pointer-events: auto;
+  /* 矢量保真档 1: 不加阴影, 楼层图与背景融合 (drop-shadow 跟内容形状贴合, box-shadow 是硬矩形, 视觉不和谐, 索性去除) */
+}
+.floor-board.interacting {
+  transition: none;
+  /* 矢量保真档 2: 仅交互态启用 will-change, 静态展示保留矢量重绘 */
   will-change: transform;
 }
-.floor-board.interacting { transition: none; }
 /* filter 移到 img: 叶节点, 不破坏 preserve-3d */
 .markers-layer { transform-style: preserve-3d; }
 .dev-marker { transform-style: preserve-3d; }
@@ -1771,8 +1789,7 @@ onUnmounted(() => {
   max-width: 100%; max-height: calc(100vh - 240px);
   object-fit: contain;
   user-select: none; pointer-events: none;
-  filter: drop-shadow(0 28px 56px rgba(0, 0, 0, 0.55))
-          drop-shadow(0 0 24px rgba(6, 182, 212, 0.12));
+  /* 矢量保真档 1: 去 filter:drop-shadow, 阴影改到 .floor-board 的 box-shadow (矩形元素效果近似, 不触发栅格化) */
 }
 .markers-layer {
   position: absolute; inset: 0;
