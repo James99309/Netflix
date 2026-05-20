@@ -16,7 +16,7 @@
 """
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 
 from app.extensions import db
 from app.models.alarm import (
@@ -551,3 +551,427 @@ def get_system_template(sid):
         'alarm_template_id': sys.alarm_template_id,
         'template': t.to_dict(with_items=True) if t else None,
     })
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# G-028 (2026-05-19) 重构: 大类 Tab + driver_version 二级 Tab + 自动展开告警码
+# ──────────────────────────────────────────────────────────────────────────
+# 设计要点 (9 个签字决策):
+#   Q1 driver_alarm_codes.category 保留作驱动出厂默认 (admin 不直接编辑)
+#   Q2 公共模板保留 (owner_system_id=NULL): 适用范围 = 当前项目内 active 驱动覆盖
+#   Q3 跨多 system 时 Tab 取 Union
+#   Q4 通知开关取消 (→ 未来通知中心独立模块)
+#   Q5 历史告警码单列分组 (driver version 升级后展示)
+#   Q6 bound_event_code 按驱动告警码名称模糊匹配推荐
+#   Q7 Tab 维度 = device_type 大类 (信道机/近端机/远端机/对讲机/智能座充等)
+#   Q8 二级 Tab = driver_version (大类下多版本时)
+#   Q9 隐藏无 active driver 的大类 Tab
+
+from app.models.driver import DriverTarget, DriverParam, DriverVersion, Driver, DriverType, DriverAlarmCode  # noqa: E402
+from app.models.device import Device  # noqa: E402
+
+# device_type slug → 中文大类名 (跟 alarm_rule_template_items.device_type 老数据一致)
+_DEVICE_TYPE_SLUG_TO_CN = {
+    'channel_machine':  '信道机',
+    'near_end_machine': '近端机',
+    'far_end_machine':  '远端机',
+    'walkie_talkie':    '对讲机',
+    'charging_cabinet': '智能座充',
+}
+
+
+def _device_type_label(slug_or_name):
+    """slug/name → 中文标签 (UI 显示用)."""
+    if not slug_or_name:
+        return '未分类'
+    s = str(slug_or_name).strip().lower()
+    if s in _DEVICE_TYPE_SLUG_TO_CN:
+        return _DEVICE_TYPE_SLUG_TO_CN[s]
+    return slug_or_name  # 已是中文 / 未识别 slug 原样返
+
+
+def _resolve_template_scope_project_ids(tpl, query_project_id):
+    """获取该 template 适用项目 id 集合.
+
+    - 关联 system: 取所有绑定该 tpl 的 system 的 project_id
+    - 无关联 (公共模板): fallback 到 query_project_id (前端从 currentProject 带)
+    - 都没有 → 空集合
+    """
+    sys_rows = System.query.filter(
+        System.alarm_template_id == tpl.id,
+        System.deleted_at.is_(None),
+    ).all()
+    if sys_rows:
+        return list({s.project_id for s in sys_rows if s.project_id})
+    if query_project_id:
+        return [int(query_project_id)]
+    return []
+
+
+@bp.route('/api/alarm-rule-templates/<int:tid>/applicable-product-types', methods=['GET'])
+@login_required
+def applicable_product_types(tid):
+    """G-028 Q7+Q8+Q9: 返回该 template 适用的大类 Tab + 每大类下 active driver_version 列表.
+
+    Response:
+      {
+        "project_ids": [...],
+        "groups": [
+          {"device_type_slug": "channel_machine", "device_type_name": "信道机",
+           "versions": [{"driver_version_id", "version", "driver_name", "applicable_models": [..]}]},
+          ...
+        ]
+      }
+    """
+    tpl = AlarmRuleTemplate.query.get_or_404(tid)
+    query_pid = request.args.get('project_id', type=int)
+    project_ids = _resolve_template_scope_project_ids(tpl, query_pid)
+    if not project_ids:
+        return jsonify({'project_ids': [], 'groups': []})
+
+    # 该模板适用的 project_ids 内 active 网关 service_account ids
+    # systems → project → 该项目下的所有 system → 关联的 edge_sa (gateway)
+    sys_edge_pairs = db.session.execute(text("""
+        SELECT DISTINCT sa.id
+          FROM systems s
+          JOIN service_accounts sa ON sa.system_id = s.id
+         WHERE s.project_id = ANY(:pids)
+           AND s.deleted_at IS NULL
+           AND sa.deleted_at IS NULL
+    """).bindparams(pids=project_ids)).fetchall()
+    edge_sa_ids = [r[0] for r in sys_edge_pairs]
+    if not edge_sa_ids:
+        return jsonify({'project_ids': project_ids, 'groups': []})
+
+    # active driver_targets (实际部署版本)
+    targets = (DriverTarget.query
+               .filter(DriverTarget.edge_sa_id.in_(edge_sa_ids),
+                       DriverTarget.is_active.is_(True),
+                       DriverTarget.deleted_at.is_(None))
+               .all())
+    if not targets:
+        return jsonify({'project_ids': project_ids, 'groups': []})
+
+    # 解析 applied_version_id → driver_versions / driver / driver_type
+    version_ids = list({t.applied_version_id or t.version_id for t in targets if (t.applied_version_id or t.version_id)})
+    if not version_ids:
+        return jsonify({'project_ids': project_ids, 'groups': []})
+
+    versions = (db.session.query(DriverVersion, Driver, DriverType)
+                .join(Driver, DriverVersion.driver_id == Driver.id)
+                .join(DriverType, Driver.type_id == DriverType.id)
+                .filter(DriverVersion.id.in_(version_ids),
+                        DriverVersion.deleted_at.is_(None),
+                        Driver.deleted_at.is_(None))
+                .all())
+
+    # 按 device_type slug 分组
+    groups: dict = {}
+    for ver, drv, dt in versions:
+        slug = (dt.slug or '').lower()
+        if slug not in groups:
+            groups[slug] = {
+                'device_type_slug': slug,
+                'device_type_name': _device_type_label(slug) if slug in _DEVICE_TYPE_SLUG_TO_CN else dt.name,
+                'versions': [],
+            }
+        groups[slug]['versions'].append({
+            'driver_version_id': ver.id,
+            'version': ver.version,
+            'driver_id': drv.id,
+            'driver_name': drv.name,
+            'applicable_models': ver.device_models or [],
+            'spring_port': ver.spring_port,
+        })
+
+    # 排序: device_type_slug 按预定义顺序 (信道机 > 近端 > 远端 > 对讲 > 智能座充 > 其他)
+    _slug_order = ['channel_machine', 'near_end_machine', 'far_end_machine',
+                   'walkie_talkie', 'charging_cabinet']
+    def _order_key(g):
+        s = g['device_type_slug']
+        return (_slug_order.index(s) if s in _slug_order else 999, s)
+
+    return jsonify({
+        'project_ids': project_ids,
+        'groups': sorted(groups.values(), key=_order_key),
+    })
+
+
+@bp.route('/api/alarm-rule-templates/<int:tid>/codes-for-version/<int:vid>', methods=['GET'])
+@login_required
+def codes_for_version(tid, vid):
+    """G-028: 返回某 driver_version 的告警码 / 参数列表 + 该模板对此 version 已配的 items.
+
+    Response:
+      {
+        "driver_version_id": ..., "version": "...", "applicable_models": [..],
+        "event_codes":   [{code, name, level_default, category_default, description, item: <or null>}],
+        "param_codes":   [{param_code, param_name, val_type, val_scope, unit, data_class}],
+        "param_items":   [{id, alarm_code, level, category, threshold, bound_event_code}],
+        "orphan_items":  [...]   # Q5: 该 template 配过但当前 version 字典里没的告警码
+      }
+    """
+    tpl = AlarmRuleTemplate.query.get_or_404(tid)
+    ver = DriverVersion.query.filter_by(id=vid).filter(DriverVersion.deleted_at.is_(None)).first_or_404()
+
+    # 字典: event 类 (driver_alarm_codes) + 参数类 (driver_params)
+    dac_rows = DriverAlarmCode.query.filter_by(driver_version_id=vid).order_by(DriverAlarmCode.code).all()
+    dp_rows = DriverParam.query.filter_by(driver_version_id=vid).order_by(DriverParam.param_code).all()
+    valid_event_codes = {r.code for r in dac_rows}
+    valid_param_codes = {r.param_code for r in dp_rows}
+
+    # 当前模板对该 version 的所有 items
+    items = AlarmRuleTemplateItem.query.filter_by(
+        template_id=tid, driver_version_id=vid,
+    ).all()
+    event_item_by_code = {it.alarm_code: it for it in items if (it.trigger_type or 'event') == 'event'}
+    param_items_list = [it for it in items if it.trigger_type == 'parameter']
+
+    # event_codes
+    event_out = []
+    for dac in dac_rows:
+        it = event_item_by_code.get(dac.code)
+        event_out.append({
+            'code': dac.code,
+            'name': dac.name,
+            'level_default': dac.level,
+            'category_default': dac.category,
+            'description': dac.description,
+            'item': it.to_dict() if it else None,
+        })
+
+    # param_codes (用于自定义参数告警下拉)
+    param_out = [p.to_dict() for p in dp_rows]
+
+    # 已配的参数告警 items
+    param_items_out = [it.to_dict() for it in param_items_list]
+
+    # orphan items: 该模板该 version 配过, 但 code 不在当前字典 (driver 版本迭代后历史残留)
+    orphan_event = [it.to_dict() for it in items
+                    if (it.trigger_type or 'event') == 'event' and it.alarm_code not in valid_event_codes]
+    orphan_param = [it.to_dict() for it in items
+                    if it.trigger_type == 'parameter' and it.alarm_code not in valid_param_codes]
+
+    return jsonify({
+        'driver_version_id': vid,
+        'version': ver.version,
+        'applicable_models': ver.device_models or [],
+        'event_codes': event_out,
+        'param_codes': param_out,
+        'param_items': param_items_out,
+        'orphan_event_items': orphan_event,
+        'orphan_param_items': orphan_param,
+    })
+
+
+def _resolve_device_type_for_version(vid):
+    """driver_version_id → device_type 中文标签 (用于回填 item.device_type audit 字段)."""
+    row = (db.session.query(DriverType)
+           .join(Driver, Driver.type_id == DriverType.id)
+           .join(DriverVersion, DriverVersion.driver_id == Driver.id)
+           .filter(DriverVersion.id == vid)
+           .first())
+    if not row:
+        return None
+    return _device_type_label((row.slug or '').lower())
+
+
+@bp.route('/api/alarm-rule-templates/<int:tid>/items/bulk-upsert', methods=['POST'])
+@role_required('admin')
+def bulk_upsert_items(tid):
+    """G-028: 按 driver_version 批量 upsert items (event 行内编辑 + 参数告警保存均走这).
+
+    body: {
+      "driver_version_id": int,
+      "items": [{alarm_code, trigger_type, category, level, threshold, bound_event_code, notify_roles}]
+    }
+    服务端按 (template_id, driver_version_id, trigger_type, alarm_code) upsert.
+    """
+    tpl = AlarmRuleTemplate.query.get_or_404(tid)
+    data = request.get_json() or {}
+    vid = data.get('driver_version_id')
+    items_in = data.get('items') or []
+    if not vid:
+        return jsonify({'error': '缺少 driver_version_id'}), 400
+    if not isinstance(items_in, list):
+        return jsonify({'error': 'items 必须为数组'}), 400
+
+    ver = DriverVersion.query.filter_by(id=int(vid)).filter(DriverVersion.deleted_at.is_(None)).first()
+    if not ver:
+        return jsonify({'error': 'driver_version 不存在'}), 404
+
+    dt_label = _resolve_device_type_for_version(int(vid))
+
+    upserted = 0
+    errors = []
+    for raw in items_in:
+        code = (raw.get('alarm_code') or '').strip()
+        tt = (raw.get('trigger_type') or 'event').lower()
+        if not code:
+            errors.append({'item': raw, 'reason': 'alarm_code 为空'})
+            continue
+        if tt not in _ALLOWED_TRIGGER_TYPES:
+            errors.append({'item': raw, 'reason': f'trigger_type 必须是 {_ALLOWED_TRIGGER_TYPES}'})
+            continue
+        level = (raw.get('level') or 'medium').lower()
+        if level not in _ALLOWED_LEVELS:
+            errors.append({'item': raw, 'reason': f'level 必须是 {_ALLOWED_LEVELS}'})
+            continue
+        category = (raw.get('category') or 'fault').lower()
+        if category not in _ALLOWED_CATEGORIES:
+            errors.append({'item': raw, 'reason': f'category 必须是 {_ALLOWED_CATEGORIES}'})
+            continue
+
+        existing = AlarmRuleTemplateItem.query.filter_by(
+            template_id=tpl.id, driver_version_id=int(vid),
+            trigger_type=tt, alarm_code=code,
+        ).first()
+        if existing:
+            existing.level = level
+            existing.category = category
+            existing.threshold = raw.get('threshold')
+            existing.notify_roles = raw.get('notify_roles')
+            existing.bound_event_code = (raw.get('bound_event_code') or '').strip() or None
+            existing.enabled = bool(raw.get('enabled', existing.enabled))
+        else:
+            db.session.add(AlarmRuleTemplateItem(
+                template_id=tpl.id,
+                driver_version_id=int(vid),
+                device_type=dt_label,   # audit/legacy 回填
+                product_type_id=None,   # 新数据不绑型号 (颗粒度走 driver_version)
+                alarm_code=code,
+                trigger_type=tt,
+                level=level,
+                category=category,
+                threshold=raw.get('threshold'),
+                notify_roles=raw.get('notify_roles'),
+                bound_event_code=(raw.get('bound_event_code') or '').strip() or None,
+                enabled=bool(raw.get('enabled', True)),
+            ))
+        upserted += 1
+
+    db.session.commit()
+    return jsonify({'upserted': upserted, 'errors': errors})
+
+
+@bp.route('/api/alarm-rule-templates/<int:tid>/items/<int:iid>', methods=['DELETE'])
+@role_required('admin')
+def delete_item_by_id(tid, iid):
+    """G-028: 按 id 删 item (重构后 UI 用这个)."""
+    it = AlarmRuleTemplateItem.query.filter_by(id=iid, template_id=tid).first_or_404()
+    db.session.delete(it)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+
+@bp.route('/api/alarm-rule-templates/<int:tid>/bound-systems', methods=['GET'])
+@login_required
+def get_bound_systems(tid):
+    """G-028: 返回当前关联此模板的 system 列表."""
+    AlarmRuleTemplate.query.get_or_404(tid)
+    rows = System.query.filter(
+        System.alarm_template_id == tid,
+        System.deleted_at.is_(None),
+    ).order_by(System.id).all()
+    return jsonify([{
+        'id': s.id,
+        'name': s.name,
+        'code': s.code,
+        'project_id': s.project_id,
+    } for s in rows])
+
+
+@bp.route('/api/alarm-rule-templates/<int:tid>/bind-systems', methods=['POST'])
+@role_required('admin')
+def bind_systems(tid):
+    """G-028: 批量设置该 template 关联的 systems (反向绑定).
+    body: {system_ids: [int]}
+    - 列表内的 systems 设 alarm_template_id=tid
+    - 原本绑此 tid 但不在列表的 systems 解绑 (alarm_template_id=NULL)
+    """
+    tpl = AlarmRuleTemplate.query.get_or_404(tid)
+    data = request.get_json() or {}
+    sys_ids = data.get('system_ids') or []
+    if not isinstance(sys_ids, list):
+        return jsonify({'error': 'system_ids 必须为数组'}), 400
+    sys_ids = [int(x) for x in sys_ids if x]
+
+    # 独占模板限制: owner_system_id 非空时, 只能绑 owner_system_id
+    if tpl.owner_system_id is not None:
+        if any(x != tpl.owner_system_id for x in sys_ids):
+            return jsonify({
+                'error': f'该模板是系统 #{tpl.owner_system_id} 的独占模板, 不能绑给其它系统',
+            }), 409
+
+    # 1) 已绑此 tid 但不在新列表 → 解绑
+    if sys_ids:
+        db.session.execute(text("""
+            UPDATE systems SET alarm_template_id = NULL
+             WHERE alarm_template_id = :tid
+               AND id <> ALL(:keep)
+               AND deleted_at IS NULL
+        """).bindparams(tid=tpl.id, keep=sys_ids))
+    else:
+        db.session.execute(text("""
+            UPDATE systems SET alarm_template_id = NULL
+             WHERE alarm_template_id = :tid AND deleted_at IS NULL
+        """).bindparams(tid=tpl.id))
+
+    # 2) 新列表内的 systems 设为绑定此 tid
+    if sys_ids:
+        db.session.execute(text("""
+            UPDATE systems SET alarm_template_id = :tid
+             WHERE id = ANY(:ids) AND deleted_at IS NULL
+        """).bindparams(tid=tpl.id, ids=sys_ids))
+    db.session.commit()
+    return jsonify({'bound_count': len(sys_ids)})
+
+
+@bp.route('/api/alarm-rule-templates/<int:tid>/suggest-bound-event', methods=['GET'])
+@login_required
+def suggest_bound_event(tid):
+    """G-028 Q6: 给参数告警推荐 bound_event_code (按驱动告警码名称 token 模糊匹配).
+
+    Query:
+      driver_version_id: 该参数告警所在版本
+      param_code: 当前参数 code (e.g. MNB_YDXXZBB)
+    """
+    AlarmRuleTemplate.query.get_or_404(tid)
+    vid = request.args.get('driver_version_id', type=int)
+    param_code = (request.args.get('param_code') or '').strip()
+    if not vid or not param_code:
+        return jsonify({'suggestions': []})
+
+    # 取该参数 name (e.g. "远端机功放驻波比")
+    dp = DriverParam.query.filter_by(driver_version_id=vid, param_code=param_code).first()
+    if not dp:
+        return jsonify({'suggestions': []})
+    param_name = dp.param_name or ''
+
+    # 取同 version 所有 event 类 driver_alarm_codes
+    dacs = DriverAlarmCode.query.filter_by(driver_version_id=vid).all()
+    if not dacs:
+        return jsonify({'suggestions': []})
+
+    # Token 提取: 去掉常见后缀 "告警 / 上限 / 下限 / 异常 / 超限", 取连续 2+ 字 token
+    import re
+    def tokens(name):
+        n = name or ''
+        # 去常见无关后缀
+        n = re.sub(r'[告警异常超限上下]+', '', n)
+        return [t for t in re.split(r'[\s/\\\-_,，、:：;()（）]+', n) if len(t) >= 2]
+
+    p_tokens = set(tokens(param_name))
+    suggestions = []
+    for dac in dacs:
+        d_tokens = set(tokens(dac.name))
+        overlap = p_tokens & d_tokens
+        if overlap:
+            suggestions.append({
+                'code': dac.code,
+                'name': dac.name,
+                'matched_tokens': sorted(overlap),
+                'score': len(overlap),
+            })
+    suggestions.sort(key=lambda x: -x['score'])
+    return jsonify({'suggestions': suggestions[:8]})

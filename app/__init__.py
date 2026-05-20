@@ -1154,6 +1154,62 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] 2+3 B2: alarm_rule_template_items.bound_event_code added')
 
+    # G-028 (2026-05-19): alarm_rule_template_items 颗粒度改为 driver_version_id
+    # Why: driver_version 是告警配置的真实语义锚点 (driver 变了告警字典就变); product_type 仅是
+    # "贴在驱动上的型号标签", 一个 driver_version 适配多型号是常态. UI 重构用大类 Tab + 二级版本 Tab.
+    # 改动:
+    #   1) 加 driver_version_id 列 (FK driver_versions, nullable — admin 旧数据可能反查不到)
+    #   2) UPDATE 反查填值 (product_types.driver_version_id)
+    #   3) product_type_id 改 nullable + ON DELETE SET NULL (保留作 audit/legacy)
+    #   4) device_type 改 nullable (新 UI 不直接编辑, 由后端按 product_type → device_type 大类反推)
+    #   5) DROP 旧唯一约束, CREATE 新约束 (template_id, driver_version_id, trigger_type, alarm_code)
+    ari_cols_g028 = [c["name"] for c in inspect(db.engine).get_columns("alarm_rule_template_items")]
+    if "driver_version_id" not in ari_cols_g028:
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items ADD COLUMN driver_version_id INTEGER "
+            "REFERENCES driver_versions(id) ON DELETE CASCADE"
+        ))
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_arti_driver_version_id "
+            "ON alarm_rule_template_items(driver_version_id) WHERE driver_version_id IS NOT NULL"
+        ))
+        # 反查回填 (从 product_types.driver_version_id)
+        db.session.execute(text("""
+            UPDATE alarm_rule_template_items i
+               SET driver_version_id = pt.driver_version_id
+              FROM product_types pt
+             WHERE i.product_type_id = pt.id
+               AND pt.driver_version_id IS NOT NULL
+               AND i.driver_version_id IS NULL
+        """))
+        # product_type_id / device_type 放宽 nullable
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items ALTER COLUMN product_type_id DROP NOT NULL"
+        ))
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items ALTER COLUMN device_type DROP NOT NULL"
+        ))
+        # FK ON DELETE 改 SET NULL (避免删型号级联清模板)
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items "
+            "DROP CONSTRAINT IF EXISTS alarm_rule_template_items_product_type_id_fkey"
+        ))
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items "
+            "ADD CONSTRAINT alarm_rule_template_items_product_type_id_fkey "
+            "FOREIGN KEY (product_type_id) REFERENCES product_types(id) ON DELETE SET NULL"
+        ))
+        # 唯一约束切换
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items DROP CONSTRAINT IF EXISTS uq_arti_tpl_pt_tt_ac"
+        ))
+        db.session.execute(text(
+            "ALTER TABLE alarm_rule_template_items ADD CONSTRAINT uq_arti_tpl_ver_tt_ac "
+            "UNIQUE (template_id, driver_version_id, trigger_type, alarm_code)"
+        ))
+        db.session.commit()
+        print('[migrate] G-028: alarm_rule_template_items.driver_version_id + 唯一约束切换')
+
     # 2+3 重构 D (2026-05-11): health_rule_sets 加 included_alarm_codes
     # 规则级告警代码白名单 (空数组 = 全部告警都算)
     hrs_cols = [c["name"] for c in inspect(db.engine).get_columns("health_rule_sets")]

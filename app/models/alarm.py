@@ -206,10 +206,16 @@ class AlarmRuleTemplateItem(db.Model):
     template_id = db.Column(db.Integer,
                             db.ForeignKey('alarm_rule_templates.id', ondelete='CASCADE'),
                             nullable=False)
-    device_type = db.Column(db.String(50), nullable=False)   # 信道机 / 数字光纤直放站
+    # G-028 (2026-05-19): 颗粒度调整 — 主语义锚点改为 driver_version_id (驱动版本是配置的真实语义).
+    # device_type / product_type_id 保留为 audit/legacy, 不再是唯一性约束的一部分.
+    device_type = db.Column(db.String(50), nullable=True)
     product_type_id = db.Column(db.Integer,
-                                db.ForeignKey('product_types.id', ondelete='CASCADE'),
-                                nullable=False)
+                                db.ForeignKey('product_types.id', ondelete='SET NULL'),
+                                nullable=True)
+    # G-028: 驱动版本 — 跟告警码字典 driver_alarm_codes.driver_version_id 对齐
+    driver_version_id = db.Column(db.Integer,
+                                  db.ForeignKey('driver_versions.id', ondelete='CASCADE'),
+                                  nullable=True, index=True)
     alarm_code = db.Column(db.String(20), nullable=False)    # 对齐 alarm_codes.code (event)
                                                               # 或 driver_params.param_code (parameter)
     # 2+3 重构 A (2026-05-11): event=设备主动上报 (现有), parameter=参数实时值超阈值触发 (新)
@@ -228,8 +234,9 @@ class AlarmRuleTemplateItem(db.Model):
                            onupdate=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
-        db.UniqueConstraint('template_id', 'product_type_id', 'trigger_type', 'alarm_code',
-                            name='uq_arti_tpl_pt_tt_ac'),
+        # G-028: 唯一约束改用 driver_version_id (替代 product_type_id)
+        db.UniqueConstraint('template_id', 'driver_version_id', 'trigger_type', 'alarm_code',
+                            name='uq_arti_tpl_ver_tt_ac'),
     )
 
     def to_dict(self):
@@ -238,6 +245,7 @@ class AlarmRuleTemplateItem(db.Model):
             'template_id': self.template_id,
             'device_type': self.device_type,
             'product_type_id': self.product_type_id,
+            'driver_version_id': self.driver_version_id,
             'alarm_code': self.alarm_code,
             'trigger_type': self.trigger_type or 'event',
             'level': self.level,

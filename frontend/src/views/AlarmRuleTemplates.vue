@@ -1,7 +1,16 @@
 <!--
-  AlarmRuleTemplates.vue — 告警规则 V2: 模板按型号分层
-  左: 模板列表 (内置 / 公共 / 系统独占)
-  右: 选中模板后, Tab 切设备类型 (信道机 / 数字光纤直放站), 每个 Tab 下按型号折叠分组, 组内一张表展示告警参量
+  AlarmRuleTemplates.vue — G-028 重构 (2026-05-19)
+
+  设计要点 (9 个签字决策):
+    Q1 driver_alarm_codes.category 保留作驱动默认 (admin 不直接编辑, UI 不暴露)
+    Q2 公共模板保留 (owner_system_id=NULL)
+    Q3 跨多 system Tab 取 Union
+    Q4 通知开关取消 (留 DB, UI 不显)
+    Q5 历史告警码单列分组 (driver version 升级时残留)
+    Q6 bound_event 智能推荐 (按驱动告警码 name token)
+    Q7 一级 Tab=大类 (channel_machine/near_end/far_end/...)
+    Q8 二级 Tab=driver_version (大类下多 active version 时)
+    Q9 隐藏无 active driver 的大类 Tab
 -->
 <template>
   <div class="alarm-rule-templates">
@@ -9,7 +18,8 @@
       <div>
         <h1 class="page-title">告警规则</h1>
         <p class="page-desc">
-          规则模板按设备类型 → 型号 → 告警参量 三级组织。系统可直接引用公共模板, 或克隆一份做独占定制。
+          按"设备大类 → 驱动版本"分层组织. 自动加载该驱动版本的全部告警码, admin 直接打类别/等级.
+          参数告警支持自定义 + 智能推荐绑定事件告警 (去重).
         </p>
       </div>
     </div>
@@ -19,7 +29,7 @@
       <aside class="tpl-list">
         <div class="tpl-list-head">
           <strong>模板库</strong>
-          <button class="btn-sm btn-primary" @click="openCreate" v-if="auth.isAdmin">
+          <button v-if="auth.isAdmin" class="btn-sm btn-primary" @click="openCreate">
             <Plus :size="14" /> 新建
           </button>
         </div>
@@ -78,7 +88,7 @@
               </div>
               <p v-if="selected.description" class="tpl-desc">{{ selected.description }}</p>
             </div>
-            <div class="header-actions" v-if="auth.isAdmin">
+            <div v-if="auth.isAdmin" class="header-actions">
               <button class="btn-secondary" @click="openEdit">
                 <Pencil :size="14" /> 编辑信息
               </button>
@@ -91,189 +101,218 @@
             </div>
           </div>
 
-          <!-- Tab: 设备类型 -->
-          <div class="tabs">
-            <button v-for="dt in deviceTypes" :key="dt.device_type"
-                    class="tab" :class="{ active: currentDeviceType === dt.device_type }"
-                    @click="currentDeviceType = dt.device_type">
-              {{ dt.device_type }}
-              <span class="tab-count">{{ itemCountByDeviceType(dt.device_type) }}</span>
-            </button>
+          <!-- G-028: 关联系统 (反向绑定) -->
+          <div class="bind-row">
+            <label class="bind-label">关联系统</label>
+            <div v-if="auth.isAdmin" class="multi-select" ref="multiSelectRef">
+              <div class="multi-trigger" :class="{ active: multiPanelOpen }" @click.stop="toggleMultiPanel">
+                <span v-for="sid in boundSystemIds" :key="sid" class="ms-chip">
+                  {{ systemNameOf(sid) }}
+                  <span class="ms-x" @click.stop="toggleBindSystem(sid)">×</span>
+                </span>
+                <span v-if="!boundSystemIds.length" class="ms-ph">选系统挂此模板</span>
+                <span class="ms-caret">▾</span>
+              </div>
+              <div v-if="multiPanelOpen" class="multi-panel">
+                <div v-if="!systems.length" class="muted center pad">无可用系统</div>
+                <div
+                  v-for="s in systems" :key="s.id" class="multi-opt"
+                  :class="{ active: boundSystemIds.includes(s.id) }"
+                  @click="toggleBindSystem(s.id)"
+                >
+                  <span class="ms-check">{{ boundSystemIds.includes(s.id) ? '✓' : '' }}</span>
+                  <span>{{ s.name }}<span class="muted small"> · {{ s.code || ('#' + s.id) }}</span></span>
+                </div>
+              </div>
+            </div>
+            <div v-else class="bind-readonly">
+              <span v-for="sid in boundSystemIds" :key="sid" class="tag tag-accent">
+                {{ systemNameOf(sid) }}
+              </span>
+              <span v-if="!boundSystemIds.length" class="muted">未关联任何系统</span>
+            </div>
+            <p class="hint muted" v-if="selected.owner_system_id">
+              此为独占模板, 仅能绑给系统 #{{ selected.owner_system_id }}.
+            </p>
           </div>
 
-          <div class="dt-body">
-            <div class="dt-toolbar">
-              <strong>{{ currentDeviceType }}</strong>
-              <div v-if="auth.isAdmin" class="dt-tool-actions">
-                <NfSelect v-model="addModelId" :options="availableProductTypeOptions"
-                          placeholder="选择型号添加…" compact />
-                <button class="btn-sm btn-secondary" :disabled="!addModelId" @click="addModel">
-                  <Plus :size="13" /> 加入此型号
-                </button>
-                <button class="btn-sm btn-secondary" :disabled="!addModelId" @click="addModelFromDriver">
-                  <Download :size="13" /> 加入并从驱动带出告警码
-                </button>
-              </div>
+          <!-- 一级 Tab: device_type 大类 (Q7) -->
+          <div v-if="loadingScope" class="muted center pad">解析适用驱动…</div>
+          <div v-else-if="!applicableGroups.length" class="empty-in-tab muted center pad">
+            <p>当前模板未关联任何含 active 驱动的网关 (或模板未绑系统).</p>
+            <p class="hint">{{ selected.owner_system_id || boundSystemIds.length
+                ? '请确认所关联系统下网关已启用驱动.'
+                : '提示: 可在上方"关联系统"挂一个系统, 或对独占模板做克隆.' }}</p>
+          </div>
+          <template v-else>
+            <div class="tabs">
+              <button v-for="g in applicableGroups" :key="g.device_type_slug"
+                      class="tab" :class="{ active: currentDtSlug === g.device_type_slug }"
+                      @click="onSwitchDt(g)">
+                {{ g.device_type_name }}
+                <span class="tab-count" v-if="g.versions.length > 1">{{ g.versions.length }} 版本</span>
+              </button>
             </div>
 
-            <div v-if="modelsInCurrentDt.length === 0" class="empty-in-tab">
-              <p class="muted">此设备类型下还未加入任何型号。从上方下拉选型号后点"加入"。</p>
+            <!-- 二级 Tab: driver_version (Q8) -->
+            <div v-if="currentGroup && currentGroup.versions.length > 1" class="sub-tabs">
+              <button v-for="v in currentGroup.versions" :key="v.driver_version_id"
+                      class="sub-tab" :class="{ active: currentVid === v.driver_version_id }"
+                      @click="onSwitchVersion(v)">
+                v{{ v.version }}
+                <span class="sub-tab-models muted">{{ (v.applicable_models || []).join(' / ') || '—' }}</span>
+              </button>
             </div>
 
-            <div v-else v-for="group in modelsInCurrentDt" :key="group.product_type_id" class="model-group">
-              <div class="model-head">
-                <div>
-                  <span class="model-brand">{{ group.product.brand }}</span>
-                  <span class="model-name">{{ group.product.model }}</span>
-                  <span class="model-desc muted">{{ group.product.name }}</span>
-                </div>
-                <div class="model-actions" v-if="auth.isAdmin">
-                  <button class="btn-sm btn-secondary" @click="bulkFromDriver(group)">
-                    <Download :size="13" /> 从驱动带出
-                  </button>
-                  <button class="btn-sm btn-danger" @click="removeEntireModel(group)">
-                    <Trash2 :size="13" /> 移除此型号
-                  </button>
-                </div>
+            <!-- 当前 driver_version 的告警码 / 参数 -->
+            <div v-if="loadingCodes" class="muted center pad">加载告警码字典…</div>
+            <div v-else-if="!codesData" class="muted center pad">无数据</div>
+            <div v-else class="version-pane">
+              <div class="version-info muted">
+                <Wrench :size="14" />
+                <span>驱动 v{{ codesData.version }} · 适配型号: {{ (codesData.applicable_models || []).join(', ') || '—' }}</span>
               </div>
 
-              <!-- 段 1: 事件告警 -->
+              <!-- 段 1: 事件告警 (自动展开) -->
               <div class="alarm-section">
                 <div class="section-head">
-                  <h4>事件告警 <span class="section-count">{{ group.eventItems.length }}</span></h4>
-                  <button v-if="auth.isAdmin" class="btn-sm btn-secondary"
-                          @click="openAddItemDialog(group, 'event')">
-                    <Plus :size="13" /> 加事件告警
-                  </button>
+                  <h4>事件告警 <span class="section-count">{{ codesData.event_codes.length }}</span></h4>
                 </div>
                 <table class="item-table">
                   <thead>
                     <tr>
-                      <th>告警码</th>
+                      <th class="col-code">告警码</th>
                       <th>名称</th>
-                      <th>类别</th>
-                      <th>等级</th>
-                      <th>通知角色</th>
-                      <th>启用</th>
-                      <th v-if="auth.isAdmin"></th>
+                      <th class="col-cat">业务类别</th>
+                      <th class="col-lv">等级</th>
+                      <th>驱动默认</th>
+                      <th>描述</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="it in group.eventItems" :key="it.id">
-                      <td class="num">{{ it.alarm_code }}</td>
-                      <td>{{ alarmCodeName(it.alarm_code) }}</td>
-                      <td>
-                        <span :class="['cat-chip', categoryClass(it.category)]">
-                          {{ categoryLabel(it.category) }}
-                        </span>
+                    <tr v-for="ec in codesData.event_codes" :key="ec.code"
+                        :class="{ configured: ec.item }">
+                      <td class="col-code"><code class="code-chip">{{ ec.code }}</code></td>
+                      <td>{{ ec.name }}</td>
+                      <td class="col-cat">
+                        <select :value="ec.item?.category || ec.category_default || 'fault'"
+                                :disabled="!auth.isAdmin" class="inline-select"
+                                @change="onEventChange(ec, 'category', $event.target.value)">
+                          <option v-for="c in CATEGORIES" :key="c" :value="c">{{ categoryLabel(c) }}</option>
+                        </select>
                       </td>
-                      <td>
-                        <select :value="it.level" :disabled="!auth.isAdmin"
-                                @change="patchItem(it, { level: $event.target.value })"
-                                class="inline-select">
+                      <td class="col-lv">
+                        <select :value="ec.item?.level || ec.level_default || 'medium'"
+                                :disabled="!auth.isAdmin" class="inline-select"
+                                @change="onEventChange(ec, 'level', $event.target.value)">
                           <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
                         </select>
                       </td>
                       <td>
-                        <code v-if="it.notify_roles && it.notify_roles.length" class="json-inline">
-                          {{ Array.isArray(it.notify_roles) ? it.notify_roles.join(', ') : JSON.stringify(it.notify_roles) }}
-                        </code>
+                        <span v-if="ec.category_default || ec.level_default" class="muted">
+                          {{ ec.category_default ? categoryLabel(ec.category_default) : '—' }} ·
+                          {{ ec.level_default ? levelLabel(ec.level_default) : '—' }}
+                        </span>
                         <span v-else class="muted">—</span>
                       </td>
-                      <td>
-                        <label class="switch">
-                          <input type="checkbox" :checked="it.enabled" :disabled="!auth.isAdmin"
-                                 @change="patchItem(it, { enabled: $event.target.checked })" />
-                          <span class="switch-slider"></span>
-                        </label>
-                      </td>
-                      <td v-if="auth.isAdmin" class="actions-cell">
-                        <button class="btn-icon" @click="openEditItem(it)" title="编辑">
-                          <Pencil :size="13" />
-                        </button>
-                        <button class="btn-icon danger" @click="deleteItem(it)" title="删除">
-                          <Trash2 :size="13" />
-                        </button>
-                      </td>
+                      <td class="muted small">{{ ec.description || '—' }}</td>
                     </tr>
-                    <tr v-if="!group.eventItems.length">
-                      <td :colspan="auth.isAdmin ? 7 : 6" class="empty-row">
-                        此型号还未配置事件告警
-                      </td>
+                    <tr v-if="!codesData.event_codes.length">
+                      <td colspan="6" class="empty-row">该驱动版本字典里无事件告警码</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
 
-              <!-- 段 2: 参数告警 (B2 新增) -->
+              <!-- 段 2: 参数告警 (自定义, 保留增/删) -->
               <div class="alarm-section">
                 <div class="section-head">
-                  <h4>参数告警 <span class="section-count">{{ group.paramItems.length }}</span></h4>
-                  <button v-if="auth.isAdmin" class="btn-sm btn-secondary"
-                          @click="openAddItemDialog(group, 'parameter')">
-                    <Plus :size="13" /> 加参数告警
+                  <h4>参数告警 <span class="section-count">{{ codesData.param_items.length }}</span></h4>
+                  <button v-if="auth.isAdmin && codesData.param_codes.length"
+                          class="btn-sm btn-secondary" @click="openParamDialog()">
+                    <Plus :size="13" /> 新增
                   </button>
                 </div>
                 <table class="item-table">
                   <thead>
                     <tr>
                       <th>参数</th>
-                      <th>类别</th>
-                      <th>等级</th>
+                      <th class="col-cat">业务类别</th>
+                      <th class="col-lv">等级</th>
                       <th>下限</th>
                       <th>上限</th>
                       <th>绑定事件</th>
-                      <th>启用</th>
-                      <th v-if="auth.isAdmin"></th>
+                      <th v-if="auth.isAdmin" class="col-act"></th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="it in group.paramItems" :key="it.id">
-                      <td class="num">{{ it.alarm_code }}</td>
-                      <td>
+                    <tr v-for="it in codesData.param_items" :key="it.id">
+                      <td><code class="code-chip">{{ it.alarm_code }}</code></td>
+                      <td class="col-cat">
                         <span :class="['cat-chip', categoryClass(it.category)]">
                           {{ categoryLabel(it.category) }}
                         </span>
                       </td>
-                      <td>
-                        <select :value="it.level" :disabled="!auth.isAdmin"
-                                @change="patchItem(it, { level: $event.target.value })"
-                                class="inline-select">
-                          <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
-                        </select>
+                      <td class="col-lv">
+                        <span :class="['level-chip', 'level-' + (it.level || 'medium')]">
+                          {{ levelLabel(it.level) }}
+                        </span>
                       </td>
                       <td class="num">{{ thresholdMin(it.threshold) }}</td>
                       <td class="num">{{ thresholdMax(it.threshold) }}</td>
-                      <td class="num">
-                        <span v-if="it.bound_event_code">{{ it.bound_event_code }}</span>
-                        <span v-else class="muted">—</span>
-                      </td>
-                      <td>
-                        <label class="switch">
-                          <input type="checkbox" :checked="it.enabled" :disabled="!auth.isAdmin"
-                                 @change="patchItem(it, { enabled: $event.target.checked })" />
-                          <span class="switch-slider"></span>
-                        </label>
-                      </td>
-                      <td v-if="auth.isAdmin" class="actions-cell">
-                        <button class="btn-icon" @click="openEditItem(it)" title="编辑">
-                          <Pencil :size="13" />
-                        </button>
-                        <button class="btn-icon danger" @click="deleteItem(it)" title="删除">
-                          <Trash2 :size="13" />
-                        </button>
+                      <td><span v-if="it.bound_event_code">{{ it.bound_event_code }}</span><span v-else class="muted">—</span></td>
+                      <td v-if="auth.isAdmin" class="col-act">
+                        <button class="btn-icon" @click="openParamDialog(it)" title="编辑"><Pencil :size="13" /></button>
+                        <button class="btn-icon danger" @click="askDeleteParamItem(it)" title="删除"><Trash2 :size="13" /></button>
                       </td>
                     </tr>
-                    <tr v-if="!group.paramItems.length">
-                      <td :colspan="auth.isAdmin ? 8 : 7" class="empty-row">
-                        此型号还未配置参数告警
+                    <tr v-if="!codesData.param_items.length">
+                      <td :colspan="auth.isAdmin ? 7 : 6" class="empty-row">
+                        此驱动版本暂未配置参数告警 (点"新增"添加)
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p v-if="!codesData.param_codes.length" class="hint muted">
+                  此驱动版本无参数字典 (driver_params 表空), 无法添加参数告警.
+                </p>
+              </div>
+
+              <!-- 段 3: 历史告警码 (Q5 orphan) -->
+              <div v-if="(codesData.orphan_event_items.length + codesData.orphan_param_items.length) > 0"
+                   class="alarm-section orphan-section">
+                <div class="section-head">
+                  <h4>
+                    <AlertTriangle :size="14" />
+                    历史告警码 <span class="section-count">{{ codesData.orphan_event_items.length + codesData.orphan_param_items.length }}</span>
+                  </h4>
+                  <span class="hint muted">该模板配过但当前驱动字典已无的 code (驱动升级残留), 建议手动清理</span>
+                </div>
+                <table class="item-table">
+                  <thead>
+                    <tr>
+                      <th>告警码</th>
+                      <th>类型</th>
+                      <th class="col-cat">类别</th>
+                      <th class="col-lv">等级</th>
+                      <th v-if="auth.isAdmin" class="col-act"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="it in [...codesData.orphan_event_items, ...codesData.orphan_param_items]" :key="it.id">
+                      <td><code class="code-chip">{{ it.alarm_code }}</code></td>
+                      <td><span class="tag tag-gray">{{ it.trigger_type === 'parameter' ? '参数' : '事件' }}</span></td>
+                      <td class="col-cat">{{ categoryLabel(it.category) }}</td>
+                      <td class="col-lv">{{ levelLabel(it.level) }}</td>
+                      <td v-if="auth.isAdmin" class="col-act">
+                        <button class="btn-icon danger" @click="askDeleteParamItem(it)" title="删除"><Trash2 :size="13" /></button>
                       </td>
                     </tr>
                   </tbody>
                 </table>
               </div>
             </div>
-          </div>
+          </template>
         </template>
       </section>
     </div>
@@ -323,16 +362,15 @@
             <input v-model="cloneDialog.name" class="form-input" />
           </div>
           <div class="form-row">
-            <label>新模板编号</label>
+            <label>新模板编号 (留空自动生成)</label>
             <input v-model="cloneDialog.code" class="form-input" />
-            <div class="form-hint">留空由系统自动生成</div>
           </div>
           <div class="form-row">
             <label>克隆模式</label>
             <div class="radio-row">
               <label class="radio-opt">
                 <input type="radio" v-model="cloneDialog.mode" value="public" />
-                <span>公共模板 (所有系统可引用)</span>
+                <span>公共模板</span>
               </label>
               <label class="radio-opt">
                 <input type="radio" v-model="cloneDialog.mode" value="owned" />
@@ -342,8 +380,7 @@
           </div>
           <div class="form-row" v-if="cloneDialog.mode === 'owned'">
             <label>绑定到系统 <span class="required">*</span></label>
-            <NfSelect v-model="cloneDialog.ownerSystemId" :options="systemOptions" placeholder="— 选择系统 —" />
-            <div class="form-hint">克隆后会自动把该系统的告警模板切换到新模板</div>
+            <NfSelect v-model="cloneDialog.ownerSystemId" :options="systemSelectOpts" placeholder="— 选择系统 —" />
           </div>
           <div v-if="cloneDialog.error" class="form-error">{{ cloneDialog.error }}</div>
           <div class="dialog-footer">
@@ -356,103 +393,72 @@
       </div>
     </div>
 
-    <!-- 加告警码弹窗 -->
-    <div class="dialog-mask" v-if="itemDialog.visible" @click.self="itemDialog.visible = false">
-      <div class="dialog">
+    <!-- 参数告警 dialog (新增/编辑) -->
+    <div class="dialog-mask" v-if="paramDialog.visible" @click.self="paramDialog.visible = false">
+      <div class="dialog dialog-wide">
         <div class="dialog-header">
-          <h3>{{ dialogTitle }}</h3>
-          <button class="btn-icon" @click="itemDialog.visible = false"><X :size="18" /></button>
+          <h3>{{ paramDialog.editing ? '编辑参数告警' : '新增参数告警' }}</h3>
+          <button class="btn-icon" @click="paramDialog.visible = false"><X :size="18" /></button>
         </div>
-        <form class="dialog-body" @submit.prevent="saveItem">
-          <p class="sub" v-if="itemDialog.product">
-            型号: <b>{{ itemDialog.product.brand }} {{ itemDialog.product.model }}</b>
-          </p>
-          <!-- mode = event: 选告警码 -->
-          <div class="form-row" v-if="itemDialog.trigger_type === 'event'">
-            <label>告警码 <span class="required">*</span></label>
-            <div class="code-select-row">
-              <select v-model="itemDialog.alarm_code" class="form-input" :disabled="itemDialog.editing"
-                      @change="onAlarmCodeChange">
-                <option value="">— 选告警码 —</option>
-                <option v-for="c in allAlarmCodes" :key="c.code" :value="c.code">
-                  {{ c.code }} · {{ c.name }}
-                </option>
-              </select>
-            </div>
+        <form class="dialog-body" @submit.prevent="saveParamItem">
+          <div class="form-row">
+            <label>参数 <span class="required">*</span></label>
+            <select v-model="paramDialog.alarm_code" class="form-input" :disabled="!!paramDialog.editing"
+                    @change="onParamCodeChange">
+              <option value="">— 选参数 —</option>
+              <option v-for="p in (codesData?.param_codes || [])" :key="p.param_code" :value="p.param_code">
+                {{ p.param_code }}<span v-if="p.param_name"> · {{ p.param_name }}</span><span v-if="p.unit"> ({{ p.unit }})</span>
+              </option>
+            </select>
           </div>
-          <!-- mode = parameter: 选参数 + 阈值 + 绑定事件 -->
-          <template v-else>
-            <div class="form-row">
-              <label>参数 <span class="required">*</span></label>
-              <select v-model="itemDialog.alarm_code" class="form-input" :disabled="itemDialog.editing">
-                <option value="">— 选参数 —</option>
-                <option v-for="p in driverParamsForCurrent" :key="p.param_code" :value="p.param_code">
-                  {{ p.param_code }}<span v-if="p.param_name"> · {{ p.param_name }}</span><span v-if="p.unit"> ({{ p.unit }})</span>
-                </option>
-              </select>
-              <p class="hint muted" v-if="!driverParamsForCurrent.length">
-                此型号未绑驱动版本, 无可选参数. 请先去产品类型库配驱动版本.
-              </p>
-            </div>
-            <div class="form-grid-2">
-              <div class="form-row">
-                <label>下限 (alarm_min)</label>
-                <input v-model.number="itemDialog.alarm_min" type="number" step="any"
-                       class="form-input" placeholder="留空 = 不判下限" />
-              </div>
-              <div class="form-row">
-                <label>上限 (alarm_max)</label>
-                <input v-model.number="itemDialog.alarm_max" type="number" step="any"
-                       class="form-input" placeholder="留空 = 不判上限" />
-              </div>
-            </div>
-            <div class="form-row">
-              <label>绑定设备事件告警 (可选, 去重用)</label>
-              <select v-model="itemDialog.bound_event_code" class="form-input">
-                <option value="">— 不绑定 (有可能双扣) —</option>
-                <option v-for="ev in eventItemsForCurrent" :key="ev.alarm_code" :value="ev.alarm_code">
-                  {{ ev.alarm_code }} · {{ alarmCodeName(ev.alarm_code) }}
-                </option>
-              </select>
-              <p class="hint muted">绑了之后, 平台和设备触发同一告警时合并成一条, 避免重复扣分.</p>
-            </div>
-          </template>
           <div class="form-grid-2">
             <div class="form-row">
-              <label>等级</label>
-              <select v-model="itemDialog.level" class="form-input">
-                <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
-              </select>
+              <label>下限</label>
+              <input v-model.number="paramDialog.alarm_min" type="number" step="any"
+                     class="form-input" placeholder="留空 = 不判下限" />
             </div>
             <div class="form-row">
+              <label>上限</label>
+              <input v-model.number="paramDialog.alarm_max" type="number" step="any"
+                     class="form-input" placeholder="留空 = 不判上限" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-row">
               <label>业务类别</label>
-              <select v-model="itemDialog.category" class="form-input">
+              <select v-model="paramDialog.category" class="form-input">
                 <option v-for="c in CATEGORIES" :key="c" :value="c">{{ categoryLabel(c) }}</option>
               </select>
             </div>
+            <div class="form-row">
+              <label>等级</label>
+              <select v-model="paramDialog.level" class="form-input">
+                <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
+              </select>
+            </div>
           </div>
           <div class="form-row">
-            <label>启用</label>
-            <label class="switch">
-              <input type="checkbox" v-model="itemDialog.enabled" />
-              <span class="switch-slider"></span>
-            </label>
+            <label>绑定事件告警 (去重)</label>
+            <select v-model="paramDialog.bound_event_code" class="form-input">
+              <option value="">— 不绑定 (可能重复告警) —</option>
+              <optgroup v-if="paramSuggestions.length" label="智能推荐">
+                <option v-for="s in paramSuggestions" :key="'sg-' + s.code" :value="s.code">
+                  ★ {{ s.code }} · {{ s.name }}
+                </option>
+              </optgroup>
+              <optgroup label="全部事件告警">
+                <option v-for="ec in (codesData?.event_codes || [])" :key="ec.code" :value="ec.code">
+                  {{ ec.code }} · {{ ec.name }}
+                </option>
+              </optgroup>
+            </select>
+            <p class="hint muted">绑定后, 同一时刻参数 + 事件同源告警自动合并, 避免重复扣分.</p>
           </div>
-          <div class="form-row" v-if="itemDialog.trigger_type === 'event'">
-            <label>阈值 (JSON, 可选)</label>
-            <textarea v-model="itemDialog.thresholdText" class="form-input form-textarea form-code" rows="3"
-                      placeholder='例: {"warn":30,"alarm":60}'></textarea>
-          </div>
-          <div class="form-row">
-            <label>通知角色 (JSON 数组)</label>
-            <textarea v-model="itemDialog.rolesText" class="form-input form-textarea form-code" rows="2"
-                      placeholder='例: ["admin","engineer"]'></textarea>
-          </div>
-          <div v-if="itemDialog.error" class="form-error">{{ itemDialog.error }}</div>
+          <div v-if="paramDialog.error" class="form-error">{{ paramDialog.error }}</div>
           <div class="dialog-footer">
-            <button type="button" class="btn-secondary" @click="itemDialog.visible = false">取消</button>
-            <button type="submit" class="btn-primary" :disabled="itemDialog.saving">
-              {{ itemDialog.saving ? '保存中…' : '保存' }}
+            <button type="button" class="btn-secondary" @click="paramDialog.visible = false">取消</button>
+            <button type="submit" class="btn-primary" :disabled="paramDialog.saving">
+              {{ paramDialog.saving ? '保存中…' : '保存' }}
             </button>
           </div>
         </form>
@@ -460,18 +466,18 @@
     </div>
 
     <NfConfirm v-model:visible="deleteVisible" title="确认删除模板"
-               :message="`删除模板「${selected?.name}」将同时删除它的所有明细, 确认?`"
+               :message="`删除模板「${selected?.name}」将同时删除它的全部明细, 确认?`"
                confirm-text="删除" @confirm="doDelete" />
-    <NfConfirm v-model:visible="removeModelVisible" title="确认移除型号"
-               :message="`从模板中移除「${pendingRemoveGroup?.product?.brand} ${pendingRemoveGroup?.product?.model}」及其全部告警码, 确认?`"
-               confirm-text="移除" @confirm="doRemoveModel" />
+    <NfConfirm v-model:visible="deleteItemVisible" title="确认删除"
+               :message="`删除条目「${pendingDeleteItem?.alarm_code}」, 确认?`"
+               confirm-text="删除" @confirm="doDeleteItem" />
     <NfToast v-model:visible="toast.visible" :message="toast.msg" :type="toast.type" />
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, reactive } from 'vue'
-import { Plus, Pencil, Trash2, X, Layers, Copy, Download } from 'lucide-vue-next'
+import { ref, computed, onMounted, onBeforeUnmount, watch, reactive, nextTick } from 'vue'
+import { Plus, Pencil, Trash2, X, Layers, Copy, Wrench, AlertTriangle } from 'lucide-vue-next'
 import { api } from '../api'
 import { useAuthStore } from '../stores/auth'
 import NfSelect from '../components/NfSelect.vue'
@@ -479,18 +485,31 @@ import NfConfirm from '../components/NfConfirm.vue'
 import NfToast from '../components/NfToast.vue'
 
 const auth = useAuthStore()
+
+// G-028 fix: 多选用 inline template 写, 避免 h() 渲染 + onMounted document listener 时序坑
+const multiPanelOpen = ref(false)
+const multiSelectRef = ref(null)
+function toggleMultiPanel() { multiPanelOpen.value = !multiPanelOpen.value }
+function onDocClickForMulti(e) {
+  if (!multiSelectRef.value) return
+  if (!multiSelectRef.value.contains(e.target)) multiPanelOpen.value = false
+}
+onMounted(() => document.addEventListener('click', onDocClickForMulti))
+onBeforeUnmount(() => document.removeEventListener('click', onDocClickForMulti))
+
+function toggleBindSystem(sid) {
+  const set = new Set(boundSystemIds.value)
+  if (set.has(sid)) set.delete(sid); else set.add(sid)
+  onBindSystemsChange([...set])
+}
+
 const LEVELS = ['critical', 'high', 'medium', 'low']
-function levelLabel(lv) {
-  return { critical: '严重', high: '高', medium: '中', low: '低' }[lv] || lv
-}
-// 2+3 B1: 业务类别 4 选 1
 const CATEGORIES = ['fault', 'performance', 'connectivity', 'environment']
-function categoryLabel(c) {
-  return { fault: '故障', performance: '性能', connectivity: '连通', environment: '环境' }[c] || c || '故障'
-}
-function categoryClass(c) {
-  return 'cat-' + (c || 'fault')
-}
+function levelLabel(lv) { return { critical: '严重', high: '高', medium: '中', low: '低' }[lv] || lv }
+function categoryLabel(c) { return { fault: '故障', performance: '性能', connectivity: '连通', environment: '环境' }[c] || c || '故障' }
+function categoryClass(c) { return 'cat-' + (c || 'fault') }
+function thresholdMin(t) { return t && t.alarm_min !== undefined && t.alarm_min !== null ? t.alarm_min : '—' }
+function thresholdMax(t) { return t && t.alarm_max !== undefined && t.alarm_max !== null ? t.alarm_max : '—' }
 
 const toast = reactive({ visible: false, msg: '', type: 'success' })
 function showToast(msg, type = 'success') { toast.msg = msg; toast.type = type; toast.visible = true }
@@ -499,12 +518,17 @@ function showToast(msg, type = 'success') { toast.msg = msg; toast.type = type; 
 const templates = ref([])
 const loadingTpls = ref(false)
 const selectedId = ref(null)
-const selectedDetail = ref(null)  // 含 items
-const deviceTypes = ref([])       // [{device_type, categories, product_types: [...]}]
-const allAlarmCodes = ref([])     // 全局 alarm_codes
-const systems = ref([])           // 所有系统 (供克隆时选 owner 和展示名称)
+const systems = ref([])
+const applicableGroups = ref([])           // 大类 + version 双层结构
+const loadingScope = ref(false)
+const boundSystemIds = ref([])
+const currentDtSlug = ref('')
+const currentVid = ref(null)
+const codesData = ref(null)
+const loadingCodes = ref(false)
+const paramSuggestions = ref([])
 
-// ── 过滤 ──
+// 过滤
 const filterKind = ref('')
 const filterKw = ref('')
 const filteredTemplates = computed(() => {
@@ -517,98 +541,21 @@ const filteredTemplates = computed(() => {
   return list
 })
 
-const systemMap = computed(() => {
-  const m = {}; systems.value.forEach(s => { m[s.id] = s }); return m
-})
+const systemMap = computed(() => Object.fromEntries((systems.value || []).map(s => [s.id, s])))
 function systemNameOf(id) { return systemMap.value[id]?.name || `系统 #${id}` }
-
-const templateMap = computed(() => {
-  const m = {}; templates.value.forEach(t => { m[t.id] = t }); return m
-})
-const sourceTemplateLabel = computed(() => {
-  const t = selected.value && selected.value.source_template_id
-    ? templateMap.value[selected.value.source_template_id] : null
-  return t ? t.name : selected.value?.source_template_id
-})
-
-const selected = computed(() => templates.value.find(t => t.id === selectedId.value) || null)
-
-// 当前 Tab 的 device_type
-const currentDeviceType = ref('信道机')
-
-// 根据当前选中的设备类型分组型号
-const modelsInCurrentDt = computed(() => {
-  if (!selectedDetail.value) return []
-  const items = (selectedDetail.value.items || []).filter(i => i.device_type === currentDeviceType.value)
-  const byPt = {}
-  for (const it of items) {
-    if (!byPt[it.product_type_id]) byPt[it.product_type_id] = []
-    byPt[it.product_type_id].push(it)
-  }
-  // B2: 拆 eventItems / paramItems
-  const splitItems = (arr) => ({
-    eventItems: arr.filter(it => (it.trigger_type || 'event') === 'event'),
-    paramItems: arr.filter(it => it.trigger_type === 'parameter'),
-  })
-  const dt = deviceTypes.value.find(d => d.device_type === currentDeviceType.value)
-  const pts = dt ? dt.product_types : []
-  const ptMap = {}; pts.forEach(p => { ptMap[p.id] = p })
-  const groups = Object.keys(byPt).map(id => ({
-    product_type_id: Number(id),
-    product: ptMap[id] || { brand: '?', model: `型号#${id}`, name: '' },
-    items: byPt[id].sort((a, b) => String(a.alarm_code).localeCompare(String(b.alarm_code))),
-    ...splitItems(byPt[id].sort((a, b) => String(a.alarm_code).localeCompare(String(b.alarm_code)))),
-  }))
-  // 稳定排序: 按 product.brand + model
-  groups.sort((a, b) => (a.product.brand + a.product.model).localeCompare(b.product.brand + b.product.model))
-  return groups
-})
-
-function itemCountByDeviceType(dt) {
-  if (!selectedDetail.value) return 0
-  return (selectedDetail.value.items || []).filter(i => i.device_type === dt).length
-}
-
-// 当前 device_type 下可供"加入"的型号 (已加入的排除)
-const addModelId = ref('')
-const availableProductTypeOptions = computed(() => {
-  const dt = deviceTypes.value.find(d => d.device_type === currentDeviceType.value)
-  if (!dt) return []
-  const existing = new Set(
-    (selectedDetail.value?.items || [])
-      .filter(i => i.device_type === currentDeviceType.value)
-      .map(i => i.product_type_id),
-  )
-  return [
-    { value: '', label: '— 选型号 —' },
-    ...dt.product_types
-      .filter(p => !existing.has(p.id))
-      .map(p => ({
-        value: String(p.id),
-        label: `${p.brand} ${p.model} (${p.name})`,
-      })),
-  ]
-})
-
-function alarmCodeName(code) {
-  const c = allAlarmCodes.value.find(x => x.code === code)
-  return c ? c.name : ''
-}
-
-// B1.5: 选告警码时自动同步业务类别 (字典里有 category 就跟着走)
-function onAlarmCodeChange() {
-  const c = allAlarmCodes.value.find(x => x.code === itemDialog.alarm_code)
-  if (c && c.category) {
-    itemDialog.category = c.category
-  }
-  // 字典里没匹配/没 category → 保持用户当前选的 (不强行覆盖)
-}
-
-// 克隆弹窗里的系统选项
-const systemOptions = computed(() => [
+const systemSelectOpts = computed(() => [
   { value: '', label: '— 选择系统 —' },
-  ...systems.value.map(s => ({ value: String(s.id), label: `${s.name} (${s.code})` })),
+  ...(systems.value || []).map(s => ({ value: String(s.id), label: `${s.name} (${s.code || s.id})` })),
 ])
+
+const templateMap = computed(() => Object.fromEntries(templates.value.map(t => [t.id, t])))
+const selected = computed(() => templates.value.find(t => t.id === selectedId.value) || null)
+const sourceTemplateLabel = computed(() => {
+  if (!selected.value?.source_template_id) return ''
+  return templateMap.value[selected.value.source_template_id]?.name || `#${selected.value.source_template_id}`
+})
+
+const currentGroup = computed(() => applicableGroups.value.find(g => g.device_type_slug === currentDtSlug.value) || null)
 
 // ── 加载 ──
 async function fetchTemplates() {
@@ -619,41 +566,199 @@ async function fetchTemplates() {
   } catch (e) { showToast(e.message, 'error') }
   finally { loadingTpls.value = false }
 }
-
-async function fetchSelectedDetail() {
-  if (!selectedId.value) { selectedDetail.value = null; return }
+async function fetchSystems() {
   try {
-    selectedDetail.value = await api.get(`/api/alarm-rule-templates/${selectedId.value}`)
-  } catch (e) { showToast(e.message, 'error') }
+    const data = await api.get('/api/systems')
+    // /api/systems 返回 {items, total, page, page_size}; 兜底直接数组
+    systems.value = Array.isArray(data) ? data : (data.items || [])
+  } catch (e) { systems.value = [] }
 }
-
-async function fetchMeta() {
+async function fetchApplicable() {
+  if (!selectedId.value) { applicableGroups.value = []; return }
+  loadingScope.value = true
   try {
-    const [dts, codes, syss] = await Promise.all([
-      api.get('/api/alarm-rule-templates/meta/device-types'),
-      api.get('/api/alarm-rule-templates/meta/alarm-codes'),
-      api.get('/api/systems').catch(() => []),
-    ])
-    deviceTypes.value = dts
-    allAlarmCodes.value = codes
-    systems.value = syss
-    if (dts.length && !dts.find(d => d.device_type === currentDeviceType.value)) {
-      currentDeviceType.value = dts[0].device_type
+    // 从 currentProject 拿 project_id (公共模板未关联系统时 fallback 用)
+    const pid = (window.__currentProjectId || localStorage.getItem('currentProjectId') || '') | 0
+    const url = pid
+      ? `/api/alarm-rule-templates/${selectedId.value}/applicable-product-types?project_id=${pid}`
+      : `/api/alarm-rule-templates/${selectedId.value}/applicable-product-types`
+    const data = await api.get(url)
+    applicableGroups.value = data.groups || []
+    // 默认选中第一个大类 + 第一个 version
+    if (applicableGroups.value.length) {
+      const g = applicableGroups.value[0]
+      currentDtSlug.value = g.device_type_slug
+      currentVid.value = g.versions[0]?.driver_version_id || null
+    } else {
+      currentDtSlug.value = ''; currentVid.value = null
     }
-  } catch (e) { showToast(e.message, 'error') }
+  } catch (e) {
+    showToast(e?.message || '加载失败', 'error')
+    applicableGroups.value = []
+  } finally { loadingScope.value = false }
+}
+async function fetchBoundSystems() {
+  if (!selectedId.value) { boundSystemIds.value = []; return }
+  try {
+    const rows = await api.get(`/api/alarm-rule-templates/${selectedId.value}/bound-systems`)
+    boundSystemIds.value = rows.map(r => r.id)
+  } catch (e) { boundSystemIds.value = [] }
+}
+async function fetchCodes() {
+  if (!selectedId.value || !currentVid.value) { codesData.value = null; return }
+  loadingCodes.value = true
+  try {
+    codesData.value = await api.get(`/api/alarm-rule-templates/${selectedId.value}/codes-for-version/${currentVid.value}`)
+  } catch (e) {
+    showToast(e?.message || '加载失败', 'error')
+    codesData.value = null
+  } finally { loadingCodes.value = false }
 }
 
-async function selectTemplate(t) {
-  selectedId.value = t.id
+async function selectTemplate(t) { selectedId.value = t.id }
+
+watch(selectedId, async () => {
+  if (!selectedId.value) return
+  await Promise.all([fetchApplicable(), fetchBoundSystems()])
+  await fetchCodes()
+})
+watch(currentVid, fetchCodes)
+
+function onSwitchDt(g) {
+  currentDtSlug.value = g.device_type_slug
+  currentVid.value = g.versions[0]?.driver_version_id || null
+}
+function onSwitchVersion(v) {
+  currentVid.value = v.driver_version_id
 }
 
-watch(selectedId, fetchSelectedDetail)
+// ── 绑定系统 ──
+async function onBindSystemsChange(newIds) {
+  if (!selectedId.value) return
+  const prev = [...boundSystemIds.value]
+  boundSystemIds.value = newIds
+  try {
+    await api.post(`/api/alarm-rule-templates/${selectedId.value}/bind-systems`, { system_ids: newIds })
+    showToast('关联系统已保存', 'success')
+    await fetchApplicable()
+  } catch (e) {
+    boundSystemIds.value = prev
+    showToast(e?.message || '关联失败', 'error')
+  }
+}
 
-// ── 新建/编辑 模板元数据 ──
+// ── 事件告警行内编辑 (debounced bulk-upsert) ──
+const pendingEventEdits = reactive({})
+let _debounceTimer = null
+function onEventChange(ec, field, value) {
+  if (!auth.isAdmin || !currentVid.value) return
+  // 立即本地反映
+  if (!ec.item) {
+    ec.item = {
+      alarm_code: ec.code, trigger_type: 'event',
+      category: ec.category_default || 'fault',
+      level: ec.level_default || 'medium',
+    }
+  }
+  ec.item[field] = value
+  pendingEventEdits[ec.code] = ec.item
+  clearTimeout(_debounceTimer)
+  _debounceTimer = setTimeout(flushEventEdits, 400)
+}
+async function flushEventEdits() {
+  const codes = Object.keys(pendingEventEdits)
+  if (!codes.length || !currentVid.value) return
+  const items = codes.map(c => ({
+    alarm_code: c, trigger_type: 'event',
+    category: pendingEventEdits[c].category,
+    level: pendingEventEdits[c].level,
+  }))
+  for (const c of codes) delete pendingEventEdits[c]
+  try {
+    await api.post(`/api/alarm-rule-templates/${selectedId.value}/items/bulk-upsert`, {
+      driver_version_id: currentVid.value, items,
+    })
+  } catch (e) { showToast(e?.message || '保存失败', 'error') }
+}
+
+// ── 参数告警 dialog ──
+const paramDialog = reactive({
+  visible: false, editing: null,
+  alarm_code: '', category: 'fault', level: 'medium',
+  alarm_min: null, alarm_max: null, bound_event_code: '',
+  error: '', saving: false,
+})
+function openParamDialog(it = null) {
+  Object.assign(paramDialog, {
+    visible: true, editing: it,
+    alarm_code: it?.alarm_code || '',
+    category: it?.category || 'fault',
+    level: it?.level || 'medium',
+    alarm_min: it?.threshold?.alarm_min ?? null,
+    alarm_max: it?.threshold?.alarm_max ?? null,
+    bound_event_code: it?.bound_event_code || '',
+    error: '', saving: false,
+  })
+  paramSuggestions.value = []
+  if (it?.alarm_code) refreshSuggestions(it.alarm_code)
+}
+async function onParamCodeChange() {
+  await refreshSuggestions(paramDialog.alarm_code)
+}
+async function refreshSuggestions(code) {
+  if (!code || !currentVid.value) { paramSuggestions.value = []; return }
+  try {
+    const data = await api.get(
+      `/api/alarm-rule-templates/${selectedId.value}/suggest-bound-event?driver_version_id=${currentVid.value}&param_code=${encodeURIComponent(code)}`,
+    )
+    paramSuggestions.value = data.suggestions || []
+  } catch (e) { paramSuggestions.value = [] }
+}
+async function saveParamItem() {
+  paramDialog.error = ''; paramDialog.saving = true
+  try {
+    if (!paramDialog.alarm_code) { paramDialog.error = '请选参数'; paramDialog.saving = false; return }
+    const hasMin = paramDialog.alarm_min !== null && paramDialog.alarm_min !== '' && !Number.isNaN(paramDialog.alarm_min)
+    const hasMax = paramDialog.alarm_max !== null && paramDialog.alarm_max !== '' && !Number.isNaN(paramDialog.alarm_max)
+    if (!hasMin && !hasMax) { paramDialog.error = '下限和上限至少填一个'; paramDialog.saving = false; return }
+    const item = {
+      alarm_code: paramDialog.alarm_code,
+      trigger_type: 'parameter',
+      category: paramDialog.category,
+      level: paramDialog.level,
+      threshold: {
+        alarm_min: hasMin ? paramDialog.alarm_min : null,
+        alarm_max: hasMax ? paramDialog.alarm_max : null,
+      },
+      bound_event_code: paramDialog.bound_event_code || null,
+    }
+    await api.post(`/api/alarm-rule-templates/${selectedId.value}/items/bulk-upsert`, {
+      driver_version_id: currentVid.value, items: [item],
+    })
+    paramDialog.visible = false
+    await fetchCodes()
+    showToast('已保存', 'success')
+  } catch (e) { paramDialog.error = e?.message || '保存失败' }
+  finally { paramDialog.saving = false }
+}
+
+// 删 item (参数/orphan)
+const deleteItemVisible = ref(false)
+const pendingDeleteItem = ref(null)
+function askDeleteParamItem(it) { pendingDeleteItem.value = it; deleteItemVisible.value = true }
+async function doDeleteItem() {
+  if (!pendingDeleteItem.value) return
+  try {
+    await api.delete(`/api/alarm-rule-templates/${selectedId.value}/items/${pendingDeleteItem.value.id}`)
+    await fetchCodes()
+    showToast('已删除', 'success')
+  } catch (e) { showToast(e?.message || '删除失败', 'error') }
+  finally { pendingDeleteItem.value = null }
+}
+
+// ── 模板 CRUD ──
 const metaDialog = reactive({ visible: false, editing: false, code: '', name: '', description: '', error: '', saving: false })
-function openCreate() {
-  Object.assign(metaDialog, { visible: true, editing: false, code: '', name: '', description: '', error: '' })
-}
+function openCreate() { Object.assign(metaDialog, { visible: true, editing: false, code: '', name: '', description: '', error: '' }) }
 function openEdit() {
   if (!selected.value) return
   Object.assign(metaDialog, {
@@ -669,334 +774,75 @@ async function saveMeta() {
     const body = { code: metaDialog.code.trim(), name: metaDialog.name.trim(), description: metaDialog.description }
     if (metaDialog.editing) {
       await api.patch(`/api/alarm-rule-templates/${selectedId.value}`, body)
-      showToast('已更新', 'success')
     } else {
-      const created = await api.post('/api/alarm-rule-templates', body)
-      await fetchTemplates()
-      selectedId.value = created.id
-      showToast('模板已创建', 'success')
+      const t = await api.post('/api/alarm-rule-templates', body)
+      selectedId.value = t.id
     }
     metaDialog.visible = false
     await fetchTemplates()
-  } catch (e) { metaDialog.error = e.message }
+    showToast('已保存', 'success')
+  } catch (e) { metaDialog.error = e?.message || '保存失败' }
   finally { metaDialog.saving = false }
 }
 
-// ── 删除模板 ──
+// 克隆
+const cloneDialog = reactive({
+  visible: false, name: '', code: '', mode: 'public', ownerSystemId: '',
+  error: '', saving: false,
+})
+function openCloneDialog() {
+  if (!selected.value) return
+  Object.assign(cloneDialog, {
+    visible: true,
+    name: `${selected.value.name} 副本`, code: '',
+    mode: 'public', ownerSystemId: '',
+    error: '', saving: false,
+  })
+}
+async function doClone() {
+  cloneDialog.error = ''; cloneDialog.saving = true
+  try {
+    const body = {
+      name: cloneDialog.name.trim() || undefined,
+      code: cloneDialog.code.trim() || undefined,
+    }
+    if (cloneDialog.mode === 'owned') {
+      if (!cloneDialog.ownerSystemId) { cloneDialog.error = '独占模式必须选系统'; cloneDialog.saving = false; return }
+      body.owner_system_id = Number(cloneDialog.ownerSystemId)
+      body.auto_bind = true
+    }
+    const t = await api.post(`/api/alarm-rule-templates/${selectedId.value}/clone`, body)
+    cloneDialog.visible = false
+    await fetchTemplates()
+    selectedId.value = t.id
+    showToast('已克隆', 'success')
+  } catch (e) { cloneDialog.error = e?.message || '克隆失败' }
+  finally { cloneDialog.saving = false }
+}
+
+// 删模板
 const deleteVisible = ref(false)
 function askDelete() { deleteVisible.value = true }
 async function doDelete() {
   try {
     await api.delete(`/api/alarm-rule-templates/${selectedId.value}`)
     selectedId.value = null
-    selectedDetail.value = null
     await fetchTemplates()
     showToast('已删除', 'success')
-  } catch (e) { showToast(e.message, 'error') }
-}
-
-// ── 克隆 ──
-const cloneDialog = reactive({ visible: false, mode: 'public', ownerSystemId: '', name: '', code: '', error: '', saving: false })
-function openCloneDialog() {
-  Object.assign(cloneDialog, {
-    visible: true, mode: selected.value?.owner_system_id ? 'owned' : 'public',
-    ownerSystemId: selected.value?.owner_system_id ? String(selected.value.owner_system_id) : '',
-    name: `${selected.value?.name || ''} 副本`,
-    code: '', error: '', saving: false,
-  })
-}
-async function doClone() {
-  cloneDialog.error = ''; cloneDialog.saving = true
-  try {
-    const body = { name: cloneDialog.name.trim() || undefined, code: cloneDialog.code.trim() || undefined }
-    if (cloneDialog.mode === 'owned') {
-      if (!cloneDialog.ownerSystemId) { cloneDialog.error = '请选择要绑定的系统'; cloneDialog.saving = false; return }
-      body.owner_system_id = Number(cloneDialog.ownerSystemId)
-      body.auto_bind = true
-    }
-    const newTpl = await api.post(`/api/alarm-rule-templates/${selectedId.value}/clone`, body)
-    cloneDialog.visible = false
-    await fetchTemplates()
-    selectedId.value = newTpl.id
-    showToast('克隆成功', 'success')
-  } catch (e) { cloneDialog.error = e.message }
-  finally { cloneDialog.saving = false }
-}
-
-// ── 型号加入/移除 ──
-async function addModel() {
-  if (!addModelId.value) return
-  // 开弹窗让用户加告警码。直接加一个"占位 item"不合适 — 改为: 在 UI 里添加一个空分组, 让用户下一步点"加告警码"
-  // 实现方式: 拿一个默认告警码塞进去? 不行; 用户没选 code 就没 item, 型号就没 "加入" 的概念
-  // 简化: 让用户立刻开 "加告警码" 弹窗, 传 product_type_id 进去
-  const dt = deviceTypes.value.find(d => d.device_type === currentDeviceType.value)
-  const product = dt?.product_types.find(p => String(p.id) === String(addModelId.value))
-  if (!product) return
-  // 直接开弹窗, 选告警码后再真正创建 item
-  itemDialog.product = product
-  itemDialog.product_type_id = product.id
-  itemDialog.device_type = currentDeviceType.value
-  itemDialog.editing = null
-  itemDialog.alarm_code = ''
-  itemDialog.level = 'medium'
-  itemDialog.enabled = true
-  itemDialog.thresholdText = ''
-  itemDialog.rolesText = ''
-  itemDialog.error = ''
-  itemDialog.visible = true
-}
-
-async function addModelFromDriver() {
-  if (!addModelId.value) return
-  const dt = deviceTypes.value.find(d => d.device_type === currentDeviceType.value)
-  const product = dt?.product_types.find(p => String(p.id) === String(addModelId.value))
-  if (!product) return
-  try {
-    const res = await api.post(
-      `/api/alarm-rule-templates/${selectedId.value}/items/bulk-from-driver`,
-      { device_type: currentDeviceType.value, product_type_id: product.id },
-    )
-    if (res.added > 0) {
-      showToast(`从驱动 ${res.driver_version} 带出 ${res.added} 条告警码 (跳过已存在 ${res.skipped})`, 'success')
-    } else if (res.reason) {
-      showToast(res.reason + ', 可手动添加告警码', 'error')
-    } else {
-      showToast('没有新增告警码 (全都已存在)', 'success')
-    }
-    addModelId.value = ''
-    await fetchSelectedDetail()
-  } catch (e) { showToast(e.message, 'error') }
-}
-
-// 从某型号组里通过"从驱动带出"按钮批量补齐
-async function bulkFromDriver(group) {
-  try {
-    const res = await api.post(
-      `/api/alarm-rule-templates/${selectedId.value}/items/bulk-from-driver`,
-      { device_type: currentDeviceType.value, product_type_id: group.product_type_id },
-    )
-    if (res.added > 0) {
-      showToast(`从驱动 ${res.driver_version} 带出 ${res.added} 条 (跳过 ${res.skipped})`, 'success')
-    } else if (res.reason) {
-      showToast(res.reason, 'error')
-    } else {
-      showToast('没有新增告警码', 'success')
-    }
-    await fetchSelectedDetail()
-  } catch (e) { showToast(e.message, 'error') }
-}
-
-const removeModelVisible = ref(false)
-const pendingRemoveGroup = ref(null)
-function removeEntireModel(group) {
-  pendingRemoveGroup.value = group
-  removeModelVisible.value = true
-}
-async function doRemoveModel() {
-  if (!pendingRemoveGroup.value) return
-  try {
-    for (const it of pendingRemoveGroup.value.items) {
-      await api.delete(`/api/alarm-rule-template-items/${it.id}`)
-    }
-    await fetchSelectedDetail()
-    showToast('型号已移除', 'success')
-  } catch (e) { showToast(e.message, 'error') }
-  pendingRemoveGroup.value = null
-}
-
-// ── 告警码 CRUD (弹窗) ──
-const itemDialog = reactive({
-  visible: false, editing: null, product: null, product_type_id: null, device_type: '',
-  trigger_type: 'event',  // B2: 'event' (设备主动喊) / 'parameter' (平台监控触发)
-  alarm_code: '', level: 'medium', category: 'fault', enabled: true,
-  // parameter 专用
-  alarm_min: null, alarm_max: null, bound_event_code: '',
-  // event 专用
-  thresholdText: '', rolesText: '',
-  error: '', saving: false,
-})
-
-// B2: 当前型号的驱动参数列表 (按 product_type_id 缓存)
-const driverParamsCache = ref({})
-const driverParamsForCurrent = computed(() => {
-  return driverParamsCache.value[itemDialog.product_type_id] || []
-})
-
-// B2: 当前型号已有的 event 告警条目 (绑定下拉用)
-const eventItemsForCurrent = computed(() => {
-  const ptId = itemDialog.product_type_id
-  if (!ptId || !selectedDetail.value) return []
-  return (selectedDetail.value.items || []).filter(
-    it => it.product_type_id === ptId && (it.trigger_type || 'event') === 'event'
-  )
-})
-
-// B2: 弹窗标题 (按 mode + editing 状态切换)
-const dialogTitle = computed(() => {
-  const isParam = itemDialog.trigger_type === 'parameter'
-  const verb = itemDialog.editing ? '编辑' : '加'
-  return verb + (isParam ? '参数告警' : '事件告警')
-})
-
-// B2: 参数告警阈值显示 helper
-function thresholdMin(t) {
-  if (!t) return '—'
-  return (t.alarm_min === null || t.alarm_min === undefined) ? '—' : t.alarm_min
-}
-function thresholdMax(t) {
-  if (!t) return '—'
-  return (t.alarm_max === null || t.alarm_max === undefined) ? '—' : t.alarm_max
-}
-
-// B2: 拉某型号的驱动参数列表
-async function loadDriverParams(productTypeId) {
-  if (driverParamsCache.value[productTypeId]) return  // 缓存命中
-  try {
-    const params = await api.get(`/api/alarm-rule-templates/meta/driver-params/${productTypeId}`)
-    driverParamsCache.value = { ...driverParamsCache.value, [productTypeId]: params }
-  } catch (e) {
-    driverParamsCache.value = { ...driverParamsCache.value, [productTypeId]: [] }
-  }
-}
-function openAddItemDialog(group, triggerType = 'event') {
-  itemDialog.visible = true
-  itemDialog.editing = null
-  itemDialog.product = group.product
-  itemDialog.product_type_id = group.product_type_id
-  itemDialog.device_type = currentDeviceType.value
-  itemDialog.trigger_type = triggerType
-  itemDialog.alarm_code = ''
-  itemDialog.level = 'medium'
-  itemDialog.category = 'fault'
-  itemDialog.enabled = true
-  itemDialog.alarm_min = null
-  itemDialog.alarm_max = null
-  itemDialog.bound_event_code = ''
-  itemDialog.thresholdText = ''
-  itemDialog.rolesText = ''
-  itemDialog.error = ''
-  // B2: parameter mode 加载驱动参数列表
-  if (triggerType === 'parameter') {
-    loadDriverParams(group.product_type_id)
-  }
-}
-function openEditItem(it) {
-  itemDialog.visible = true
-  itemDialog.editing = it
-  const grp = modelsInCurrentDt.value.find(g => g.product_type_id === it.product_type_id)
-  itemDialog.product = grp?.product || null
-  itemDialog.product_type_id = it.product_type_id
-  itemDialog.device_type = it.device_type
-  itemDialog.trigger_type = it.trigger_type || 'event'
-  itemDialog.alarm_code = it.alarm_code
-  itemDialog.level = it.level
-  itemDialog.category = it.category || 'fault'
-  itemDialog.enabled = it.enabled
-  itemDialog.bound_event_code = it.bound_event_code || ''
-  // B2: parameter 时从 threshold 解析 alarm_min/max
-  if (itemDialog.trigger_type === 'parameter' && it.threshold) {
-    itemDialog.alarm_min = it.threshold.alarm_min ?? null
-    itemDialog.alarm_max = it.threshold.alarm_max ?? null
-    itemDialog.thresholdText = ''
-    loadDriverParams(it.product_type_id)
-  } else {
-    itemDialog.alarm_min = null
-    itemDialog.alarm_max = null
-    itemDialog.thresholdText = it.threshold ? JSON.stringify(it.threshold, null, 2) : ''
-  }
-  itemDialog.rolesText = it.notify_roles ? JSON.stringify(it.notify_roles) : ''
-  itemDialog.error = ''
-}
-function _parseJSON(text, label) {
-  const s = (text || '').trim()
-  if (!s) return null
-  try { return JSON.parse(s) }
-  catch { throw new Error(`${label} 不是合法的 JSON`) }
-}
-async function saveItem() {
-  itemDialog.error = ''; itemDialog.saving = true
-  try {
-    const isParam = itemDialog.trigger_type === 'parameter'
-    const body = {
-      level: itemDialog.level,
-      category: itemDialog.category,
-      enabled: itemDialog.enabled,
-      notify_roles: _parseJSON(itemDialog.rolesText, '通知角色'),
-    }
-    if (isParam) {
-      // B2: parameter — threshold 用 alarm_min/max 组装, 至少一个非空
-      const hasMin = itemDialog.alarm_min !== null && itemDialog.alarm_min !== '' && !Number.isNaN(itemDialog.alarm_min)
-      const hasMax = itemDialog.alarm_max !== null && itemDialog.alarm_max !== '' && !Number.isNaN(itemDialog.alarm_max)
-      if (!hasMin && !hasMax) {
-        itemDialog.error = '下限和上限至少填一个'; itemDialog.saving = false; return
-      }
-      body.threshold = {
-        alarm_min: hasMin ? itemDialog.alarm_min : null,
-        alarm_max: hasMax ? itemDialog.alarm_max : null,
-      }
-      body.bound_event_code = itemDialog.bound_event_code || null
-    } else {
-      body.threshold = _parseJSON(itemDialog.thresholdText, '阈值')
-    }
-    if (itemDialog.editing) {
-      await api.patch(`/api/alarm-rule-template-items/${itemDialog.editing.id}`, body)
-    } else {
-      if (!itemDialog.alarm_code) {
-        itemDialog.error = isParam ? '请选参数' : '请选告警码'
-        itemDialog.saving = false; return
-      }
-      body.device_type = itemDialog.device_type
-      body.product_type_id = itemDialog.product_type_id
-      body.alarm_code = itemDialog.alarm_code
-      body.trigger_type = itemDialog.trigger_type
-      await api.post(`/api/alarm-rule-templates/${selectedId.value}/items`, body)
-    }
-    itemDialog.visible = false
-    addModelId.value = ''
-    await fetchSelectedDetail()
-    showToast('已保存', 'success')
-  } catch (e) { itemDialog.error = e.message }
-  finally { itemDialog.saving = false }
-}
-async function patchItem(it, patch) {
-  try {
-    await api.patch(`/api/alarm-rule-template-items/${it.id}`, patch)
-    await fetchSelectedDetail()
-  } catch (e) { showToast(e.message, 'error'); await fetchSelectedDetail() }
-}
-async function deleteItem(it) {
-  try {
-    await api.delete(`/api/alarm-rule-template-items/${it.id}`)
-    await fetchSelectedDetail()
-    showToast('已删除', 'success')
-  } catch (e) { showToast(e.message, 'error') }
+  } catch (e) { showToast(e?.message || '删除失败', 'error') }
 }
 
 onMounted(async () => {
-  await fetchMeta()
-  await fetchTemplates()
+  await Promise.all([fetchSystems(), fetchTemplates()])
 })
 </script>
 
 <style scoped>
-/* B2 layout fix: 根容器 + .layout 撑满到底部 */
-.alarm-rule-templates {
-  padding: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-.page-header { margin-bottom: 20px; flex-shrink: 0; }
-.page-title { font-size: 28px; font-weight: 700; margin-bottom: 4px; }
-.page-desc { font-size: 14px; color: var(--text-3); max-width: 60em; }
-
-.layout {
-  display: grid;
-  grid-template-columns: 320px 1fr;
-  gap: 16px;
-  flex: 1;
-  min-height: 0;
-}
+.alarm-rule-templates { padding: 0; height: 100%; display: flex; flex-direction: column; }
+.page-header { margin-bottom: 16px; flex-shrink: 0; padding: 16px 16px 0; }
+.page-title { font-size: 22px; font-weight: 700; margin: 0 0 4px; color: var(--text); }
+.page-desc { font-size: 13px; color: var(--text-3); max-width: 70em; margin: 0; }
+.layout { display: grid; grid-template-columns: 300px 1fr; gap: 16px; flex: 1; min-height: 0; padding: 0 16px 16px; }
 @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
 
 .tpl-list, .tpl-detail {
@@ -1004,189 +850,120 @@ onMounted(async () => {
   border-radius: var(--radius-lg); overflow: hidden;
   display: flex; flex-direction: column;
 }
-
-.tpl-list-head {
-  padding: 12px 14px;
-  display: flex; justify-content: space-between; align-items: center;
-  border-bottom: 1px solid var(--border-light);
-}
-.tpl-filters {
-  padding: 10px 14px;
-  display: flex; gap: 8px; flex-direction: column;
-  border-bottom: 1px solid var(--border-light);
-}
+.tpl-list-head { padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-light); }
+.tpl-filters { padding: 10px 14px; display: flex; gap: 8px; flex-direction: column; border-bottom: 1px solid var(--border-light); }
 .form-input-sm { height: 30px !important; font-size: 12px; padding: 0 8px; }
 .tpl-list-body { flex: 1; overflow-y: auto; }
-.tpl-item {
-  padding: 10px 14px; border-bottom: 1px solid var(--border-light); cursor: pointer;
-  transition: background var(--duration) var(--ease);
-}
+.tpl-item { padding: 10px 14px; border-bottom: 1px solid var(--border-light); cursor: pointer; }
 .tpl-item:hover { background: var(--surface); }
 .tpl-item.active { background: var(--accent-bg); border-left: 3px solid var(--accent); padding-left: 11px; }
 .tpl-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap; }
-.tpl-name { font-size: 14px; font-weight: 500; color: var(--text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-name { font-size: 14px; font-weight: 500; color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tpl-code { font-family: var(--font-num); font-size: 11px; color: var(--text-3); }
 .tpl-owner { font-size: 11px; color: var(--accent); margin-top: 4px; }
 
-.tpl-detail { padding: 0; }
-.empty-state {
-  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  color: var(--text-3); gap: 12px;
-}
-
-.detail-header {
-  padding: 20px 20px 14px;
-  border-bottom: 1px solid var(--border-light);
-  display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
-}
-.tpl-title { font-size: 18px; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tpl-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; font-size: 12px; }
-.tpl-desc { font-size: 13px; color: var(--text-3); line-height: 1.5; max-width: 60em; }
-.code-chip { font-family: var(--font-num); font-size: 11px; padding: 2px 6px; background: var(--surface); border-radius: 4px; }
-.header-actions { display: flex; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
-
-.tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--border-light); }
-.tab {
-  padding: 12px 16px; background: transparent; border: none; border-bottom: 2px solid transparent;
-  font-size: 14px; color: var(--text-3); cursor: pointer;
-  transition: all var(--duration) var(--ease);
-  display: inline-flex; align-items: center; gap: 6px;
-}
-.tab:hover { color: var(--text); }
-.tab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
-.tab-count {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 20px; height: 18px; padding: 0 5px;
-  background: var(--surface); color: var(--text-3);
-  font-size: 11px; border-radius: 9px;
-}
-.tab.active .tab-count { background: var(--accent-bg); color: var(--accent); }
-
-.dt-body { padding: 16px 20px 20px; flex: 1; overflow-y: auto; }
-.dt-toolbar {
-  display: flex; justify-content: space-between; align-items: center;
-  margin-bottom: 12px; gap: 10px; flex-wrap: wrap;
-}
-.dt-tool-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-
-.empty-in-tab { padding: 40px 20px; text-align: center; }
-
-.model-group {
-  margin-bottom: 18px;
-  border: 1px solid var(--border-light); border-radius: var(--radius-md);
-  overflow: hidden;
-}
-.model-head {
-  padding: 10px 14px; background: var(--surface);
-  border-bottom: 1px solid var(--border-light);
-  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
-}
-.model-brand { font-weight: 500; font-size: 13px; color: var(--text); margin-right: 8px; }
-.model-name { font-family: var(--font-num); font-size: 12px; color: var(--text); padding: 2px 6px; background: var(--white); border-radius: 4px; border: 1px solid var(--border-light); margin-right: 8px; }
-.model-desc { font-size: 12px; }
-.model-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-
-.item-table { width: 100%; border-collapse: collapse; }
-.item-table th { background: var(--white); text-align: left; padding: 8px 10px; font-size: 12px; font-weight: 500; color: var(--text-3); border-bottom: 1px solid var(--border-light); }
-.item-table td { padding: 8px 10px; font-size: 13px; border-bottom: 1px solid var(--border-light); }
-.item-table tr:last-child td { border-bottom: none; }
-.num { font-family: var(--font-num); font-size: 12px; color: var(--text-2); }
-.inline-select {
-  height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-sm);
-  background: var(--white); font-size: 12px; outline: none;
-}
-.inline-select:focus:not(:disabled) { border-color: var(--accent); }
-.inline-select:disabled { background: var(--surface); color: var(--text-3); }
-.json-inline { font-family: var(--font-num); font-size: 11px; padding: 2px 6px; background: var(--surface); border-radius: 3px; }
-/* 2+3 B2: 告警段落 (事件 / 参数 分段) */
-.alarm-section { margin-top: 12px; }
-.alarm-section:first-of-type { margin-top: 0; }
-.section-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; background: var(--white); border-top: 1px solid var(--border-light); }
-.section-head:first-child { border-top: none; }
-.section-head h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
-.section-count { display: inline-block; margin-left: 6px; padding: 1px 7px; font-size: 11px; background: var(--surface); color: var(--text-3); border-radius: 9px; }
-.hint { font-size: 11px; margin: 4px 0 0; }
-/* 2+3 B1: 业务类别 chip 4 类配色 */
-.cat-chip { display: inline-block; padding: 2px 8px; font-size: 11px; border-radius: 9px; font-weight: 500; white-space: nowrap; }
-.cat-chip.cat-fault { background: #fef2f2; color: #dc2626; }
-.cat-chip.cat-performance { background: #faf5ff; color: #9333ea; }
-.cat-chip.cat-connectivity { background: #eff6ff; color: #2563eb; }
-.cat-chip.cat-environment { background: #f0fdf4; color: #16a34a; }
-.actions-cell { text-align: right; white-space: nowrap; }
-.empty-row { text-align: center; color: var(--text-3); padding: 20px !important; }
-
-/* Switch */
-.switch { position: relative; display: inline-block; width: 34px; height: 18px; vertical-align: middle; }
-.switch input { opacity: 0; width: 0; height: 0; }
-.switch-slider {
-  position: absolute; cursor: pointer; inset: 0;
-  background: var(--border); border-radius: 18px; transition: background var(--duration) var(--ease);
-}
-.switch-slider::before {
-  content: ''; position: absolute; width: 14px; height: 14px; left: 2px; top: 2px;
-  background: var(--white); border-radius: 50%; transition: transform var(--duration) var(--ease);
-}
-.switch input:checked + .switch-slider { background: var(--accent); }
-.switch input:checked + .switch-slider::before { transform: translateX(16px); }
-.switch input:disabled + .switch-slider { opacity: 0.6; cursor: not-allowed; }
-
-/* Tags */
-.tag { display: inline-block; padding: 1px 7px; font-size: 10px; border-radius: 9px; font-weight: 500; line-height: 1.4; }
-.tag-gray { background: var(--surface); color: var(--text-3); }
-.tag-green { background: var(--success-bg); color: var(--success); }
+.tpl-detail { padding: 0; overflow-y: auto; }
+.empty-state, .empty-in-tab { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--text-3); gap: 8px; padding: 40px; }
+.detail-header { padding: 16px 20px 12px; border-bottom: 1px solid var(--border-light); display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.tpl-title { margin: 0 0 4px; font-size: 18px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--text); }
+.tpl-meta { font-size: 12px; color: var(--text-3); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.tpl-desc { margin: 6px 0 0; font-size: 13px; color: var(--text-2); }
+.code-chip { font-family: var(--font-num); font-size: 12px; background: var(--surface); padding: 2px 6px; border-radius: 4px; color: var(--accent); }
+.header-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.tag { font-size: 11px; padding: 2px 8px; border-radius: 4px; font-weight: 500; }
+.tag-gray { background: var(--surface); color: var(--text-2); }
 .tag-accent { background: var(--accent-bg); color: var(--accent); }
+.tag-green { background: rgba(34,197,94,0.12); color: #15803d; }
 
-/* Buttons */
-.btn-primary, .btn-secondary, .btn-danger, .btn-sm {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 7px 12px; font-size: 13px;
-  border-radius: var(--radius-btn); cursor: pointer;
-  transition: all var(--duration) var(--ease);
-  border: 1px solid transparent;
-}
-.btn-sm { padding: 4px 9px; font-size: 12px; }
-.btn-primary { background: var(--black); color: var(--bg); border: none; }
-.btn-primary:hover { opacity: 0.85; }
-.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-secondary { background: var(--white); color: var(--text); border-color: var(--border); }
-.btn-secondary:hover { background: var(--surface); }
-.btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-danger { background: var(--white); color: var(--danger); border-color: var(--danger); }
-.btn-danger:hover { background: var(--danger-bg); }
-.btn-icon {
-  width: 26px; height: 26px; border: none; background: transparent; color: var(--text-3);
-  border-radius: var(--radius-sm); cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-.btn-icon:hover { background: var(--surface); color: var(--text); }
-.btn-icon.danger:hover { background: var(--danger-bg); color: var(--danger); }
-
-/* Dialog */
-.dialog-mask {
-  position: fixed; inset: 0; background: rgba(0,0,0,0.3); backdrop-filter: blur(4px);
-  display: flex; align-items: center; justify-content: center; z-index: 500;
-}
-.dialog { background: var(--white); border-radius: var(--radius-lg); box-shadow: var(--shadow-dropdown); width: 540px; max-width: 92vw; max-height: 90vh; overflow-y: auto; }
-.dialog-header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--border-light); }
-.dialog-header h3 { font-size: 16px; font-weight: 600; }
-.dialog-body { padding: 18px; }
-.dialog-footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
-
-.form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
-.form-row { margin-bottom: 13px; }
-.form-row label { display: block; font-size: 12px; font-weight: 500; color: var(--text-2); margin-bottom: 5px; }
-.form-input { width: 100%; height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--white); color: var(--text); font-size: 13px; outline: none; }
-.form-input:focus:not(:disabled) { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
-.form-textarea { height: auto; padding: 8px 12px; resize: vertical; }
-.form-code { font-family: var(--font-num); font-size: 12px; }
-.form-hint { font-size: 11px; color: var(--text-3); margin-top: 4px; line-height: 1.5; }
-.form-error { padding: 9px 12px; background: var(--danger-bg); color: var(--danger); font-size: 12px; border-radius: var(--radius-sm); margin-top: 8px; }
-.radio-row { display: flex; flex-direction: column; gap: 6px; }
-.radio-opt { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
-.code-select-row { display: flex; gap: 8px; }
-.sub { font-size: 13px; color: var(--text-2); margin-bottom: 12px; line-height: 1.6; }
-.required { color: var(--danger); }
+.bind-row { padding: 12px 20px; border-bottom: 1px solid var(--border-light); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bind-label { font-size: 13px; color: var(--text-2); white-space: nowrap; }
+.bind-readonly { display: flex; gap: 6px; flex-wrap: wrap; }
+.hint { font-size: 11px; }
 .muted { color: var(--text-3); }
 .center { text-align: center; }
-.pad { padding: 30px 10px; }
+.pad { padding: 24px; }
+
+.tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--border-light); overflow-x: auto; }
+.tab { background: transparent; border: 0; padding: 10px 14px; cursor: pointer; font-size: 13px; color: var(--text-2); border-bottom: 2px solid transparent; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 500; }
+.tab-count { font-size: 11px; background: var(--surface); padding: 1px 6px; border-radius: 10px; color: var(--text-3); }
+.sub-tabs { padding: 8px 20px 0; display: flex; gap: 6px; flex-wrap: wrap; }
+.sub-tab { background: var(--surface); border: 1px solid var(--border-light); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 100px; }
+.sub-tab.active { border-color: var(--accent); background: var(--accent-bg); }
+.sub-tab-models { font-size: 10px; }
+
+.version-pane { padding: 12px 20px 24px; }
+.version-info { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: var(--surface); border-radius: 6px; margin-bottom: 12px; font-size: 12px; }
+
+.alarm-section { margin-top: 16px; }
+.section-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.section-head h4 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+.section-count { font-size: 11px; background: var(--surface); padding: 2px 8px; border-radius: 10px; color: var(--text-3); }
+.orphan-section .section-head h4 { color: #d97706; }
+
+.item-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.item-table th { text-align: left; padding: 8px 10px; font-size: 12px; color: var(--text-3); border-bottom: 1px solid var(--border-light); font-weight: 500; }
+.item-table td { padding: 8px 10px; border-bottom: 1px solid var(--border-light); color: var(--text); }
+.item-table tr.configured td { background: rgba(59,130,246,0.04); }
+.item-table tr:hover td { background: var(--surface); }
+.col-code, .col-cat, .col-lv { width: 110px; }
+.col-act { width: 60px; text-align: right; }
+.empty-row { text-align: center; padding: 24px; color: var(--text-3); }
+.small { font-size: 11px; }
+
+.inline-select { background: var(--white); border: 1px solid var(--border-light); border-radius: 4px; padding: 4px 6px; font-size: 12px; min-width: 80px; }
+.cat-chip, .level-chip { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; display: inline-block; }
+.cat-fault { background: rgba(239,68,68,0.12); color: #b91c1c; }
+.cat-performance { background: rgba(59,130,246,0.12); color: #1d4ed8; }
+.cat-connectivity { background: rgba(168,85,247,0.12); color: #7e22ce; }
+.cat-environment { background: rgba(34,197,94,0.12); color: #15803d; }
+.level-critical { background: #fef2f2; color: #b91c1c; }
+.level-high     { background: #fff7ed; color: #c2410c; }
+.level-medium   { background: #eff6ff; color: #1d4ed8; }
+.level-low      { background: #f0fdf4; color: #15803d; }
+
+.btn-sm, .btn-primary, .btn-secondary, .btn-danger { padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; border: 1px solid var(--border-light); background: var(--white); color: var(--text); display: inline-flex; align-items: center; gap: 4px; }
+.btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-secondary { background: var(--surface); }
+.btn-danger { background: #fff; color: #b91c1c; border-color: #fecaca; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-icon { background: transparent; border: 0; cursor: pointer; padding: 4px; color: var(--text-2); border-radius: 4px; }
+.btn-icon:hover { background: var(--surface); }
+.btn-icon.danger { color: #b91c1c; }
+.num { font-family: var(--font-num); }
+
+/* dialog */
+.dialog-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 100; display: flex; align-items: center; justify-content: center; }
+.dialog { background: var(--white); border-radius: 8px; min-width: 480px; max-width: 600px; box-shadow: 0 10px 40px rgba(0,0,0,0.2); }
+.dialog-wide { min-width: 560px; }
+.dialog-header { padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; justify-content: space-between; align-items: center; }
+.dialog-header h3 { margin: 0; font-size: 16px; color: var(--text); }
+.dialog-body { padding: 20px; }
+.dialog-footer { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+.form-row { margin-bottom: 14px; }
+.form-row label { display: block; margin-bottom: 4px; font-size: 13px; color: var(--text-2); }
+.form-input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border-light); border-radius: 6px; font-size: 13px; background: var(--white); color: var(--text); }
+.form-textarea { font-family: inherit; resize: vertical; }
+.form-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.form-error { padding: 8px 12px; background: #fef2f2; color: #b91c1c; border-radius: 6px; font-size: 12px; margin-top: 8px; }
+.required { color: #ef4444; }
+.radio-row { display: flex; gap: 12px; }
+.radio-opt { display: flex; align-items: center; gap: 4px; font-size: 13px; cursor: pointer; }
+
+/* G-028: 关联系统多选 inline (NfSelect 单选不够) */
+.multi-select { position: relative; flex: 1; min-width: 280px; max-width: 480px; }
+.multi-trigger { width: 100%; min-height: 32px; padding: 4px 28px 4px 8px; border: 1px solid var(--border-light); border-radius: 6px; background: var(--white); cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; position: relative; }
+.multi-trigger:hover { border-color: var(--accent); }
+.multi-trigger.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.ms-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-bg); color: var(--accent); padding: 2px 8px; border-radius: 4px; font-size: 12px; }
+.ms-x { cursor: pointer; padding: 0 2px; font-weight: bold; opacity: 0.7; }
+.ms-x:hover { opacity: 1; }
+.ms-ph { color: var(--text-3); font-size: 13px; }
+.ms-caret { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; color: var(--text-3); pointer-events: none; }
+.multi-panel { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow-y: auto; background: var(--white); border: 1px solid var(--border-light); border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); z-index: 50; }
+.multi-opt { padding: 8px 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.multi-opt:hover { background: var(--surface); }
+.multi-opt.active { background: var(--accent-bg); color: var(--accent); }
+.ms-check { width: 14px; font-weight: bold; }
 </style>

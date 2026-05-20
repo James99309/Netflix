@@ -263,7 +263,6 @@ const menuSections = computed(() => {
         { path: '/trajectory', label: '历史轨迹', icon: Route },
         { groupLabel: '规则' },
         { path: '/alarm-rule-templates', label: '告警规则', icon: SlidersHorizontal },
-        { path: '/alarm-code-dict', label: '告警码字典', icon: SlidersHorizontal },
         { path: '/health-rules', label: '健康度规则', icon: SlidersHorizontal },
         { groupLabel: '安全与审计' },
         { path: '/users', label: '账户管理', icon: UserCog },

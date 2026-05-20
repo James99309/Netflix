@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import get_jwt_identity
+from sqlalchemy import text
 
 from app.extensions import db
 from app.models import Alarm, AlarmCode, AlarmRule, Device, User
@@ -32,36 +33,63 @@ def _snapshot_location(alarm, device_id):
 
 
 # G-027 (2026-05-19): 告警入库 helper.
-# 之前 batch_report_alarms 入库时不填 category, 全靠模型 default='fault' 兜底,
-# 健康度算法的 4 类业务桶就全归 fault 桶, 失去了 category 加权意义.
+# G-028 (2026-05-19) 修订: driver_version_id 反查优先 active driver_target (实际部署),
+#                          template_item lookup 按 driver_version_id 颗粒度.
 def _resolve_driver_version_id_for_device(device_id):
-    """device → product_type.driver_version_id (NULL = 反查不到)."""
+    """device → 实际生效的 driver_version_id (NULL = 反查不到).
+
+    优先级:
+      1. device → system → 该 system 关联网关 (service_accounts) → active driver_target →
+         applied_version_id, 且 driver_version.device_models 含 product_type.model (Tier 1)
+      2. fallback: product_type.driver_version_id (字典级配置, 可能 stale, Tier 2)
+    """
     if not device_id:
         return None
     dev = Device.query.get(device_id)
     if not dev or not dev.device_type_id:
         return None
     pt = ProductType.query.get(dev.device_type_id)
+    pt_model = pt.model if pt else None
+
+    # Tier 1: 实际部署反查
+    if dev.system_id and pt_model:
+        row = db.session.execute(text("""
+            SELECT dv.id
+              FROM service_accounts sa
+              JOIN driver_targets dt ON dt.edge_sa_id = sa.id
+                                    AND dt.is_active = true
+                                    AND dt.deleted_at IS NULL
+              JOIN driver_versions dv ON dv.id = COALESCE(dt.applied_version_id, dt.version_id)
+                                     AND dv.deleted_at IS NULL
+             WHERE sa.system_id = :sid
+               AND sa.deleted_at IS NULL
+               AND dv.device_models::jsonb ? :model
+             LIMIT 1
+        """).bindparams(sid=dev.system_id, model=pt_model)).fetchone()
+        if row:
+            return row[0]
+
+    # Tier 2: 字典级 fallback (老语义)
     return pt.driver_version_id if pt else None
 
 
 def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None):
     """解析 alarm 入库时 (category, alarm_name).
 
-    优先级 (G-027 修订 — 3 层 fallback):
-      1. AlarmRuleTemplateItem (device → system.alarm_template_id → product_type+alarm_code → event)
+    优先级 (G-028 修订 — template_item 按 driver_version_id 颗粒度):
+      1. AlarmRuleTemplateItem (device → system.alarm_template_id → driver_version_id+alarm_code → event)
       2. driver_alarm_codes (按驱动版本独立字典, admin 在字典 UI 给该 alarm_code 打的 category)
       3. AlarmCode 全局字典 (跨驱动通用 fallback)
       4. 默认: category='fault', name=alarm_type 原码
     """
     from app.models.driver import DriverAlarmCode
     dev = Device.query.get(device_id) if device_id else None
-    if dev and dev.device_type_id and dev.system_id:
+    if dev and dev.system_id and driver_version_id:
         sys = System.query.get(dev.system_id)
         if sys and sys.alarm_template_id:
             it = AlarmRuleTemplateItem.query.filter_by(
                 template_id=sys.alarm_template_id,
-                product_type_id=dev.device_type_id,
+                driver_version_id=driver_version_id,
                 alarm_code=alarm_type,
                 trigger_type='event',
             ).first()
@@ -70,7 +98,7 @@ def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None)
                     it.category or 'fault',
                     code.name if code else alarm_type,
                 )
-    # G-027: 驱动版本字典 (按 device → product_type → driver_version_id 反查)
+    # G-027: 驱动版本字典 (按 driver_version_id+code 反查 driver_alarm_codes)
     if driver_version_id:
         dac = DriverAlarmCode.query.filter_by(
             driver_version_id=driver_version_id, code=alarm_type,

@@ -53,7 +53,6 @@ const routes = [
       { path: 'alarms/realtime', name: 'AlarmsRealtime', component: () => import('../views/AlarmsRealtime.vue'), meta: { title: '实时告警' } },
       { path: 'alarms/history', name: 'AlarmsHistory', component: () => import('../views/AlarmsHistory.vue'), meta: { title: '历史告警' } },
       { path: 'alarm-rule-templates', name: 'AlarmRuleTemplates', component: () => import('../views/AlarmRuleTemplates.vue'), meta: { title: '告警规则', role: 'admin' } },
-      { path: 'alarm-code-dict', name: 'AlarmCodeDictionary', component: () => import('../views/AlarmCodeDictionary.vue'), meta: { title: '告警码字典', role: 'admin' } },
       { path: 'health-rules', name: 'HealthRules', component: () => import('../views/HealthRules.vue'), meta: { title: '健康度规则', role: 'admin' } },
       { path: 'recordings', name: 'Recordings', component: () => import('../views/Recordings.vue'), meta: { title: '录音管理' } },
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },

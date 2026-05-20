@@ -79,44 +79,7 @@
             <span class="v muted">{{ selected.tag || '—' }}</span></div>
         </div>
 
-        <!-- 告警规则模板绑定 -->
-        <div class="alarm-tpl-card">
-          <div class="alarm-tpl-head">
-            <strong>告警规则模板</strong>
-            <div class="alarm-tpl-actions" v-if="auth.isAdmin">
-              <button class="ctrl ctrl-ghost ctrl-sm" @click="openBindTemplate">
-                <Link :size="13" /> 选择模板
-              </button>
-              <button class="ctrl ctrl-ghost ctrl-sm"
-                      v-if="currentBoundTemplate && !currentBoundTemplate.owner_system_id"
-                      @click="openCloneDialog">
-                <Copy :size="13" /> 克隆为独占
-              </button>
-              <button class="ctrl ctrl-ghost ctrl-sm"
-                      v-if="currentBoundTemplate"
-                      @click="clearTemplate">
-                <Unlink :size="13" /> 解除
-              </button>
-            </div>
-          </div>
-          <div v-if="!currentBoundTemplate" class="alarm-tpl-empty muted">
-            该系统未绑定任何告警规则模板 — 点击「选择模板」
-          </div>
-          <div v-else class="alarm-tpl-body">
-            <div class="tpl-info">
-              <router-link :to="`/alarm-rule-templates?id=${currentBoundTemplate.id}`" class="tpl-name-link">
-                {{ currentBoundTemplate.name }}
-              </router-link>
-              <span v-if="currentBoundTemplate.is_system" class="pill-tag gray">内置</span>
-              <span v-else-if="currentBoundTemplate.owner_system_id" class="pill-tag accent">独占</span>
-              <span v-else class="pill-tag green">公共</span>
-              <code class="mono muted">{{ currentBoundTemplate.code }}</code>
-            </div>
-            <div v-if="currentBoundTemplate.description" class="tpl-desc muted">
-              {{ currentBoundTemplate.description }}
-            </div>
-          </div>
-        </div>
+        <!-- G-028: 告警规则模板绑定卡片已移除 (改为在 /alarm-rule-templates 反向绑定) -->
 
         <div class="gw-tbl-head">
           <strong>网关 ({{ gateways.length }})</strong>
@@ -273,67 +236,6 @@
       @created="reloadGateways"
     />
 
-    <!-- 告警规则模板: 选择绑定 -->
-    <div class="dialog-mask" v-if="bindDialog.visible" @click.self="bindDialog.visible = false">
-      <div class="dialog">
-        <div class="dialog-header">
-          <h3>选择告警规则模板</h3>
-          <button class="ctrl ctrl-ghost ctrl-sm" @click="bindDialog.visible = false">
-            <X :size="16" />
-          </button>
-        </div>
-        <form class="dialog-body" @submit.prevent="saveBind">
-          <p class="sub">为系统 <b>{{ selected?.name }}</b> 绑定告警规则模板 (一对一)。</p>
-          <div class="form-row">
-            <label>模板</label>
-            <NfSelect v-model="bindDialog.templateId" :options="bindTemplateOptions" />
-            <div class="form-hint">独占模板只对其 owner 系统可选。如需定制请先绑公共模板, 再用"克隆为独占"。</div>
-          </div>
-          <div v-if="bindDialog.error" class="form-error">{{ bindDialog.error }}</div>
-          <div class="dialog-footer">
-            <button type="button" class="ctrl ctrl-ghost" @click="bindDialog.visible = false">取消</button>
-            <button type="submit" class="ctrl ctrl-primary" :disabled="bindDialog.saving">
-              {{ bindDialog.saving ? '保存中…' : '保存' }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <!-- 告警规则模板: 克隆为独占 -->
-    <div class="dialog-mask" v-if="cloneDialog.visible" @click.self="cloneDialog.visible = false">
-      <div class="dialog">
-        <div class="dialog-header">
-          <h3>克隆为本系统独占</h3>
-          <button class="ctrl ctrl-ghost ctrl-sm" @click="cloneDialog.visible = false">
-            <X :size="16" />
-          </button>
-        </div>
-        <form class="dialog-body" @submit.prevent="doClone">
-          <p class="sub">
-            把模板 <b>{{ currentBoundTemplate?.name }}</b> 复制一份给
-            <b>{{ selected?.name }}</b> 独占, 并自动切换本系统到新模板。
-          </p>
-          <div class="form-row">
-            <label>新模板名称</label>
-            <input v-model="cloneDialog.name" class="form-input" />
-          </div>
-          <div class="form-row">
-            <label>新模板编号</label>
-            <input v-model="cloneDialog.code" class="form-input" placeholder="留空由系统自动生成" />
-          </div>
-          <div v-if="cloneDialog.error" class="form-error">{{ cloneDialog.error }}</div>
-          <div class="dialog-footer">
-            <button type="button" class="ctrl ctrl-ghost" @click="cloneDialog.visible = false">取消</button>
-            <button type="submit" class="ctrl ctrl-primary" :disabled="cloneDialog.saving">
-              {{ cloneDialog.saving ? '克隆中…' : '克隆并绑定' }}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-
-    <NfToast v-model:visible="toastVisible" :message="toastMsg" :type="toastType" />
   </PageLayout>
 </template>
 
@@ -342,7 +244,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { api } from '../api'
 import { useAuthStore } from '../stores/auth'
 import {
-  Plus, Edit, Trash2, X, Network, RefreshCw, Link, Unlink, Copy,
+  Plus, Edit, Trash2, X, Network, RefreshCw,
 } from 'lucide-vue-next'
 import { gatewayRuntimeStatus, gatewayStatusLabel, gatewayStatusClass } from '../utils/gatewayStatus'
 import GatewayStatusHelp from '../components/GatewayStatusHelp.vue'
@@ -351,7 +253,6 @@ import NfBreadcrumb from '../components/NfBreadcrumb.vue'
 import GatewayPairingDrawer from '../components/GatewayPairingDrawer.vue'
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
-import NfToast from '../components/NfToast.vue'
 
 const auth = useAuthStore()
 
@@ -386,103 +287,10 @@ async function loadSystems() {
 async function selectSystem(s) {
   selected.value = s
   await reloadGateways()
-  await loadCurrentBoundTemplate()
 }
 
-// ── 告警规则模板绑定 ──
-const allTemplates = ref([])
-const currentBoundTemplate = ref(null)
-const toastVisible = ref(false)
-const toastMsg = ref('')
-const toastType = ref('success')
-function showToast(msg, type = 'success') { toastMsg.value = msg; toastType.value = type; toastVisible.value = true }
+// G-028: 告警规则模板绑定脚本已移除 (改在 /alarm-rule-templates 反向绑定)
 
-async function loadAllTemplates() {
-  try {
-    allTemplates.value = await api.get('/api/alarm-rule-templates')
-  } catch { allTemplates.value = [] }
-}
-async function loadCurrentBoundTemplate() {
-  currentBoundTemplate.value = null
-  if (!selected.value?.alarm_template_id) return
-  try {
-    const data = await api.get(`/api/systems/${selected.value.id}/alarm-template`)
-    currentBoundTemplate.value = data.template || null
-  } catch (e) { /* ignore */ }
-}
-
-// 选择模板弹窗
-const bindDialog = reactive({ visible: false, templateId: '', saving: false, error: '' })
-function openBindTemplate() {
-  bindDialog.visible = true
-  bindDialog.templateId = selected.value?.alarm_template_id ? String(selected.value.alarm_template_id) : ''
-  bindDialog.error = ''
-}
-const bindTemplateOptions = computed(() => {
-  const sid = selected.value?.id
-  const list = allTemplates.value.filter(t =>
-    !t.owner_system_id || t.owner_system_id === sid,
-  )
-  return [
-    { value: '', label: '— 不绑定 —' },
-    ...list.map(t => {
-      let tag = '公共'
-      if (t.is_system) tag = '内置'
-      else if (t.owner_system_id) tag = '独占'
-      return { value: String(t.id), label: `[${tag}] ${t.name} (${t.code})` }
-    }),
-  ]
-})
-async function saveBind() {
-  bindDialog.error = ''; bindDialog.saving = true
-  try {
-    const body = { alarm_template_id: bindDialog.templateId ? Number(bindDialog.templateId) : null }
-    await api.patch(`/api/systems/${selected.value.id}/alarm-template`, body)
-    bindDialog.visible = false
-    await loadSystems()  // 刷新 selected.alarm_template_id
-    await loadCurrentBoundTemplate()
-    showToast(body.alarm_template_id ? '已绑定' : '已解除', 'success')
-  } catch (e) { bindDialog.error = e.message }
-  finally { bindDialog.saving = false }
-}
-
-// 克隆为独占
-const cloneDialog = reactive({ visible: false, name: '', code: '', saving: false, error: '' })
-function openCloneDialog() {
-  if (!currentBoundTemplate.value) return
-  cloneDialog.visible = true
-  cloneDialog.name = `${currentBoundTemplate.value.name} - ${selected.value?.name}`
-  cloneDialog.code = ''
-  cloneDialog.error = ''
-}
-async function doClone() {
-  cloneDialog.error = ''; cloneDialog.saving = true
-  try {
-    const body = {
-      owner_system_id: selected.value.id,
-      auto_bind: true,
-      name: cloneDialog.name.trim() || undefined,
-      code: cloneDialog.code.trim() || undefined,
-    }
-    await api.post(`/api/alarm-rule-templates/${currentBoundTemplate.value.id}/clone`, body)
-    cloneDialog.visible = false
-    await loadAllTemplates()
-    await loadSystems()
-    await loadCurrentBoundTemplate()
-    showToast('已克隆并绑定到本系统', 'success')
-  } catch (e) { cloneDialog.error = e.message }
-  finally { cloneDialog.saving = false }
-}
-
-// 解除绑定
-async function clearTemplate() {
-  try {
-    await api.patch(`/api/systems/${selected.value.id}/alarm-template`, { alarm_template_id: null })
-    await loadSystems()
-    await loadCurrentBoundTemplate()
-    showToast('已解除绑定', 'success')
-  } catch (e) { showToast(e.message, 'error') }
-}
 async function reloadGateways(silent = false) {
   if (!selected.value) return
   if (!silent) loadingGateways.value = true
@@ -639,8 +447,6 @@ let clockTimer = null
 onMounted(async () => {
   loadThresholds()
   await loadSystems()
-  await loadAllTemplates()
-  await loadCurrentBoundTemplate()
   pollTimer = setInterval(() => reloadGateways(true), 5000)
   clockTimer = setInterval(() => { clockNow.value = Date.now() }, 1000)
 })
