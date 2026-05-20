@@ -6,7 +6,7 @@ from flask_jwt_extended import get_jwt_identity
 from sqlalchemy import text
 
 from app.extensions import db
-from app.models import Alarm, AlarmCode, AlarmRule, Device, User
+from app.models import Alarm, AlarmCode, Device, User
 from app.models.alarm import AlarmRuleTemplateItem
 from app.models.device import ProductType
 from app.models.org import System
@@ -305,13 +305,8 @@ def list_alarm_codes():
     return jsonify([c.to_dict() for c in codes])
 
 
-# ── Alarm rules (read) ───────────────────────────────────────────────
-
-@bp.route('/api/alarm-rules', methods=['GET'])
-@login_required
-def list_alarm_rules():
-    rules = AlarmRule.query.order_by(AlarmRule.device_type, AlarmRule.alarm_code).all()
-    return jsonify([r.to_dict() for r in rules])
+# G-030 (2026-05-20): /api/alarm-rules GET/PUT 已删 (旧 AlarmRule 扁平结构, G-028 重构后 0 调用,
+#                      AlarmRuleTemplate + AlarmRuleTemplateItem 替代)
 
 
 # ── Batch report (edge gateway / test injection) ─────────────────────
@@ -489,41 +484,4 @@ def handle_alarm(aid):
     return jsonify(alarm.to_dict())
 
 
-# ── Alarm rules (write) ──────────────────────────────────────────────
-
-@bp.route('/api/alarm-rules', methods=['PUT'])
-@role_required('admin')
-def save_alarm_rules():
-    """Full-page overwrite + level updates.
-
-    Payload:
-      {
-        "codes": [{"code": "1", "level": "medium"}, ...],   // only changed codes
-        "rules": [{"device_type","alarm_code","enabled","threshold","notify_roles"}, ...]
-      }
-    """
-    data = request.get_json() or {}
-
-    code_updates = data.get('codes') or []
-    codes_updated = 0
-    if code_updates:
-        existing = {c.code: c for c in AlarmCode.query.all()}
-        for cu in code_updates:
-            c = existing.get(cu.get('code'))
-            if c and cu.get('level'):
-                c.level = cu['level']
-                codes_updated += 1
-
-    rules_in = data.get('rules') or []
-    AlarmRule.query.delete()
-    for r in rules_in:
-        db.session.add(AlarmRule(
-            device_type=r['device_type'],
-            alarm_code=r['alarm_code'],
-            enabled=r.get('enabled', True),
-            threshold=r.get('threshold'),
-            notify_roles=r.get('notify_roles'),
-        ))
-
-    db.session.commit()
-    return jsonify({'codes_updated': codes_updated, 'rules_saved': len(rules_in)})
+# G-030: /api/alarm-rules PUT 已删 (见上方注释)

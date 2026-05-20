@@ -471,13 +471,11 @@ const editing = ref(null)
 const devices = ref([])
 const systems = ref([])
 const scopeMode = ref('all')
-const deviceTypeFilter = ref('')
 const docDrawerOpen = ref(false)
 
-// 2+3 D (2026-05-11): 参与算分的告警类型 (按 4 类业务类别分组, 拉全局 alarm_codes)
+// G-029: 参与算分的告警类型 (按 4 类业务类别分组, 数据从 applicable-alarm-codes 动态拉)
 const CATEGORIES = ['fault', 'performance', 'connectivity', 'environment']
 const CATEGORY_LABEL = { fault: '故障', performance: '性能', connectivity: '连通', environment: '环境' }
-const allAlarmCodes = ref([])                  // 全局告警字典 [{code, name, category, level, ...}]
 const expandedCategories = ref({})              // {[cat]: true} 折叠状态
 
 // G-029: 合并 实时预览 - 系统级 / 设备级 为单一区块, mode 切换
@@ -502,18 +500,10 @@ const isNewRule = ref(false)
 const systemOptions = computed(() =>
   systems.value.map(s => ({ value: s.id, label: s.name })),
 )
+// deviceTypeOptions: 仅供实时预览 - 设备级 模式的"设备类型"NfSelect (评估范围已改为 supportedDevices)
 const deviceTypeOptions = computed(() => {
   const types = new Set(devices.value.map(d => d.product_type).filter(Boolean))
   return [{ value: '', label: '— 全部类型 —' }, ...Array.from(types).map(t => ({ value: t, label: t }))]
-})
-const filteredDevices = computed(() => {
-  if (!deviceTypeFilter.value) return devices.value
-  return devices.value.filter(d => d.product_type === deviceTypeFilter.value)
-})
-const filteredSelectedCount = computed(() => {
-  if (!editing.value) return 0
-  const idsSet = new Set(editing.value.included_device_ids || [])
-  return filteredDevices.value.filter(d => idsSet.has(d.id)).length
 })
 
 // G-029 Bugfix 2: 评估范围限定 active 驱动支持的 device_type, 按类型分组折叠
@@ -883,19 +873,7 @@ function toggleDevice(id) {
   else arr.push(id)
   schedulePreview()
 }
-function selectAllFiltered() {
-  if (!editing.value) return
-  const set = new Set(editing.value.included_device_ids)
-  filteredDevices.value.forEach(d => set.add(d.id))
-  editing.value.included_device_ids = Array.from(set)
-  schedulePreview()
-}
-function clearAllFiltered() {
-  if (!editing.value) return
-  const filteredIds = new Set(filteredDevices.value.map(d => d.id))
-  editing.value.included_device_ids = editing.value.included_device_ids.filter(id => !filteredIds.has(id))
-  schedulePreview()
-}
+// G-030: selectAllFiltered / clearAllFiltered 已删 (评估范围 UI 改用 selectAllSupported / clearAllSupported)
 
 watch(scopeMode, (v) => {
   if (v === 'all' && editing.value) editing.value.included_device_ids = []
