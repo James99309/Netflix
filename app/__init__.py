@@ -1870,6 +1870,129 @@ def _auto_migrate():
         db.session.commit()
         print(f'[migrate] icon_assets seeded with {len(seed_assets)} emoji-placeholder rows')
 
+    # G-031 (2026-05-20): 告警降噪规则 schema
+    if not inspect(db.engine).has_table('alarm_noise_rules'):
+        db.session.execute(text('''
+            CREATE TABLE alarm_noise_rules (
+                id SERIAL PRIMARY KEY,
+                name VARCHAR(100) NOT NULL,
+                description TEXT DEFAULT '',
+                rule_type VARCHAR(16) NOT NULL,
+                scope_type VARCHAR(16) NOT NULL DEFAULT 'global',
+                scope_id INTEGER,
+                alarm_codes JSONB DEFAULT '[]'::jsonb,
+                driver_version_id INTEGER REFERENCES driver_versions(id) ON DELETE SET NULL,
+                params JSONB NOT NULL DEFAULT '{}'::jsonb,
+                exclude_from_health BOOLEAN NOT NULL DEFAULT TRUE,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                priority INTEGER NOT NULL DEFAULT 100,
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                deleted_at TIMESTAMPTZ
+            )
+        '''))
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_anr_active ON alarm_noise_rules(rule_type, enabled, deleted_at) WHERE deleted_at IS NULL"
+        ))
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_anr_scope ON alarm_noise_rules(scope_type, scope_id) WHERE deleted_at IS NULL"
+        ))
+        db.session.commit()
+        print('[migrate] G-031: alarm_noise_rules created (+2 indexes)')
+
+    if not inspect(db.engine).has_table('alarm_maintenance_windows'):
+        db.session.execute(text('''
+            CREATE TABLE alarm_maintenance_windows (
+                id SERIAL PRIMARY KEY,
+                rule_id INTEGER NOT NULL REFERENCES alarm_noise_rules(id) ON DELETE CASCADE,
+                start_at TIMESTAMPTZ NOT NULL,
+                end_at TIMESTAMPTZ NOT NULL,
+                note TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        '''))
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_amw_active ON alarm_maintenance_windows(start_at, end_at)"
+        ))
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_amw_rule ON alarm_maintenance_windows(rule_id)"
+        ))
+        db.session.commit()
+        print('[migrate] G-031: alarm_maintenance_windows created (+2 indexes)')
+
+    alarms_cols_g031 = {c['name'] for c in inspect(db.engine).get_columns('alarms')}
+    g031_alarms_added = []
+    if 'suppressed_by' not in alarms_cols_g031:
+        db.session.execute(text(
+            "ALTER TABLE alarms ADD COLUMN suppressed_by INTEGER REFERENCES alarm_noise_rules(id) ON DELETE SET NULL"
+        ))
+        g031_alarms_added.append('suppressed_by')
+    if 'suppressed_reason' not in alarms_cols_g031:
+        db.session.execute(text("ALTER TABLE alarms ADD COLUMN suppressed_reason VARCHAR(16)"))
+        g031_alarms_added.append('suppressed_reason')
+    if 'suppressed_at' not in alarms_cols_g031:
+        db.session.execute(text("ALTER TABLE alarms ADD COLUMN suppressed_at TIMESTAMPTZ"))
+        g031_alarms_added.append('suppressed_at')
+    if 'correlation_root' not in alarms_cols_g031:
+        db.session.execute(text(
+            "ALTER TABLE alarms ADD COLUMN correlation_root INTEGER REFERENCES alarms(id) ON DELETE SET NULL"
+        ))
+        g031_alarms_added.append('correlation_root')
+    if 'suppressed_count' not in alarms_cols_g031:
+        db.session.execute(text(
+            "ALTER TABLE alarms ADD COLUMN suppressed_count INTEGER NOT NULL DEFAULT 0"
+        ))
+        g031_alarms_added.append('suppressed_count')
+    if 'affects_health' not in alarms_cols_g031:
+        db.session.execute(text(
+            "ALTER TABLE alarms ADD COLUMN affects_health BOOLEAN NOT NULL DEFAULT TRUE"
+        ))
+        g031_alarms_added.append('affects_health')
+    if g031_alarms_added:
+        db.session.commit()
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_alarms_visible ON alarms(status, suppressed_by) WHERE suppressed_by IS NULL"
+        ))
+        db.session.commit()
+        print(f'[migrate] G-031: alarms added cols: {g031_alarms_added}')
+
+    hsh_cols_g031 = {c['name'] for c in inspect(db.engine).get_columns('health_score_history')}
+    if 'denoise_enabled' not in hsh_cols_g031:
+        db.session.execute(text(
+            "ALTER TABLE health_score_history ADD COLUMN denoise_enabled BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
+        db.session.commit()
+        print('[migrate] G-031: health_score_history added denoise_enabled')
+
+    # G-031 A.2: alarm_events hypertable (TimescaleDB) + index
+    if not inspect(db.engine).has_table('alarm_events'):
+        db.session.execute(text('''
+            CREATE TABLE alarm_events (
+                id BIGSERIAL,
+                alarm_id INTEGER NOT NULL REFERENCES alarms(id) ON DELETE CASCADE,
+                device_id INTEGER NOT NULL,
+                alarm_code VARCHAR(20) NOT NULL,
+                event_type VARCHAR(16) NOT NULL,
+                occurred_at TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (id, occurred_at)
+            )
+        '''))
+        db.session.commit()
+        try:
+            db.session.execute(text(
+                "SELECT create_hypertable('alarm_events','occurred_at', chunk_time_interval => INTERVAL '7 days', if_not_exists => TRUE)"
+            ))
+            db.session.commit()
+        except Exception as _e:
+            db.session.rollback()
+            print(f'[migrate] G-031: alarm_events hypertable skipped: {_e}')
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_ae_device_code_ts ON alarm_events(device_id, alarm_code, occurred_at DESC)"
+        ))
+        db.session.commit()
+        print('[migrate] G-031 A.2: alarm_events hypertable created (+index)')
+
 
 # ──────────────────────────────────────────────────────────────────────────
 # G-027 (2026-05-19): 健康度调度器装载
@@ -1964,6 +2087,7 @@ def _maybe_start_scheduler(app):
                                 'grade': res.get('grade'),
                                 'system_count': len(res.get('systems', [])),
                             },
+                            denoise_enabled=True,  # G-031 B.3
                         ))
                         n_rows += 1
                     for s in (res.get('systems') or []):
@@ -1980,6 +2104,7 @@ def _maybe_start_scheduler(app):
                                 'aggregated_count': s.get('aggregated_count'),
                                 'grade': s.get('grade'),
                             },
+                            denoise_enabled=True,  # G-031 B.3
                         ))
                         n_rows += 1
                 db.session.commit()
@@ -1999,6 +2124,59 @@ def _maybe_start_scheduler(app):
         misfire_grace_time=120,
         next_run_time=__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(seconds=30),
     )
+
+    # G-031 B.2 (2026-05-20): 维护窗口结束反抑 (每 1 分钟扫)
+    def _job_release_expired_maintenance():
+        """找 maintenance 窗口刚过期的规则, 把这些规则横占的 active 告警恢复可见."""
+        import logging
+        from datetime import datetime, timedelta
+        from app.models import Alarm
+        from app.models.alarm_noise import AlarmMaintenanceWindow, AlarmNoiseRule
+        logger = logging.getLogger('app.scheduler.noise_release')
+        with app.app_context():
+            try:
+                now = datetime.utcnow()
+                # 找局展 5 分钟内刚过期的 window (避免重复处理已经处理过的)
+                from sqlalchemy import and_
+                expired = db.session.query(AlarmMaintenanceWindow).filter(
+                    AlarmMaintenanceWindow.end_at < now,
+                    AlarmMaintenanceWindow.end_at > now - timedelta(minutes=5),
+                ).all()
+                released = 0
+                for w in expired:
+                    # 对应规则抑制的 active 告警横占处理 -> 恢复可见
+                    n = db.session.query(Alarm).filter(
+                        Alarm.suppressed_by == w.rule_id,
+                        Alarm.status == 'pending',
+                    ).update({
+                        'suppressed_by': None,
+                        'suppressed_reason': None,
+                        'suppressed_at': None,
+                        'affects_health': True,
+                        'correlation_root': None,
+                    }, synchronize_session=False)
+                    released += n
+                if released > 0:
+                    db.session.commit()
+                    logger.info('[scheduler] G-031 noise_release: window-expired %d alarms restored', released)
+                else:
+                    db.session.commit()
+            except Exception as e:
+                logger.exception('noise_release job failed: %s', e)
+                try:
+                    db.session.rollback()
+                except Exception:
+                    pass
+
+    scheduler.add_job(
+        _job_release_expired_maintenance,
+        'interval', minutes=1,
+        id='g031_noise_window_release',
+        replace_existing=True,
+        misfire_grace_time=60,
+        next_run_time=__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(seconds=20),
+    )
+
     scheduler.start()
     import atexit as _atexit
     _atexit.register(lambda: scheduler.shutdown(wait=False))

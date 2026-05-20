@@ -1756,3 +1756,280 @@ UPDATE comm_logs SET driver_name = 'udp_channel_machine'
 | `device_param_values` 时序写入 | telemetry hypertable 早已建好但还没 INSERT, 当前抽屉读的是覆盖式单值 (`device_param_values.value`) | edge update_drive_info hook 加 `INSERT INTO device_telemetry_ts`, telemetry data_class 才写 |
 | 告警事件 hypertable | alarms 表是 OLTP heap, 同 device+type 重复触发被 unique partial index 合并; 业务"告警时序"语义缺失 | 新建 `alarm_events (ts, device_id, alarm_code, action='raised/cleared')` hypertable + alarms hook 同步写 events |
 | `device_op_logs` UI | 审计已落库但前端没列表/详情入口 | 设备抽屉新增"操作日志" Tab |
+
+## G-031 告警降噪模块 (2026-05-20) — A schema + B engine + C UI 全期落地
+
+### 背景
+
+项目总览第一期触发的健康度告警 + 设备规模化后, 告警列表预计会出现以下噪声场景:
+**抖动**(临界值波动) / **风暴**(网关掉线下挂设备齐告) / **维护期**(计划检修告警污染) /
+**设备静默**(已知失效设备) / **关联抑制**(父子设备 N 倍告警) / **重复**(同设备同码反复刷新).
+
+噪声让健康度算分被无效告警拉低, 也让用户看真正问题时分心. 本模块提供 6 类降噪规则,
+落地后:
+
+- 告警入库时按规则打标 (`suppressed_by` / `suppressed_reason` / `affects_health` 等 6 列),
+  默认不出现在告警列表 + 不参与健康度算分
+- 留作审计完整入库 (跟 G-027 alarm 链路对齐)
+- 规则增删改后异步重算所有 active 告警 (R5 reactor)
+- 维护窗口结束后自动恢复 (R2 scheduler 每 1 min 扫描)
+
+设计落地: `~/.claude/plans/g031-alarm-noise-reduction.md` (~360 行, 13 项决策, 4 轮迭代).
+
+### 4 阶段拆分 (~5 天)
+
+| 阶段 | 内容 |
+|---|---|
+| A.1 schema | 新表 `alarm_noise_rules` + `alarm_maintenance_windows` + `alarms` 加 6 列 + `health_score_history` 加 `denoise_enabled` |
+| A.2 时序 | `alarm_events` TimescaleDB hypertable + 3 处写入钩 (occurred / cleared / handled) |
+| A.3 引擎 | `noise_engine.py` 6 规则判定 + 10s TTL 规则缓存 + `evaluate / apply_to_alarm / reevaluate_for_rule` |
+| A.4 入库钩 | `batch_report_alarms` + `parameter_alarm_service` 入库瞬间调 `apply_to_alarm` 打标 |
+| B.1 CRUD | 8 endpoint (列表 / 详情 / 增删改 / preview / affected-alarms / maintenance-window) + R5 reactor 触发 + correlation 校验 |
+| B.2 反抑 | scheduler 每 1 min 扫窗口刚过期的 maintenance rule, 把它抑制的 active 告警 suppressed_by 清空 + affects_health 恢复 |
+| B.3 健康度联动 | `health_calculator` query 加 `affects_health=true` 过滤 + scheduler 写 history 时填 `denoise_enabled=true` |
+| C.1 顶部 Tab | AlarmRuleTemplates.vue 加水平 Tab 切换 (规则模板 \| 降噪规则) |
+| C.2 新页 | AlarmNoiseRules.vue (新, 1300 行) — 列表 + 6 类编辑器 + 抽屉式说明 + 预览 + 命中明细 |
+| C.3 告警列表改造 | AlarmsRealtime.vue 顶部加 3 Tab (未屏蔽 / 全部 / 已屏蔽) + 后端 `?suppress=hidden\|only` 过滤 + 已抑制行灰化 + 根因链 + 6 类彩色标签 |
+
+### 关键设计 (3 处取舍)
+
+#### 1. 入库时打标 (snapshot) vs 入库前拦截 vs 查询时实时算
+
+用户选 **入库后打标** —— 留全审计 + 用户可"查看全部"反查 + 健康度算分按 `affects_health` 冗余列 query 零侵入.
+
+#### 2. 规则变更生效 — 当前 vs 历史
+
+| 维度 | 行为 |
+|---|---|
+| 当前发生的告警 | R5 reactor 异步扫所有 `status='pending'` 告警, 数秒内重新打标, 健康度下次 5min 周期立即反映 |
+| 历史 `health_score_history` | **不重算** —— 历史是"那一刻的事实", 启用降噪不回溯改写. 前端时序图 (后期落地) 加竖线标"降噪启用时刻" 防误读 |
+
+#### 3. scope 颗粒度 (C 修订)
+
+原设计 4 级 (global/project/system/device), 用户反馈"单项目部署, 全局和项目同级 + 设备级不需要" → 简化为 **2 级 global + system**.
+silence (设备静默) 通过 system scope + alarm_codes 白名单组合实现, 不影响功能.
+
+### 数据模型
+
+```sql
+-- 降噪规则主表
+CREATE TABLE alarm_noise_rules (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    rule_type VARCHAR(16) NOT NULL,
+        -- 'flapping' | 'storm' | 'maintenance' | 'silence' | 'correlation' | 'rate_limit'
+    scope_type VARCHAR(16) NOT NULL DEFAULT 'global',  -- 'global' | 'system' (C 修订收口)
+    scope_id INTEGER,
+    alarm_codes JSONB DEFAULT '[]'::jsonb,
+    driver_version_id INTEGER REFERENCES driver_versions(id) ON DELETE SET NULL,
+    params JSONB NOT NULL DEFAULT '{}'::jsonb,
+    exclude_from_health BOOLEAN NOT NULL DEFAULT TRUE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    priority INTEGER NOT NULL DEFAULT 100,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ  -- soft delete
+);
+-- 索引: rule_type+enabled (活跃规则查询) + scope (R5 reactor scope 筛选)
+
+-- 维护窗口子表 (V1 一对一; V2 可扩周期性)
+CREATE TABLE alarm_maintenance_windows (
+    id SERIAL PRIMARY KEY,
+    rule_id INTEGER NOT NULL REFERENCES alarm_noise_rules(id) ON DELETE CASCADE,
+    start_at TIMESTAMPTZ NOT NULL,
+    end_at TIMESTAMPTZ NOT NULL,
+    note TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- alarms 加 6 列
+ALTER TABLE alarms
+    ADD COLUMN suppressed_by INTEGER REFERENCES alarm_noise_rules(id) ON DELETE SET NULL,
+    ADD COLUMN suppressed_reason VARCHAR(16),  -- 同 rule_type 枚举
+    ADD COLUMN suppressed_at TIMESTAMPTZ,
+    ADD COLUMN correlation_root INTEGER REFERENCES alarms(id) ON DELETE SET NULL,
+    ADD COLUMN suppressed_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN affects_health BOOLEAN NOT NULL DEFAULT TRUE;
+-- idx_alarms_visible (status, suppressed_by) WHERE suppressed_by IS NULL — 用户视图主索引
+
+-- alarm_events 时序流水 (R4: 真翻转检测)
+CREATE TABLE alarm_events (
+    id BIGSERIAL,
+    alarm_id INTEGER NOT NULL REFERENCES alarms(id) ON DELETE CASCADE,
+    device_id INTEGER NOT NULL,
+    alarm_code VARCHAR(20) NOT NULL,
+    event_type VARCHAR(16) NOT NULL,  -- 'occurred' | 'cleared' | 'handled' | 'reopened'
+    occurred_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (id, occurred_at)
+);
+SELECT create_hypertable('alarm_events', 'occurred_at', chunk_time_interval => '7 days');
+
+-- health_score_history 加 denoise_enabled (R3: 防误读 marker)
+ALTER TABLE health_score_history ADD COLUMN denoise_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+```
+
+### 6 规则判定 (noise_engine.py)
+
+| 规则 | 判定算法 | 性能 |
+|---|---|---|
+| **flapping** | 近 `window_sec` 内查 `alarm_events` 同 (device, code) 的 `occurred ↔ cleared` 翻转次数 ≥ `flip_threshold` | hypertable 时间段查 |
+| **storm** | 近 `window_sec` 内 `alarms` 同 (system, code) `COUNT(*) ≥ count_threshold` (首条放行) | partial index 上 COUNT |
+| **maintenance** | `alarm_maintenance_windows` 命中 (`start_at <= NOW() <= end_at`) | 索引扫 |
+| **silence** | `params.absolute_until > NOW()` OR daily window 含当前时间 | 内存判断 |
+| **correlation** | `device.parent_id` 不空 + 父设备有 `rule.alarm_codes` 名单内的 active 告警 | 1 次父告警 query |
+| **rate_limit** | `alarm.alarm_times >= count_threshold` (V1 占位, V1.1 接推送通道时生效) | 当前不触发 |
+
+多规则命中按 `priority` 升序 (数字小 = 高优) 取首条, 命中后写入 `alarm.suppressed_by/_reason/_at` + `correlation_root` (仅 correlation).
+
+规则列表 **10s TTL 内存缓存**, 规则变更后 `invalidate_cache()` 强制重读. 规则数预期 < 100,
+每次 `evaluate(alarm)` 平均 1 次 lookup + 至多 1 次 COUNT/查询.
+
+### R5 reactor (规则变更 → 重算 active 告警)
+
+`reevaluate_for_rule(rule_id)` 跑 status='pending' 全量告警:
+- 对每条 alarm 重跑 `evaluate()`, diff 比对 `(suppressed_by, suppressed_reason)` 是否变化
+- 变化则 UPDATE alarms 字段 + 同步 affects_health + correlation_root
+- 实测 11 条 active 告警 ~5ms 内完成
+
+触发点: `POST/PATCH/DELETE /api/alarm-noise-rules` 在成功响应后 `scheduler.add_job(reevaluate_for_rule, args=[rid], run_date=now+1s)` 异步触发 (不阻塞 API).
+
+### R2 反抑 scheduler (维护窗口结束自动恢复)
+
+```python
+# __init__.py _maybe_start_scheduler 内
+@scheduler.scheduled_job('interval', minutes=1, id='g031_noise_window_release')
+def _job_release_expired_maintenance():
+    # 找窗口刚过期 (< 5 min 内)
+    expired = AlarmMaintenanceWindow.query.filter(
+        AlarmMaintenanceWindow.end_at < now,
+        AlarmMaintenanceWindow.end_at > now - timedelta(minutes=5),
+    ).all()
+    # 对应规则抑制的 active 告警 UPDATE: suppressed_by=NULL + affects_health=True
+```
+
+复用 G-027 health_score scheduler 同体系 (文件锁 `/tmp/netflex-scheduler.lock` 防多 worker 重复).
+
+### C UI 关键设计
+
+#### 顶部 Tab (AlarmRuleTemplates.vue)
+
+不动现有 templates 内容, 加 4 行 HTML + 1 个 ref + 几行 CSS 就能切换:
+
+```html
+<div class="g031-top-tabs">
+  <button :class="['g031-tab', { active: topTab === 'templates' }]" @click="topTab='templates'">规则模板</button>
+  <button :class="['g031-tab', { active: topTab === 'noise' }]" @click="topTab='noise'">降噪规则</button>
+</div>
+<AlarmNoiseRules v-if="topTab === 'noise'" />
+<div v-show="topTab === 'templates'" class="layout">原内容</div>
+```
+
+#### 抽屉式说明 (跟 HealthRules.vue 一致, C 第 1 次修订)
+
+工具栏右侧"降噪规则说明"按钮 → 540px 右侧抽屉 (`<Teleport to="body">` + `.doc-mask` + `.doc-drawer`), h4 紫色左 border + `doc-table` 浅灰头 + `doc-intro` 蓝色淡底 — 全套类名跟 HealthRules 对齐.
+
+内容 8 节: 总览 / 为什么需要降噪 / 6 种降噪方式 / 作用范围 / 与健康度关系 / 变更生效时间 / 维护窗口恢复 / 被屏蔽告警在哪查 / 实际操作建议.
+
+#### 告警码白名单数据源 (C 第 2 次修订, 用户关键反馈)
+
+**原方案**: 拉 `/api/alarm-codes` 全局静态字典 → **错** — 字典是 Sprint 1 种子 30 条数字码 (1-41), 跟当前驱动 (`V_GJZT_*` / `MNB_*`) 不对齐, 自定义参数告警也漏掉.
+
+**修订**: 加 `GET /api/alarm-noise-rules/applicable-codes?scope_type=global|system&scope_id=X` —— 数据源 `System.alarm_template_id → AlarmRuleTemplateItem`:
+- 全局 = 所有挂模板的系统 union
+- 系统级 = 该系统模板内的 alarm_code 集合
+- 自动包含事件告警 + 自定义参数告警
+- 名称从 `DriverAlarmCode` 反查 (跟实际驱动版本对齐)
+- 下拉项右侧附"事件 / 参数 / 事件+参数" trigger_type 标签
+
+#### active driver_version 过滤 (C 第 3 次修订)
+
+排查发现下拉显示了 `V_ZBB` (信道机驻波比参数告警), 但用户在告警规则模板页看不到. 根因:
+- `V_ZBB` 配在 `driver_version_id=2` (udp_channel_machine v1.0.0)
+- 当前 active 是 `driver_version_id=14` (V1.0.2, 通过 driver_targets)
+- AlarmRuleTemplates UI 正确过滤了非 active 版本, 但我的 applicable-codes 漏过滤
+
+修订 `applicable-codes` 加 active driver_version 过滤:
+```python
+active_vids = {dt.applied_version_id for dt in DriverTarget.query.filter(...)}
+items_q = items_q.filter(or_(
+    AlarmRuleTemplateItem.driver_version_id.is_(None),
+    AlarmRuleTemplateItem.driver_version_id.in_(active_vids),
+))
+```
+
+同时 hard-delete `alarm_rule_template_items` 表里 `id=7` 这条历史残留 (V_ZBB on v=2).
+
+#### 告警列表 3 Tab (AlarmsRealtime.vue, C.3)
+
+`?suppress=hidden|only` 后端过滤:
+- `hidden` (默认 Tab "未屏蔽"): `WHERE suppressed_by IS NULL`
+- `only` (Tab "已屏蔽"): `WHERE suppressed_by IS NOT NULL`
+- absent (Tab "全部"): 无过滤
+
+UI 视觉:
+- 行级 `row-suppressed` class: `opacity: 0.55` + 浅灰底
+- 等级 cell 后加 6 种彩色标签 (抖动/风暴/维护/静默/关联/限频)
+- correlation 行额外显示 `-> #根因 ID`
+- 标签 `title` 显示"来自降噪规则 #ID"
+
+### 风险与待解决
+
+| 项 | 状态 | 后续 |
+|---|---|---|
+| C.4 健康度时序图加 "降噪启用" marker line | **推迟** | HealthRules.vue 中未发现 echarts 时序图组件, 可能在大屏 (`OverviewRealtimePanel`, 另一对话在改, 暂不动). DB 列 `denoise_enabled` 已就绪, 待图表组件落地时直接读 |
+| `rate_limit` 真生效 | **占位** | V1 占位返 False (`alarm_times >= K` 检查没意义因 batch_report 已折叠累加). V1.1 与推送通道对接时, 在 push hook 读规则阈值决定推不推 |
+| 周期性维护窗口 (每周三 23:00-01:00) | V2 | 当前 maintenance window 是一次性 |
+| 多命中 audit log | V1.1 | 目前多规则命中只记首条 (priority 顺序), 其他命中规则不记录 |
+| `alarm_codes` 全局字典 (Sprint 1 30 条种子) | **历史遗留** | C 修订后无 UI 调用, 但 alarms.py / export.py 仍 4 处用做 fallback name lookup. 不删 (兼容), 不维护 (新告警码全走 DriverAlarmCode 路径) |
+| AlarmsHistory.vue 加同样 3 Tab | **未做** | 历史告警通常希望看到全部, 没强烈降噪诉求. 用户反馈后再加 |
+
+### 修改文件
+
+#### platform repo (Netflex)
+
+| Type | Path | 说明 |
+|------|------|------|
+| M | `app/__init__.py` | A.1 schema migrations (4 表/列) + A.2 alarm_events hypertable + B.2 反抑 scheduler + B.3 denoise_enabled 写入 |
+| M | `app/models/__init__.py` | 加 AlarmNoiseRule / AlarmMaintenanceWindow / AlarmEvent import 到 `__all__` (避免 SQLAlchemy FK 字符串引用未注册报 NoReferencedTableError) |
+| M | `app/models/alarm.py` | Alarm 加 6 列 (suppressed_by/_reason/_at/correlation_root/suppressed_count/affects_health) + AlarmEvent 类 + to_dict 同步 |
+| N | `app/models/alarm_noise.py` | AlarmNoiseRule + AlarmMaintenanceWindow 模型 + RULE_TYPES/SCOPE_TYPES 枚举 |
+| M | `app/models/health.py` | HealthScoreHistory 加 denoise_enabled 列 |
+| M | `app/routes/__init__.py` | 注册 alarm_noise blueprint |
+| M | `app/routes/alarms.py` | A.2 三处事件流写入钩 (insert→occurred / 恢复→cleared / handle→handled) + A.4 入库时 noise_engine.apply_to_alarm + C.3 list_alarms 加 `?suppress=hidden\|only` 过滤 |
+| N | `app/routes/alarm_noise.py` | 8 endpoint CRUD + R5 reactor 触发 + correlation 校验 + applicable-codes (C 修订 + active version 过滤) |
+| N | `app/services/noise_engine.py` | 6 规则判定 + 10s TTL 缓存 + evaluate / apply_to_alarm / reevaluate_for_rule |
+| M | `app/services/parameter_alarm_service.py` | 参数告警入库时同步调 noise_engine.apply_to_alarm |
+| M | `app/services/health_calculator.py` | open_alarms query 加 `Alarm.affects_health.is_(True)` 过滤 (降噪命中告警不算分) |
+| N | `frontend/src/views/AlarmNoiseRules.vue` | 全新页 (~1300 行): 列表 + 6 类编辑器 + 抽屉式说明 + 预览 + 命中明细 + 告警码多选 + 系统下拉 + 健康度联动开关 |
+| M | `frontend/src/views/AlarmRuleTemplates.vue` | 顶部加水平 Tab 切换 (规则模板 \| 降噪规则) |
+| M | `frontend/src/views/AlarmsRealtime.vue` | 顶部加 3 Tab (未屏蔽 / 全部 / 已屏蔽) + 已抑制行灰化 + 6 类彩色标签 + 根因链 |
+
+#### 服务器其它
+
+| 操作 | 说明 |
+|---|---|
+| `DELETE FROM alarm_rule_template_items WHERE id=7` | 清 V_ZBB 历史残留 (配在 driver_version_id=2 即 udp_channel_machine v1.0.0, 早已被 V1.0.2 取代) |
+
+### e2e 验证清单 (全部通过)
+
+| 项 | 结果 |
+|---|---|
+| A.1 schema | alarm_noise_rules / alarm_maintenance_windows / 6 cols / denoise_enabled / 6 indexes 全部 psql `\d` 验证 |
+| A.2 事件流 | POST /api/alarms/batch (alarm_value=1) → alarm_events 写 occurred; alarm_value=0 → 写 cleared; POST /api/alarms/`<id>`/handle → 写 handled, 3 个 hook 全部 e2e |
+| A.3 noise_engine | 6 规则各 1 正 1 反例 + priority 优先级 + apply_to_alarm 字段写入 + reevaluate_for_rule 启停后正确恢复, 共 7/7 smoke pass |
+| A.4 入库钩 | silence 规则覆盖 V_E2E_A4 → POST /api/alarms/batch 立即 suppressed_by 填好, affects_health=false |
+| B.1 CRUD | 8 endpoint e2e: POST (含 correlation 空 alarm_codes 校验 400) / GET list (含 hit_count_7d) / GET detail (含 maintenance_windows) / PATCH / DELETE (soft) / preview / affected-alarms / maintenance-window |
+| B.2 反抑 | maintenance 窗口设 [now-1s, now+2s], 创建 alarm 在窗口内 suppressed; 3s 后 scheduler 扫描, 告警 suppressed_by → NULL, affects_health → True |
+| B.3 健康度联动 | 启用降噪规则前后 health_score 有台阶变化, health_score_history 新行 denoise_enabled=true |
+| C 数据源 | `/api/alarm-noise-rules/applicable-codes` global → 10 条 active driver_version 的告警码, V_ZBB 已不出现 |
+
+### 部署
+
+`make deploy` (frontend build + 容器 recreate) 共 6 次, smoke 全通 (area.py SHA 一致 + beacons API 200 + app create OK).
+
+### 关联
+
+- 设计 plan: `~/.claude/plans/g031-alarm-noise-reduction.md`
+- 用户说明文案草稿 (已嵌入 AlarmNoiseRules.vue 抽屉): `d:/tmp/g031_a1/user_doc_noise_rules.md`
+- 依赖 G-027 (告警链路复活) + G-028 (告警规则模板) + G-029 (健康度白名单)

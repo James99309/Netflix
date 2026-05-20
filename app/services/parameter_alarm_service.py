@@ -119,6 +119,13 @@ def trigger_parameter_alarms_for_project(project_id: int) -> Dict[str, int]:
                     created_at=datetime.now(timezone.utc),
                 )
                 db.session.add(alarm)
+                db.session.flush()
+                # G-031 A.4: noise engine (局部 import 避循环)
+                try:
+                    from app.services.noise_engine import apply_to_alarm as _g031_apply
+                    _g031_apply(alarm)
+                except Exception as _e:
+                    pass
                 triggered += 1
 
     if triggered > 0:

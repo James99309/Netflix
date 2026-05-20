@@ -24,7 +24,20 @@
       </div>
     </div>
 
-    <div class="layout">
+    <!-- G-031: 顶部 Tab 切换 -->
+    <div class="g031-top-tabs">
+      <button :class="['g031-tab', { active: topTab === 'templates' }]" @click="topTab = 'templates'">
+        规则模板
+      </button>
+      <button :class="['g031-tab', { active: topTab === 'noise' }]" @click="topTab = 'noise'">
+        降噪规则
+      </button>
+    </div>
+
+    <!-- G-031: 降噪规则 Tab 内容 -->
+    <AlarmNoiseRules v-if="topTab === 'noise'" />
+
+    <div v-show="topTab === 'templates'" class="layout">
       <!-- 左: 模板列表 -->
       <aside class="tpl-list">
         <div class="tpl-list-head">
@@ -483,8 +496,12 @@ import { useAuthStore } from '../stores/auth'
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import NfToast from '../components/NfToast.vue'
+import AlarmNoiseRules from './AlarmNoiseRules.vue'  // G-031 (2026-05-20)
 
 const auth = useAuthStore()
+
+// G-031: 顶部 Tab 切换 规则模板 vs 降噪规则
+const topTab = ref('templates')
 
 // G-028 fix: 多选用 inline template 写, 避免 h() 渲染 + onMounted document listener 时序坑
 const multiPanelOpen = ref(false)
@@ -966,4 +983,30 @@ onMounted(async () => {
 .multi-opt:hover { background: var(--surface); }
 .multi-opt.active { background: var(--accent-bg); color: var(--accent); }
 .ms-check { width: 14px; font-weight: bold; }
+
+/* G-031: 顶部 Tab 切换 */
+.g031-top-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-light);
+  margin-bottom: 12px;
+}
+.g031-tab {
+  padding: 10px 18px;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--text-3);
+  background: none;
+  border: none;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  transition: color 0.15s;
+}
+.g031-tab:hover { color: var(--text-2); }
+.g031-tab.active {
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
 </style>

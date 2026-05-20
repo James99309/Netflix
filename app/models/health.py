@@ -55,6 +55,8 @@ class HealthScoreHistory(db.Model):
     score = db.Column(db.Numeric(5, 2), nullable=False)
     rule_set_version = db.Column(db.Integer, nullable=False)
     breakdown = db.Column(db.JSON, nullable=True)
+    # G-031 (2026-05-20): 标记是否按降噪算分
+    denoise_enabled = db.Column(db.Boolean, nullable=False, default=False)
 
     def to_dict(self):
         return {
@@ -64,6 +66,7 @@ class HealthScoreHistory(db.Model):
             'score': float(self.score) if self.score is not None else None,
             'rule_set_version': self.rule_set_version,
             'breakdown': self.breakdown or {},
+            'denoise_enabled': bool(self.denoise_enabled),
         }
 
 

@@ -57,6 +57,14 @@
       <button class="btn-link" @click="resetFilters">重置</button>
     </div>
 
+    <!-- G-031: 抑制 Tab -->
+    <div class="g031-suppress-tabs">
+      <button :class="['g031-stab', { active: suppressTab === 'hidden' }]" @click="switchSuppressTab('hidden')">未屏蔽</button>
+      <button :class="['g031-stab', { active: suppressTab === 'all' }]" @click="switchSuppressTab('all')">全部</button>
+      <button :class="['g031-stab', { active: suppressTab === 'only' }]" @click="switchSuppressTab('only')">已屏蔽</button>
+      <span v-if="suppressTab !== 'hidden'" class="g031-stab-hint">已屏蔽告警来自降噪规则, 默认不参与健康度算分</span>
+    </div>
+
     <!-- Data Table -->
     <div class="data-table">
       <div class="table-header">
@@ -74,10 +82,17 @@
       </div>
 
       <template v-if="alarms.length > 0">
-        <div v-for="a in alarms" :key="a.id" class="table-row">
+        <div v-for="a in alarms" :key="a.id" :class="['table-row', { 'row-suppressed': a.suppressed_by }]">
           <div class="table-cell">
             <span class="level-badge" :style="alarmLevelStyle(a.level)">
               {{ alarmLevelLabel(a.level) }}
+            </span>
+            <!-- G-031: 抑制标签 + 根因链 -->
+            <span v-if="a.suppressed_by" :class="['suppress-tag', 'sr-' + a.suppressed_reason]" :title="'来自降噪规则 #' + a.suppressed_by">
+              {{ suppressReasonLabel(a.suppressed_reason) }}
+            </span>
+            <span v-if="a.correlation_root" class="corr-link" :title="'根因告警'">
+              -&gt; #{{ a.correlation_root }}
             </span>
           </div>
           <div class="table-cell name-col">{{ a.product_name || '—' }}</div>
@@ -164,6 +179,23 @@ const projectStore = useProjectStore()
 const alarms = ref([])
 const total = ref(0)
 const page = ref(1)
+// G-031: 抑制 Tab (hidden=未屏蔽 / all=全部 / only=已屏蔽)
+const suppressTab = ref('hidden')
+function switchSuppressTab(v) {
+  suppressTab.value = v
+  page.value = 1
+  loadAlarms()
+}
+function suppressReasonLabel(r) {
+  return {
+    flapping: '抖动',
+    storm: '风暴',
+    maintenance: '维护',
+    silence: '静默',
+    correlation: '关联',
+    rate_limit: '限频',
+  }[r] || r
+}
 const pageSize = ref(20)
 const loading = ref(false)
 const stats = ref({ pending: 0, handled: 0, last_24h: 0 })
@@ -194,6 +226,9 @@ async function loadAlarms() {
     if (filters.since) params.set('since', new Date(filters.since).toISOString())
     if (filters.until) params.set('until', new Date(filters.until).toISOString())
     if (projectStore.currentProjectId) params.set('project_id', projectStore.currentProjectId)
+    // G-031: 抑制筛选 (默认隐藏被抑制告警)
+    if (suppressTab.value === 'hidden') params.set('suppress', 'hidden')
+    else if (suppressTab.value === 'only') params.set('suppress', 'only')
 
     const data = await api.get(`/api/alarms?${params.toString()}`)
     alarms.value = data.items || []
@@ -492,4 +527,62 @@ onMounted(loadAll)
 .page-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
 .page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .page-info { font-size: 13px; color: var(--text-2); }
+
+/* G-031: 抑制 Tab */
+.g031-suppress-tabs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-light);
+  margin-bottom: 8px;
+}
+.g031-stab {
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--text-3);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.g031-stab:hover { color: var(--text-2); }
+.g031-stab.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+.g031-stab-hint {
+  margin-left: 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.table-row.row-suppressed {
+  opacity: 0.55;
+  background: var(--surface-2);
+}
+.suppress-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 10px;
+  border-radius: 3px;
+  background: #e5e7eb;
+  color: #6b7280;
+  cursor: help;
+}
+.suppress-tag.sr-flapping    { background: #e0e7ff; color: #4338ca; }
+.suppress-tag.sr-storm       { background: #fee2e2; color: #b91c1c; }
+.suppress-tag.sr-maintenance { background: #fef3c7; color: #b45309; }
+.suppress-tag.sr-silence     { background: #f3e8ff; color: #7e22ce; }
+.suppress-tag.sr-correlation { background: #ccfbf1; color: #0f766e; }
+.suppress-tag.sr-rate_limit  { background: #fce7f3; color: #be185d; }
+.corr-link {
+  display: inline-block;
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: help;
+  font-variant-numeric: tabular-nums;
+}
 </style>

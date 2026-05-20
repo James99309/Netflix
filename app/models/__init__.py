@@ -9,7 +9,7 @@ from app.models.patrol import (
 )
 from app.models.user import User
 from app.models.service_account import ServiceAccount
-from app.models.alarm import AlarmCode, Alarm, AlarmRule, AlarmRuleTemplate, AlarmRuleTemplateItem
+from app.models.alarm import AlarmCode, Alarm, AlarmEvent, AlarmRule, AlarmRuleTemplate, AlarmRuleTemplateItem  # G-031: +AlarmEvent
 from app.models.workorder import (
     WorkOrder, WorkOrderAlarmItem, WorkOrderMaintenanceItem, WorkOrderHistory,
 )
@@ -29,13 +29,14 @@ from app.models.icon_category import IconCategory
 from app.models.icon_asset import IconAsset
 from app.models.building_marker import BuildingMarker
 from app.models.health import HealthRuleSet, HealthScoreHistory, DeviceTelemetryTs  # Sprint 1
+from app.models.alarm_noise import AlarmNoiseRule, AlarmMaintenanceWindow  # G-031
 
 __all__ = [
     "Area", "Floor", "WorkUnit", "Project", "System", "Department",
     "Personnel", "ProductType", "Device",
     "DeviceBinding", "DeviceParamValue", "PatrolCheckpoint", "PatrolRoute",
     "PatrolRoutePoint", "PatrolPlan", "PatrolTask", "PatrolCheckin", "PatrolException",
-    "User", "ServiceAccount", "AlarmCode", "Alarm", "AlarmRule",
+    "User", "ServiceAccount", "AlarmCode", "Alarm", "AlarmEvent", "AlarmRule",
     "AlarmRuleTemplate", "AlarmRuleTemplateItem",
     "WorkOrder", "WorkOrderAlarmItem", "WorkOrderMaintenanceItem", "WorkOrderHistory",
     "Notification", "Recording", "TalkieReport",
@@ -47,4 +48,5 @@ __all__ = [
     "GatewayStatusConfig",
     "Role", "Permission", "RolePermission", "UserRole",
     "IconCategory", "IconAsset", "BuildingMarker",
+    "AlarmNoiseRule", "AlarmMaintenanceWindow",
 ]

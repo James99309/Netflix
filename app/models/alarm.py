@@ -58,6 +58,22 @@ class Alarm(db.Model):
     handled_at = db.Column(db.DateTime)
     handle_note = db.Column(db.Text)
 
+    # G-031 (2026-05-20): 告警降噪字段 6 列
+    suppressed_by = db.Column(
+        db.Integer,
+        db.ForeignKey('alarm_noise_rules.id', ondelete='SET NULL'),
+        nullable=True,
+    )
+    suppressed_reason = db.Column(db.String(16), nullable=True)
+    suppressed_at = db.Column(db.DateTime, nullable=True)
+    correlation_root = db.Column(
+        db.Integer,
+        db.ForeignKey('alarms.id', ondelete='SET NULL'),
+        nullable=True,
+    )
+    suppressed_count = db.Column(db.Integer, nullable=False, default=0)
+    affects_health = db.Column(db.Boolean, nullable=False, default=True)
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime,
                            default=lambda: datetime.now(timezone.utc),
@@ -83,6 +99,12 @@ class Alarm(db.Model):
             'handled_at': self.handled_at.isoformat() if self.handled_at else None,
             'handled_by': self.handled_by,
             'handle_note': self.handle_note,
+            'suppressed_by': self.suppressed_by,
+            'suppressed_reason': self.suppressed_reason,
+            'suppressed_at': self.suppressed_at.isoformat() if self.suppressed_at else None,
+            'correlation_root': self.correlation_root,
+            'suppressed_count': self.suppressed_count or 0,
+            'affects_health': bool(self.affects_health),
         }
         if device_map and self.device_id in device_map:
             dev = device_map[self.device_id]
@@ -99,6 +121,35 @@ class Alarm(db.Model):
         if code_map and self.alarm_type in code_map:
             d['level'] = code_map[self.alarm_type].level
         return d
+
+
+class AlarmEvent(db.Model):
+    # G-031 (2026-05-20): TimescaleDB hypertable for alarm event time-series.
+    # Used by flapping detection: count occurred<->cleared flips per (device, code) in window.
+    # Write hooks (3 places): routes/alarms.py batch_report_alarms + handle_alarm.
+    __tablename__ = 'alarm_events'
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    occurred_at = db.Column(db.DateTime(timezone=True), nullable=False, primary_key=True)
+    alarm_id = db.Column(
+        db.Integer,
+        db.ForeignKey('alarms.id', ondelete='CASCADE'),
+        nullable=False,
+    )
+    device_id = db.Column(db.Integer, nullable=False)
+    alarm_code = db.Column(db.String(20), nullable=False)
+    event_type = db.Column(db.String(16), nullable=False)
+    # 'occurred' | 'cleared' | 'handled' | 'reopened'
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'alarm_id': self.alarm_id,
+            'device_id': self.device_id,
+            'alarm_code': self.alarm_code,
+            'event_type': self.event_type,
+            'occurred_at': self.occurred_at.isoformat() if self.occurred_at else None,
+        }
 
 
 class AlarmRule(db.Model):

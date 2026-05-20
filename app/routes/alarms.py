@@ -6,7 +6,7 @@ from flask_jwt_extended import get_jwt_identity
 from sqlalchemy import text
 
 from app.extensions import db
-from app.models import Alarm, AlarmCode, Device, User
+from app.models import Alarm, AlarmCode, AlarmEvent, Device, User  # G-031 A.2
 from app.models.alarm import AlarmRuleTemplateItem
 from app.models.device import ProductType
 from app.models.org import System
@@ -160,6 +160,13 @@ def list_alarms():
         q = q.filter(Alarm.created_at >= request.args['since'])
     if request.args.get('until'):
         q = q.filter(Alarm.created_at <= request.args['until'])
+
+    # G-031 C.3: 抑制过滤
+    suppress = request.args.get('suppress')
+    if suppress == 'hidden':
+        q = q.filter(Alarm.suppressed_by.is_(None))
+    elif suppress == 'only':
+        q = q.filter(Alarm.suppressed_by.isnot(None))
 
     page = max(int(request.args.get('page', 1)), 1)
     page_size = min(max(int(request.args.get('page_size', 20)), 1), 200)
@@ -405,6 +412,20 @@ def batch_report_alarms():
             _snapshot_location(alarm, device_id)
             db.session.add(alarm)
             db.session.flush()
+            # G-031 A.4: noise engine -> suppressed_by/_reason/_at/affects_health/correlation_root
+            try:
+                from app.services.noise_engine import apply_to_alarm as _g031_apply
+                _g031_apply(alarm)
+            except Exception as _e:
+                logger.warning('G-031 noise_engine apply failed (alarm=%s): %s', alarm.id, _e)
+            # G-031 A.2: event-stream occurred
+            db.session.add(AlarmEvent(
+                alarm_id=alarm.id,
+                device_id=device_id,
+                alarm_code=alarm_type,
+                event_type='occurred',
+                occurred_at=alarm.created_at or datetime.now(timezone.utc),
+            ))
             dev = Device.query.get(device_id)
             dev_name = dev.name if dev else f'设备{device_id}'
             notify_admins('alarm', f'新告警：{alarm_name}',
@@ -435,6 +456,14 @@ def batch_report_alarms():
             existing.status = 'handled'
             existing.handle_note = '设备上报恢复'
             existing.updated_at = datetime.now(timezone.utc)
+            # G-031 A.2: event-stream cleared
+            db.session.add(AlarmEvent(
+                alarm_id=existing.id,
+                device_id=device_id,
+                alarm_code=alarm_type,
+                event_type='cleared',
+                occurred_at=datetime.now(timezone.utc),
+            ))
             result['cleared'] += 1
 
         else:
@@ -465,6 +494,14 @@ def handle_alarm(aid):
     if target == 'handled':
         alarm.handled_at = datetime.now(timezone.utc)
         alarm.handle_note = data.get('note', '')
+        # G-031 A.2: event-stream handled
+        db.session.add(AlarmEvent(
+            alarm_id=alarm.id,
+            device_id=alarm.device_id,
+            alarm_code=alarm.alarm_type,
+            event_type='handled',
+            occurred_at=alarm.handled_at,
+        ))
     else:
         # claim: mark who is processing, keep handled_at empty until closed
         alarm.handle_note = data.get('note', '') or alarm.handle_note
