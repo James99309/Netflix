@@ -196,6 +196,28 @@ def _auto_migrate():
         except Exception:
             db.session.rollback()
 
+        # Sprint F2 (2026-05-21): 信道机降级事件接收表
+        try:
+            db.session.execute(text('''
+                CREATE TABLE IF NOT EXISTS channel_machine_health_events (
+                    id SERIAL PRIMARY KEY,
+                    driver_name VARCHAR(64) NOT NULL,
+                    channel_machine_sn VARCHAR(64),
+                    state VARCHAR(16) NOT NULL,
+                    sample_total INT,
+                    sample_zero_speaker INT,
+                    detected_at TIMESTAMP,
+                    received_at TIMESTAMP NOT NULL DEFAULT now()
+                )
+            '''))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_cmhe_driver_name ON channel_machine_health_events(driver_name)'))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_cmhe_sn ON channel_machine_health_events(channel_machine_sn)'))
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_cmhe_received_at ON channel_machine_health_events(received_at DESC)'))
+            db.session.commit()
+            print('[migrate] channel_machine_health_events table ready (Sprint F2)')
+        except Exception:
+            db.session.rollback()
+
         # Sprint 2.3 Q123: 删 test转正1 测试数据 + product_types 去重 + partial unique index
         try:
             # Q1: 软删 test转正1 (id=10840) — 用户单判 测试数据清掉

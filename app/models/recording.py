@@ -65,7 +65,25 @@ class Recording(db.Model):
     # Sprint C (2026-05-21): 信道机 FK relationship (单向, 不反查避免 backref 冲突)
     channel_machine = db.relationship('Device', foreign_keys=[channel_machine_id])
 
-    CALL_TYPE_LABELS = {0: '全呼', 1: '私呼', 2: '组呼'}
+    # Sprint E (2026-05-21): driver byte[18] 单字段不能决定呼叫类型.
+    # 3 通 PTT 实测: 全呼 (call_type=0, receiver=0xFFFFFF), 个呼 (call_type=3, receiver=对讲机 ID),
+    # 组呼 (call_type=0, receiver=组 ID). CALL_TYPE_LABELS 老字典作废, 改派生.
+    BROADCAST_RECEIVER_ID = 16777215  # 0xFFFFFF, DMR 协议广播地址
+    CALL_TYPE_LABELS = {0: '全呼', 1: '私呼', 2: '组呼'}  # 兼容旧 raw 字典, 不再用
+
+    @classmethod
+    def derive_call_kind(cls, call_type, receiver_talkie_id):
+        """派生业务语义 (全呼/私呼/组呼).
+
+        优先级: receiver=0xFFFFFF → 全呼; raw call_type=3 → 私呼; 其他 → 组呼.
+        """
+        if receiver_talkie_id == cls.BROADCAST_RECEIVER_ID:
+            return '全呼'
+        if call_type == 3:
+            return '私呼'
+        if call_type == 0:
+            return '组呼'
+        return f'未知 (raw={call_type})'
 
     def to_dict(self, device_map=None, personnel_map=None,
                 dept_map=None, channel_machine_map=None,
@@ -78,7 +96,8 @@ class Recording(db.Model):
             'personnel_id': self.personnel_id,
             'personnel_name': None,
             'call_type': self.call_type,
-            'call_type_label': self.CALL_TYPE_LABELS.get(self.call_type, '未知'),
+            # Sprint E (2026-05-21): 派生需要 receiver, 单 raw 字段不够
+            'call_type_label': self.derive_call_kind(self.call_type, self.receiver_talkie_id),
             'duration': self.duration,
             'start_time': self.start_time.isoformat() if self.start_time else None,
             'over_time': self.over_time.isoformat() if self.over_time else None,
@@ -95,6 +114,11 @@ class Recording(db.Model):
             # Sprint C 新字段
             'speaker_talkie_id': self.speaker_talkie_id,
             'receiver_talkie_id': self.receiver_talkie_id,
+            # Sprint E (2026-05-21): 全呼 receiver 是广播 ID 0xFFFFFF, 前端不应裸显示
+            'receiver_display': (
+                '全体' if self.receiver_talkie_id == self.BROADCAST_RECEIVER_ID
+                else (str(self.receiver_talkie_id) if self.receiver_talkie_id is not None else None)
+            ),
             'communication_timeslot': self.communication_timeslot,
             'channel_machine_id': self.channel_machine_id,
             'channel_machine_code': self.channel_machine_code,
@@ -131,6 +155,7 @@ class Recording(db.Model):
                 d['receiver_personnel_id'] = r.get('personnel_id')
                 d['receiver_personnel_name'] = r.get('personnel_name')
                 d['receiver_department'] = r.get('department')
-        if freq_map and self.device_id:
-            d['frequency_mhz'] = freq_map.get(self.device_id)
+        # Sprint D-fix (2026-05-21): 频率配在信道机上, 不在主呼方对讲机上
+        if freq_map and self.channel_machine_id:
+            d['frequency_mhz'] = freq_map.get(self.channel_machine_id)
         return d

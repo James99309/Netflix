@@ -28,6 +28,7 @@ from app.models.role import Role, Permission, RolePermission, UserRole
 from app.models.icon_category import IconCategory
 from app.models.icon_asset import IconAsset
 from app.models.building_marker import BuildingMarker
+from app.models.channel_machine_health import ChannelMachineHealthEvent  # Sprint F2 (2026-05-21)
 from app.models.health import HealthRuleSet, HealthScoreHistory, DeviceTelemetryTs  # Sprint 1
 from app.models.alarm_noise import AlarmNoiseRule, AlarmMaintenanceWindow  # G-031
 

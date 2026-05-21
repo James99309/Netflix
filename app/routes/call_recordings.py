@@ -171,16 +171,19 @@ def _build_receiver_resolved_map(items):
 
 
 def _build_freq_map(items):
-    """主呼方对讲机的发射频率 (V_SXPL, MHz string) 批量查.
+    """信道机的发射频率 (V_SXPL, MHz string) 批量查.
 
-    返回 {device_id: freq_str}.
+    Sprint D-fix (2026-05-21): 频率参数 V_SXPL/V_XXPL 配在信道机 device 上,
+    不在对讲机上 — 通话经过的信道机决定频段. 用 channel_machine_id 查.
+
+    返回 {channel_machine_id: freq_str}.
     """
     from app.models.device_param_value import DeviceParamValue
-    dev_ids = {i.device_id for i in items if i.device_id}
-    if not dev_ids:
+    ch_ids = {i.channel_machine_id for i in items if i.channel_machine_id}
+    if not ch_ids:
         return {}
     rows = (DeviceParamValue.query
-            .filter(DeviceParamValue.device_id.in_(dev_ids),
+            .filter(DeviceParamValue.device_id.in_(ch_ids),
                     DeviceParamValue.param_code == 'V_SXPL')
             .all())
     return {r.device_id: r.value for r in rows if r.value}
@@ -196,9 +199,21 @@ def _build_freq_map(items):
 def list_recordings():
     q = _base_query(request.args)
 
-    call_type = request.args.get('call_type', type=int)
-    if call_type is not None:
-        q = q.filter(Recording.call_type == call_type)
+    # Sprint E (2026-05-21): 优先用 call_kind enum 派生 SQL filter,
+    # raw call_type int 保留兼容 (内部排错用)
+    call_kind = request.args.get('call_kind')
+    if call_kind == 'broadcast':
+        q = q.filter(Recording.receiver_talkie_id == Recording.BROADCAST_RECEIVER_ID)
+    elif call_kind == 'private':
+        q = q.filter(Recording.call_type == 3)
+    elif call_kind == 'group':
+        q = q.filter(Recording.call_type == 0,
+                     (Recording.receiver_talkie_id.is_(None)) |
+                     (Recording.receiver_talkie_id != Recording.BROADCAST_RECEIVER_ID))
+    else:
+        call_type = request.args.get('call_type', type=int)
+        if call_type is not None:
+            q = q.filter(Recording.call_type == call_type)
 
     device_id = request.args.get('device_id', type=int)
     if device_id is not None:

@@ -2200,3 +2200,72 @@ ECharts 复用项目已有 `echarts@6.0` + `vue-echarts@8.0` (OverviewScreen 引
 - 上一段: G-032 + G-033 通话录音模块全期落地 (2026-05-21 同日早些时候)
 - driver V1.0.3 协议: vol2 `2026-05-15 G-019.5`
 - 容器热改规则: `[[feedback_silent_class_hotpatch]]`
+
+### Sprint D-fix 频率链路改走信道机 (云端仓库)
+
+**根因**: Sprint D 时把频率参数 V_SXPL/V_XXPL 用 `_build_freq_map` 按 **对讲机 device_id** 批量查, 但 DB 实测确认这俩参数只在 **信道机 device** (id=10835 '和源信道机-中继台1号') 上有, 对讲机 device (talkie_id=2001 的 10855) 上 device_param_values 空. 业务上本来就该是"通话经过哪台信道机 → 哪个频段", 而不是对讲机自带频率. Sprint C ingest 设计时就该用 channel_machine_id 当 key, Sprint D plan 误抄了 device_id.
+
+| 文件 | 改动 |
+|---|---|
+| `app/routes/call_recordings.py` | `_build_freq_map(items)` 改用 `channel_machine_id` 集合查 V_SXPL, 返回 `{channel_machine_id: freq_str}` |
+| `app/models/recording.py` | `to_dict()` 频率 lookup 改 `freq_map.get(self.channel_machine_id)` (原 `self.device_id`) |
+
+**部署**: docker cp 两文件入 netflex-app → `docker kill --signal=HUP netflex-app` graceful reload. 验证: 第 62 行 recording (channel_machine_id=10835) to_dict 返回 frequency_mhz=`413.8375` ✅.
+
+### Sprint E callType 派生 + receiver_display 全体 (云端仓库 + 前端)
+
+**3 通 PTT 实测校准结论**: 全呼 (call_type=0, receiver=0xFFFFFF=16777215), 个呼 (call_type=3, receiver=对讲机 ID), 组呼 (call_type=0, receiver=组 ID 1-65535). 也就是 raw call_type 单字段 (全呼/组呼 都是 0) **不能决定呼叫语义**, 必须 (call_type, receiver) 联合派生, Sprint C 用单字段查表是错的. 同时全呼时 receiver 是 DMR 广播地址 0xFFFFFF, 前端裸显 16777215 没意义, 应显 "全体".
+
+| 文件 | 改动 |
+|---|---|
+| `app/models/recording.py` | 加 `BROADCAST_RECEIVER_ID = 16777215` 类常量 + `derive_call_kind(call_type, receiver_talkie_id)` classmethod (优先级: receiver=0xFFFFFF→全呼; call_type=3→私呼; call_type=0→组呼); `to_dict()` 的 `call_type_label` 改 `derive_call_kind(...)` 派生; 新增 `receiver_display` 字段 (16777215→'全体' / 其他→str(id)) |
+| `app/routes/call_recordings.py` | list filter 增 `?call_kind=broadcast/private/group` enum 派生 SQL where (broadcast→receiver=0xFFFFFF; private→call_type=3; group→call_type=0 AND receiver≠0xFFFFFF); raw `?call_type=N` int filter 保留兼容内部排错 |
+| `frontend/src/views/CallRecordings.vue` | `callTypeOpts` value 改 string enum (broadcast/private/group); `callTypeCls` 改按 label 字符串 key ({'全呼':'broadcast', ...}); 表格/抽屉 `:class="callTypeCls[r.call_type_label]"`; 表格 receiver 列裸 talkie_id 换 `r.receiver_display`; 抽屉 ID 行 `v-if r.receiver_display !== '全体'` 跳过广播 ID 显示; `loadList()` params 改 `call_kind` |
+
+**部署**: docker cp 后端 2 文件 + HUP gunicorn; 前端 dist 三方 md5 对齐 `8bec60199ebf8461365cb79fbca0f148`.
+
+### Sprint F2 信道机降级 monitor (设计 + 落地 + **当日回滚**)
+
+**设计场景**: 5/21 上午异常断电 + 手动 docker restart 后, driver JVM 起来但**没发 REINIT**, 信道机进入"降级模式" — 持续发 81 keep-alive 帧但 speaker/receiver 全 0, 34 分钟黑洞直到物理重启信道机才恢复. 业务上录音 0 生成, 用户无任何可见信号.
+
+**用户决策**: F2 全套 (网关 monitor + 云端接收 + 前端 banner) → 当日实施 → **回滚**.
+
+**落地内容** (保留代码 + 表 + 路由, 但 monitor 关闭):
+
+| 仓库 | 文件 | 状态 |
+|---|---|---|
+| 网关 | `app/models/channel_machine_health.py` (新) | 落地保留 |
+| 网关 | `app/services/channel_machine_health.py` (新, 60s 轮询 comm_log) | 落地保留 |
+| 网关 | `app/services/cloud_uplink.py` (`push_channel_machine_health` 加成员 + 模块包装) | 落地保留 |
+| 网关 | `app/models/__init__.py` (import 注册) | 落地保留 |
+| 网关 | `app/__init__.py` (ALTER channel_machine_health_event 建表 + 回滚后**注释掉 register_jobs 调用**) | monitor 已禁用 |
+| 云端 | `app/models/channel_machine_health.py` (新, ChannelMachineHealthEvent) | 落地保留 |
+| 云端 | `app/routes/channel_machine_health.py` (新, 3 路由: POST /api/edge/channel-machine-health 收 + GET /active banner + GET /events 审计) | 落地保留 |
+| 云端 | `app/models/__init__.py`, `app/routes/__init__.py` | import + 注册保留 |
+| 云端 | `app/__init__.py` (ALTER channel_machine_health_events 建表) | 表保留 |
+| 前端 | `frontend/src/views/CallRecordings.vue` | banner template/script/CSS **已撤** |
+
+**回滚原因 — 检测信号误判**:
+
+设计假设: "0x81 帧 speaker 全 0 = degraded". 上线后立刻误报, 实测反证:
+- 当前 10 分钟 (用户正在 PTT): speaker=`00 00 07 D1` **79 帧** + speaker=`00 00 00 00` **17 帧**
+- 早上 PTT 测试 08:23-08:26 (确认有通话): speaker=`00 00 07 D1` 113 帧 + speaker=`00 00 00 00` **50 帧**
+
+也就是 **`speaker=0` 的 81 帧在正常通话期间也大量出现**, 它就是 idle 心跳/通话间隙的填充帧, 不是 degraded 独有信号. 09:05 第一次 monitor 触发, 是网关 HUP 后头 60s 窗口没人讲话, 14 帧全是 idle 心跳, 误判为 degraded.
+
+**回滚操作**:
+1. 网关 `app/__init__.py` 注释 `_register_cm_health_jobs(app, scheduler)` 调用, HUP gunicorn → scheduler 重启不再有 cm_health job
+2. 云端 `DELETE FROM channel_machine_health_events;` 清掉 3 行误报 event (1 行 degraded + 2 行后续 healthy transition)
+3. 前端撤 banner template/script/watch/unmount/CSS, 重 build dist → `CallRecordings-D9-oTCg7.js` 三方 md5 对齐 `334a9c9068fba7cb4885121f2103c44d`
+4. **schema/路由/model 全保留**: 空表不影响业务, 后续真要做可复用
+
+**教训落地**: [[feedback_signal_negative_control]] — 任何异常检测信号上线前必须用正常期 SQL 反证 "X 在正常期不出现", 否则纯凭异常时刻的复合特征单抽一项必误报.
+
+**真正的 degraded 信号假设** (后续真要做时的方向): "0x81 帧持续 X 分钟 + `recordings` 表无新行 + ${某个 idle 时长阈值}", **组合信号**才能去歧义, 单字段不够.
+
+### 关联
+
+- driver V1.0.3 协议: vol2 `2026-05-15 G-019.5`
+- 容器热改规则: `[[feedback_silent_class_hotpatch]]`
+- 异常检测反证规则: `[[feedback_signal_negative_control]]`
+- 设计 plan: `~/.claude/plans/swirling-zooming-newt.md`

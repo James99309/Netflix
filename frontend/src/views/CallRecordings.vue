@@ -198,7 +198,7 @@
         </div>
         <div v-for="r in list" :key="r.id" class="table-row">
           <div class="table-cell">
-            <span class="type-tag" :class="callTypeCls[r.call_type]">{{ r.call_type_label }}</span>
+            <span class="type-tag" :class="callTypeCls[r.call_type_label]">{{ r.call_type_label }}</span>
           </div>
           <div class="table-cell">
             <div class="cell-main">{{ r.device_name || r.device_code || '—' }}</div>
@@ -207,8 +207,8 @@
           <div class="table-cell muted">{{ r.personnel_name || '—' }}</div>
           <div class="table-cell muted">{{ r.speaker_department || '—' }}</div>
           <div class="table-cell">
-            <div class="cell-main">{{ r.receiver_device_name || (r.receiver_talkie_id != null ? '—' : '—') }}</div>
-            <div class="cell-sub" v-if="r.receiver_talkie_id != null">ID: {{ r.receiver_talkie_id }}</div>
+            <div class="cell-main">{{ r.receiver_device_name || r.receiver_display || '—' }}</div>
+            <div class="cell-sub" v-if="r.receiver_talkie_id != null && r.receiver_display !== '全体'">ID: {{ r.receiver_talkie_id }}</div>
           </div>
           <div class="table-cell muted">
             <span v-if="r.receiver_personnel_name">{{ r.receiver_personnel_name }}<span class="cell-sub" v-if="r.receiver_department"> / {{ r.receiver_department }}</span></span>
@@ -251,7 +251,7 @@
         <div class="drawer-body">
           <div class="player-info">
             <div class="info-row"><span class="info-label">类型</span>
-              <span class="type-tag" :class="callTypeCls[playing?.call_type]">{{ playing?.call_type_label }}</span>
+              <span class="type-tag" :class="callTypeCls[playing?.call_type_label]">{{ playing?.call_type_label }}</span>
             </div>
             <div class="info-row"><span class="info-label">呼叫方设备</span><span>{{ playing?.device_name || playing?.device_code || '—' }}<span class="cell-sub" v-if="playing?.speaker_talkie_id != null">  ID: {{ playing.speaker_talkie_id }}</span></span></div>
             <div class="info-row"><span class="info-label">呼叫方</span><span>{{ playing?.personnel_name || '—' }}<span class="cell-sub" v-if="playing?.speaker_department">  /  {{ playing.speaker_department }}</span></span></div>
@@ -259,7 +259,7 @@
               <span class="info-label">被叫方</span>
               <span>
                 {{ playing?.receiver_device_name || '—' }}
-                <span class="cell-sub">ID: {{ playing.receiver_talkie_id }}</span>
+                <span class="cell-sub" v-if="playing?.receiver_display !== '全体'">ID: {{ playing.receiver_talkie_id }}</span>
                 <span v-if="playing?.receiver_personnel_name">  /  {{ playing.receiver_personnel_name }}<span v-if="playing?.receiver_department"> / {{ playing.receiver_department }}</span></span>
               </span>
             </div>
@@ -424,13 +424,15 @@ const hideZeroDuration = ref(localStorage.getItem('nf_rec_hide_zero') !== '0')
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
+// Sprint E (2026-05-21): call_type raw 字段单独无法决定语义 (全呼/组呼 raw 都是 0),
+// 改用派生 enum: broadcast (全呼) / private (私呼) / group (组呼). 后端 to_dict 派生 call_type_label.
 const callTypeOpts = [
-  { value: 0, label: '全呼' },
-  { value: 1, label: '私呼' },
-  { value: 2, label: '组呼' },
+  { value: 'broadcast', label: '全呼' },
+  { value: 'private', label: '私呼' },
+  { value: 'group', label: '组呼' },
 ]
 const callTypeFilterOpts = [{ value: '', label: '全部' }, ...callTypeOpts]
-const callTypeCls = { 0: 'broadcast', 1: 'private', 2: 'group' }
+const callTypeCls = { '全呼': 'broadcast', '私呼': 'private', '组呼': 'group' }
 
 const deviceOpts = computed(() => [
   { value: '', label: '全部' },
@@ -700,7 +702,7 @@ async function loadList() {
     const params = new URLSearchParams()
     params.set('page', String(page.value))
     params.set('page_size', String(pageSize.value))
-    if (filterCallType.value !== '') params.set('call_type', filterCallType.value)
+    if (filterCallType.value !== '') params.set('call_kind', filterCallType.value)
     if (filterDevice.value) params.set('device_id', filterDevice.value)
     if (filterPersonnel.value) params.set('personnel_id', filterPersonnel.value)
     if (filterFrom.value) params.set('date_from', filterFrom.value)
