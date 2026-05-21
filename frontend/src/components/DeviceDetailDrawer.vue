@@ -528,14 +528,41 @@
                         <div class="inst-row inst-head">
                           <span>起</span><span>止</span><span>持续</span><span>次数</span><span>状态</span>
                         </div>
-                        <div v-for="inst in c.instances" :key="inst.alarm_id"
-                             :class="['inst-row', 'inst-row-' + inst.status]">
-                          <span class="mono">{{ formatISO(inst.start) }}</span>
-                          <span class="mono">{{ inst.end ? formatISO(inst.end) : '进行中' }}</span>
-                          <span>{{ formatDuration(inst.start, inst.end) }}</span>
-                          <span><b>{{ inst.alarm_times }}</b></span>
-                          <span :class="'inst-status-' + inst.status">{{ ALARM_HIST_STATUS[inst.status] || inst.status }}</span>
-                        </div>
+                        <template v-for="inst in c.instances" :key="inst.alarm_id">
+                          <div :class="['inst-row', 'inst-row-' + inst.status]">
+                            <span class="mono">{{ formatISO(inst.start) }}</span>
+                            <span class="mono">{{ inst.end ? formatISO(inst.end) : '进行中' }}</span>
+                            <span>{{ formatDuration(inst.start, inst.end) }}</span>
+                            <span><b>{{ inst.alarm_times }}</b></span>
+                            <span :class="'inst-status-' + inst.status">{{ ALARM_HIST_STATUS[inst.status] || inst.status }}</span>
+                          </div>
+                          <!-- G-031.3: 处理记录 (审计性, 不改变 status) -->
+                          <div class="inst-notes">
+                            <div v-if="inst.handle_note" class="note-row note-system">
+                              <span class="note-tag">系统</span>
+                              <span class="note-content">{{ inst.handle_note }}</span>
+                              <span v-if="inst.handled_at" class="note-meta">{{ formatISO(inst.handled_at) }}</span>
+                            </div>
+                            <div v-for="n in inst.notes" :key="n.id" class="note-row">
+                              <span class="note-tag note-tag-user">{{ n.user_name || '匿名' }}</span>
+                              <span class="note-content">{{ n.content }}</span>
+                              <span class="note-meta">{{ formatISO(n.created_at) }}</span>
+                            </div>
+                            <div v-if="inst.notes_count > inst.notes.length" class="note-more">
+                              还有 {{ inst.notes_count - inst.notes.length }} 条更早记录
+                            </div>
+                            <div class="note-input-wrap">
+                              <textarea v-model="noteDrafts[inst.alarm_id]"
+                                        :placeholder="inst.status === 'pending' || inst.status === 'processing'
+                                          ? '添加处理记录: 现场原因 / 跟进进展 / 临时缓解措施…'
+                                          : '补充说明: 复盘 / 根因 / 后续改进…'"
+                                        rows="2" maxlength="2000"></textarea>
+                              <button class="btn-add-note"
+                                      :disabled="!(noteDrafts[inst.alarm_id] || '').trim()"
+                                      @click="submitNote(inst.alarm_id)">添加</button>
+                            </div>
+                          </div>
+                        </template>
                       </div>
                     </div>
                   </div>
@@ -602,6 +629,8 @@ const driverInfo = ref(null)       // { driver, params, alarms, matched_model }
 const alarmSummary = ref(null)  // { device_id, since, now, stats, codes[] }
 const expandedCodes = ref(new Set())
 const alarmRange = ref('all')
+// G-031.3: 处理记录草稿 (按 alarm_id 索引)
+const noteDrafts = ref({})
 const loading = computed(() => refreshState.value === 'sending')  // G-026: 派生自 refreshState, 兼容 tab 模板 v-if="loading"
 
 const activeAlarmCount = computed(() => {
@@ -760,6 +789,18 @@ function toggleExpanded(code) {
   const s = new Set(expandedCodes.value)
   if (s.has(code)) s.delete(code); else s.add(code)
   expandedCodes.value = s
+}
+// G-031.3: 提交处理记录
+async function submitNote(alarmId) {
+  const content = (noteDrafts.value[alarmId] || '').trim()
+  if (!content) return
+  try {
+    await api.post(`/api/alarms/${alarmId}/notes`, { content })
+    noteDrafts.value = { ...noteDrafts.value, [alarmId]: '' }
+    await refreshAlarms()
+  } catch (e) {
+    _fail(e?.message || '添加失败')
+  }
 }
 
 function formatCoord(v) {
@@ -1691,4 +1732,98 @@ onBeforeUnmount(clearAllPolls)
 .inst-status-pending { color: #dc2626; font-weight: 500; }
 .inst-status-processing { color: #d97706; font-weight: 500; }
 .inst-status-handled { color: var(--text-3); }
+
+/* G-031.3 处理记录 */
+.inst-notes {
+  padding: 8px 10px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.inst-notes:last-child { border-bottom: none; }
+.note-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.note-tag {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  background: var(--surface);
+  color: var(--text-3);
+  font-weight: 500;
+}
+.note-tag-user {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+}
+.note-row.note-system .note-tag {
+  background: rgba(245, 158, 11, 0.12);
+  color: #d97706;
+}
+.note-content {
+  flex: 1;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.note-meta {
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.note-more {
+  font-size: 11px;
+  color: var(--text-3);
+  font-style: italic;
+  padding-left: 4px;
+}
+.note-input-wrap {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin-top: 4px;
+}
+.note-input-wrap textarea {
+  flex: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: inherit;
+  resize: vertical;
+  background: var(--surface);
+  color: var(--text-1);
+  line-height: 1.4;
+}
+.note-input-wrap textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.15);
+}
+.btn-add-note {
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  height: 32px;
+}
+.btn-add-note:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-add-note:not(:disabled):hover {
+  filter: brightness(1.1);
+}
 </style>

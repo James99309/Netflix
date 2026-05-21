@@ -2044,6 +2044,24 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] G-031: alarm_maintenance_windows created (+2 indexes)')
 
+    # G-031.3 (2026-05-21): alarm_notes — 管理员对告警实例的审计性处理记录
+    if not inspect(db.engine).has_table('alarm_notes'):
+        db.session.execute(text("""
+            CREATE TABLE alarm_notes (
+                id SERIAL PRIMARY KEY,
+                alarm_id INTEGER NOT NULL REFERENCES alarms(id) ON DELETE CASCADE,
+                user_id INTEGER,
+                user_name VARCHAR(64),
+                content TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT (NOW() AT TIME ZONE 'UTC')
+            )
+        """))
+        db.session.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_alarm_notes_alarm ON alarm_notes(alarm_id, created_at DESC)"
+        ))
+        db.session.commit()
+        print('[migrate] G-031.3: alarm_notes created (+1 index)')
+
     alarms_cols_g031 = {c['name'] for c in inspect(db.engine).get_columns('alarms')}
     g031_alarms_added = []
     if 'suppressed_by' not in alarms_cols_g031:
@@ -2298,6 +2316,57 @@ def _maybe_start_scheduler(app):
         replace_existing=True,
         misfire_grace_time=60,
         next_run_time=__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(seconds=20),
+    )
+
+    # G-031.3 (2026-05-21): 心跳超时 stale-clear — 驱动停发新数据 N 分钟后自动转 handled.
+    # 解决"持续告警时序条永远延伸到 now"的视觉误导. 阈值通过 STALE_ALARM_TIMEOUT_MIN env 控制.
+    def _job_stale_pending_alarms():
+        import logging
+        import os as _os
+        from datetime import datetime, timezone, timedelta
+        from app.models import Alarm, AlarmEvent
+        logger = logging.getLogger('app.scheduler.stale_clear')
+        threshold_min = int(_os.environ.get('STALE_ALARM_TIMEOUT_MIN', '5'))
+        with app.app_context():
+            try:
+                now_aware = datetime.now(timezone.utc)
+                now_naive = now_aware.replace(tzinfo=None)
+                cutoff_naive = now_naive - timedelta(minutes=threshold_min)
+                stale = Alarm.query.filter(
+                    Alarm.status == 'pending',
+                    Alarm.updated_at < cutoff_naive,
+                ).all()
+                cleared_n = 0
+                for a in stale:
+                    a.status = 'handled'
+                    a.handled_at = now_naive
+                    a.updated_at = now_naive
+                    a.handle_note = '心跳超时自动恢复 (%d 分钟无新数据)' % threshold_min
+                    db.session.add(AlarmEvent(
+                        alarm_id=a.id,
+                        device_id=a.device_id,
+                        alarm_code=a.alarm_type,
+                        event_type='cleared',
+                        occurred_at=now_aware,
+                    ))
+                    cleared_n += 1
+                if cleared_n > 0:
+                    db.session.commit()
+                    logger.info('[scheduler] G-031.3 stale-clear: %d pending alarms auto-handled (threshold=%dmin)', cleared_n, threshold_min)
+            except Exception as e:
+                logger.exception('stale-clear job failed: %s', e)
+                try:
+                    db.session.rollback()
+                except Exception:
+                    pass
+
+    scheduler.add_job(
+        _job_stale_pending_alarms,
+        'interval', minutes=1,
+        id='g031_3_stale_pending_clear',
+        replace_existing=True,
+        misfire_grace_time=60,
+        next_run_time=__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(seconds=30),
     )
 
     scheduler.start()

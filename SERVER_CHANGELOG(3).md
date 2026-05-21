@@ -2655,3 +2655,129 @@ docker exec netflex-app grep -c 'openHandle' /app/frontend/dist/assets/Devices-*
 - G-031 主线: 告警降噪模块 (本次是 G-031 之后的 UI 修正 + 入库 bug 修复)
 - 派生口径统一: [[feedback_signal_negative_control]]
 - 静默热改回写: [[feedback_silent_class_hotpatch]] (本次没踩, image 通过 make deploy 全程 bake)
+
+## G-031.3 心跳超时 stale-clear + 告警处理记录 (审计) (2026-05-21)
+
+### 背景
+
+承接 G-031.2 设备详情抽屉重设计完成后的两个待办:
+1. 驱动停发心跳时, 时序条会一直延伸到 "now" 看起来还在告警, **误导**
+2. 删掉了"认领"/"完成"按钮(意义不大) 后, 缺一个让管理员留下"现场原因 / 跟进进展"审计记录的入口
+
+### Item 1: 心跳超时 stale-clear 后台 job
+
+**文件**: `app/__init__.py:2308-2354` (`_job_stale_pending_alarms`)
+
+挂在已有的 `_maybe_start_scheduler(app)` 单实例 scheduler 上 (fcntl 文件锁限定 single-worker), 跟 G-031 B.2 的 noise_release job 共存. 触发: `interval=1min`, `misfire_grace_time=60`, next_run_time = startup + 30s.
+
+逻辑:
+```python
+threshold_min = int(os.environ.get('STALE_ALARM_TIMEOUT_MIN', '5'))
+cutoff = now() - timedelta(minutes=threshold_min)
+stale = Alarm.query.filter(
+    Alarm.status == 'pending',
+    Alarm.updated_at < cutoff,
+).all()
+for a in stale:
+    a.status = 'handled'
+    a.handled_at = now()
+    a.updated_at = now()
+    a.handle_note = '心跳超时自动恢复 (N 分钟无新数据)'
+    db.session.add(AlarmEvent(alarm_id=a.id, ..., event_type='cleared', occurred_at=now))
+```
+
+**实测**: deploy 后 ~30s 第一次扫描就把 V_GJZT_ZBGJ id=9 (updated_at=13:22:33, 2 小时前) 转 handled, handled_at=15:20:12, 写入 alarm_events id=18 'cleared'. 视觉效果: 时序条由红色脉冲变灰色, 终点停在 15:20:12.
+
+**阈值环境变量**: `STALE_ALARM_TIMEOUT_MIN=5` (默认), 可以通过 docker compose env 调.
+
+**注意**: 这个 job 跟 G-031 B.2 (noise_release) 都是 single-worker, scheduler 锁文件在 `/tmp/netflex-scheduler.lock`.
+
+### Item 3: 告警处理记录 (AlarmNote)
+
+#### Schema
+
+**文件**: `app/models/alarm.py:155-180` (新增 `AlarmNote` class)
+
+```sql
+CREATE TABLE alarm_notes (
+    id SERIAL PRIMARY KEY,
+    alarm_id INTEGER NOT NULL REFERENCES alarms(id) ON DELETE CASCADE,
+    user_id INTEGER,
+    user_name VARCHAR(64),
+    content TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT (NOW() AT TIME ZONE 'UTC')
+);
+CREATE INDEX idx_alarm_notes_alarm ON alarm_notes(alarm_id, created_at DESC);
+```
+
+migration in `app/__init__.py` G-031 章节 (insert_table_check before alarms 列扩展).
+
+#### Endpoints
+
+**文件**: `app/routes/alarms.py:691-728`
+
+- `GET /api/alarms/<int:aid>/notes` — 返回该告警实例所有处理记录, 按 created_at desc
+- `POST /api/alarms/<int:aid>/notes` body `{content: "..."}` — 创建一条记录, 自动绑定当前 user_id + user_name (优先 realname, fallback nickname/account); content 长度限制 2000
+
+#### alarm-summary 端点扩展
+
+每个 instance 加 3 个字段:
+- `handle_note`: 系统侧 handle_note (例如 "心跳超时自动恢复" 或 "设备上报恢复")
+- `notes`: 该实例最近 5 条处理记录
+- `notes_count`: 总数 (展示"还有 N 条更早记录"用)
+
+#### UI
+
+**文件**: `frontend/src/components/DeviceDetailDrawer.vue` (Tab 4 instance-table)
+
+instance 明细表每行下方追加 `.inst-notes` 子区:
+- 系统侧 handle_note (橙色"系统"标签) — 例如 "心跳超时自动恢复"
+- 用户 notes 列表 (紫色 user_name 标签 + 时间)
+- 输入框 + 添加按钮 (placeholder 按 status 区分: 激活时"现场原因 / 跟进进展 / 临时缓解措施"; 已恢复时"复盘 / 根因 / 后续改进")
+
+state 加 `noteDrafts = ref({})` (按 alarm_id 索引草稿) + `submitNote(alarmId)` 函数.
+
+### 验证
+
+#### Item 1 实测
+
+```
+db> SELECT id, status, handled_at, handle_note FROM alarms WHERE id=9;
+ 9 | handled | 2026-05-21 15:20:12.57789 | 心跳超时自动恢复 (5 分钟无新数据)
+db> SELECT * FROM alarm_events WHERE alarm_id=9;
+ 18 | 9 | cleared | 2026-05-21 15:20:12.57789+00
+```
+
+#### Item 3 实测
+
+```
+POST /api/alarms/9/notes {"content": "管理员测试: 现场检查驻波是否真的是天馈线问题"}
+→ 201 {id:1, user_id:1, user_name:'管理员', content:'...', created_at:'...'}
+
+GET /api/devices/10835/alarm-summary
+→ codes[].instances[].notes = [...1 item], notes_count=1, handle_note='心跳超时自动恢复 (5 分钟无新数据)'
+```
+
+### 部署
+
+`make deploy` 2 次 (第一次 deploy 后发现 User model 字段名错 (`username` → 实际 `realname/nickname/account`), 立即修后 2nd deploy):
+
+```
+image rebuild → migration auto-run → alarm_notes table created → scheduler 锁抢成功 →
+  30s 后 stale-clear 第一次跑 → id=9 转 handled (符合预期, updated_at 2h 前)
+```
+
+### 未来工作 (本次不做)
+
+1. `STALE_ALARM_TIMEOUT_MIN` 阈值后台可视化配置 (当前只能改 env)
+2. 处理记录支持 @mention / 富文本 / 附件 (当前只是纯 text)
+3. 告警实例归档后保留 notes (CASCADE 关系不能删 notes); 但 alarms 表本身从来不删, 实际不会触发
+4. notes 检索 (按 user / 按时间段 / 按 alarm_code)
+5. AlarmsHistory.vue 同步加 inline 处理记录入口 (当前只有抽屉里能看)
+6. notes 列表分页 (当前 limit=5, 超出显示 "还有 N 条更早记录" 但无加载更多按钮)
+
+### 关联
+
+- G-031.2 主线: 设备详情告警 Tab 管理员视角重设计 (commit `3837fd4`)
+- handled_at fix [[feedback_silent_class_hotpatch]] 链路不踩 (全程 make deploy bake)
+- 单实例 scheduler 锁: [[feedback_subprocess_timeout]]
