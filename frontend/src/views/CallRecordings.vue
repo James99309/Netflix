@@ -16,7 +16,7 @@
     <!-- ═════════════════════════════════════════════════════
          Tab 1: 数据分析
          ═════════════════════════════════════════════════════ -->
-    <div v-show="tab === 'analysis'">
+    <div v-show="tab === 'analysis'" class="tab-pane tab-pane-scroll">
       <!-- 周期切换器 -->
       <div class="period-bar">
         <span class="period-label">统计周期</span>
@@ -135,54 +135,61 @@
     <!-- ═════════════════════════════════════════════════════
          Tab 2: 通话列表
          ═════════════════════════════════════════════════════ -->
-    <div v-show="tab === 'list'">
-      <div class="filter-bar">
-        <div class="filter-group">
-          <span class="filter-label">日期</span>
-          <input type="date" v-model="filterFrom" class="filter-input" />
-          <span class="filter-sep">-</span>
-          <input type="date" v-model="filterTo" class="filter-input" />
+    <PageLayout v-show="tab === 'list'" class="tab-pane">
+      <template #top>
+        <div class="filter-bar">
+          <div class="filter-group">
+            <span class="filter-label">日期</span>
+            <input type="date" v-model="filterFrom" class="filter-input" />
+            <span class="filter-sep">-</span>
+            <input type="date" v-model="filterTo" class="filter-input" />
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">类型</span>
+            <NfSelect v-model="filterCallType" :options="callTypeFilterOpts" placeholder="全部" compact />
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">设备</span>
+            <NfSelect v-model="filterDevice" :options="deviceOpts" placeholder="全部" compact />
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">人员</span>
+            <NfSelect v-model="filterPersonnel" :options="personnelOpts" placeholder="全部" compact />
+          </div>
+          <div class="filter-group">
+            <span class="filter-label">关键词</span>
+            <input v-model="filterKeyword" class="filter-input" placeholder="文件名/编号/标签" />
+          </div>
+          <label class="toggle-row" :title="'信道机短按未实际通话产生的空录音'">
+            <input type="checkbox" v-model="hideZeroDuration" @change="onHideZeroToggle" />
+            <span>隐藏空录音 (0s)</span>
+          </label>
+          <div class="filter-divider"></div>
+          <div class="filter-actions">
+            <button class="btn-filter primary" @click="page = 1; loadList()">
+              <Search :size="14" />查询
+            </button>
+            <button class="btn-filter secondary" @click="resetFilters">
+              <RotateCcw :size="14" />重置
+            </button>
+          </div>
         </div>
-        <div class="filter-group">
-          <span class="filter-label">类型</span>
-          <NfSelect v-model="filterCallType" :options="callTypeFilterOpts" placeholder="全部" compact />
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">设备</span>
-          <NfSelect v-model="filterDevice" :options="deviceOpts" placeholder="全部" compact />
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">人员</span>
-          <NfSelect v-model="filterPersonnel" :options="personnelOpts" placeholder="全部" compact />
-        </div>
-        <div class="filter-group">
-          <span class="filter-label">关键词</span>
-          <input v-model="filterKeyword" class="filter-input" placeholder="文件名/编号/标签" />
-        </div>
-        <label class="toggle-row" :title="'信道机短按未实际通话产生的空录音'">
-          <input type="checkbox" v-model="hideZeroDuration" @change="onHideZeroToggle" />
-          <span>隐藏空录音 (0s)</span>
-        </label>
-        <div class="filter-divider"></div>
-        <div class="filter-actions">
-          <button class="btn-filter primary" @click="page = 1; loadList()">
-            <Search :size="14" />查询
-          </button>
-          <button class="btn-filter secondary" @click="resetFilters">
-            <RotateCcw :size="14" />重置
-          </button>
-        </div>
-      </div>
+      </template>
 
-      <div class="data-table">
+      <div class="data-table data-table-12col">
         <div class="table-header">
-          <span>ID</span>
           <span>类型</span>
-          <span>设备</span>
-          <span>通话人员</span>
+          <span>呼叫方设备</span>
+          <span>呼叫方</span>
+          <span>部门</span>
+          <span>被叫设备</span>
+          <span>被叫方</span>
+          <span>信道机</span>
+          <span>频率</span>
+          <span>时隙</span>
           <span>时长</span>
           <span>开始时间</span>
-          <span>文件</span>
+          <span>结束时间</span>
           <span class="text-right">操作</span>
         </div>
         <div v-if="list.length === 0 && !loading" class="empty-state">
@@ -190,15 +197,29 @@
           <p>暂无录音数据</p>
         </div>
         <div v-for="r in list" :key="r.id" class="table-row">
-          <div class="table-cell id-col">#{{ r.id }}</div>
           <div class="table-cell">
             <span class="type-tag" :class="callTypeCls[r.call_type]">{{ r.call_type_label }}</span>
           </div>
-          <div class="table-cell muted">{{ r.device_name || r.device_code || '—' }}</div>
+          <div class="table-cell">
+            <div class="cell-main">{{ r.device_name || r.device_code || '—' }}</div>
+            <div class="cell-sub" v-if="r.speaker_talkie_id != null">ID: {{ r.speaker_talkie_id }}</div>
+          </div>
           <div class="table-cell muted">{{ r.personnel_name || '—' }}</div>
+          <div class="table-cell muted">{{ r.speaker_department || '—' }}</div>
+          <div class="table-cell">
+            <div class="cell-main">{{ r.receiver_device_name || (r.receiver_talkie_id != null ? '—' : '—') }}</div>
+            <div class="cell-sub" v-if="r.receiver_talkie_id != null">ID: {{ r.receiver_talkie_id }}</div>
+          </div>
+          <div class="table-cell muted">
+            <span v-if="r.receiver_personnel_name">{{ r.receiver_personnel_name }}<span class="cell-sub" v-if="r.receiver_department"> / {{ r.receiver_department }}</span></span>
+            <span v-else>—</span>
+          </div>
+          <div class="table-cell muted" :title="r.channel_machine_code">{{ r.channel_machine_name || '—' }}</div>
+          <div class="table-cell font-num">{{ r.frequency_mhz != null ? r.frequency_mhz + ' MHz' : '—' }}</div>
+          <div class="table-cell font-num">{{ r.communication_timeslot != null ? '时隙 ' + r.communication_timeslot : '—' }}</div>
           <div class="table-cell font-num">{{ fmtDuration(r.duration) }}</div>
           <div class="table-cell muted font-num">{{ formatDate(r.start_time) }}</div>
-          <div class="table-cell muted" :title="r.original_name">{{ r.original_name || '—' }}</div>
+          <div class="table-cell muted font-num">{{ formatDate(r.over_time) }}</div>
           <div class="table-cell table-actions">
             <button class="action-link" :disabled="!r.stream_url" @click="openPlayer(r)">播放</button>
             <button class="action-link" :disabled="!r.download_url" @click="doDownload(r)">下载</button>
@@ -207,15 +228,16 @@
         </div>
       </div>
 
-      <div class="pagination" v-if="total > 0">
-        <span class="pagination-info">共 <span class="font-num">{{ total }}</span> 条</span>
-        <div class="pagination-btns">
-          <button class="page-btn" :disabled="page <= 1" @click="page--; loadList()"><ChevronLeft :size="16" /></button>
-          <span class="page-num">{{ page }} / {{ totalPages }}</span>
-          <button class="page-btn" :disabled="page >= totalPages" @click="page++; loadList()"><ChevronRight :size="16" /></button>
-        </div>
-      </div>
-    </div>
+      <template #bottom>
+        <NfPagination
+          :total="total"
+          :page="page"
+          :page-size="pageSize"
+          @update:page="onPage"
+          @update:page-size="onPageSize"
+        />
+      </template>
+    </PageLayout>
 
     <!-- ═════════════════════════════════════════════════════
          播放抽屉 (right drawer)
@@ -231,8 +253,19 @@
             <div class="info-row"><span class="info-label">类型</span>
               <span class="type-tag" :class="callTypeCls[playing?.call_type]">{{ playing?.call_type_label }}</span>
             </div>
-            <div class="info-row"><span class="info-label">设备</span><span>{{ playing?.device_name || playing?.device_code || '—' }}</span></div>
-            <div class="info-row"><span class="info-label">人员</span><span>{{ playing?.personnel_name || '—' }}</span></div>
+            <div class="info-row"><span class="info-label">呼叫方设备</span><span>{{ playing?.device_name || playing?.device_code || '—' }}<span class="cell-sub" v-if="playing?.speaker_talkie_id != null">  ID: {{ playing.speaker_talkie_id }}</span></span></div>
+            <div class="info-row"><span class="info-label">呼叫方</span><span>{{ playing?.personnel_name || '—' }}<span class="cell-sub" v-if="playing?.speaker_department">  /  {{ playing.speaker_department }}</span></span></div>
+            <div class="info-row" v-if="playing?.receiver_talkie_id != null">
+              <span class="info-label">被叫方</span>
+              <span>
+                {{ playing?.receiver_device_name || '—' }}
+                <span class="cell-sub">ID: {{ playing.receiver_talkie_id }}</span>
+                <span v-if="playing?.receiver_personnel_name">  /  {{ playing.receiver_personnel_name }}<span v-if="playing?.receiver_department"> / {{ playing.receiver_department }}</span></span>
+              </span>
+            </div>
+            <div class="info-row" v-if="playing?.channel_machine_name"><span class="info-label">信道机</span><span :title="playing?.channel_machine_code">{{ playing.channel_machine_name }}</span></div>
+            <div class="info-row" v-if="playing?.frequency_mhz != null"><span class="info-label">频率</span><span class="font-num">{{ playing.frequency_mhz }} MHz</span></div>
+            <div class="info-row" v-if="playing?.communication_timeslot != null"><span class="info-label">时隙</span><span class="font-num">{{ playing.communication_timeslot }}</span></div>
             <div class="info-row"><span class="info-label">时长</span><span class="font-num">{{ fmtDuration(playing?.duration) }}</span></div>
             <div class="info-row"><span class="info-label">开始时间</span><span class="font-num">{{ formatDate(playing?.start_time) }}</span></div>
             <div class="info-row"><span class="info-label">结束时间</span><span class="font-num">{{ formatDate(playing?.over_time) }}</span></div>
@@ -282,6 +315,8 @@ import {
 } from 'lucide-vue-next'
 import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
+import PageLayout from '../components/PageLayout.vue'
+import NfPagination from '../components/NfPagination.vue'
 import { useProjectStore } from '../stores/project'
 
 // ECharts: 复用项目已引入的 echarts@6 + vue-echarts@8 (OverviewScreen 已 use 过, 这里再 use 一次幂等)
@@ -405,6 +440,17 @@ const personnelOpts = computed(() => [
   { value: '', label: '全部' },
   ...personnel.value.map(p => ({ value: p.id, label: p.name })),
 ])
+
+// ───── 分页处理 (Sprint D: NfPagination emit) ─────
+function onPage(p) {
+  page.value = p
+  loadList()
+}
+function onPageSize(s) {
+  pageSize.value = s
+  page.value = 1
+  loadList()
+}
 
 // ───── 工具 ─────
 function fmtDuration(sec) {
@@ -772,6 +818,23 @@ async function doDelete() {
   deletingRec.value = null
 }
 
+// ───── 分析 Tab 自动刷新 (今日周期) ─────
+// Sprint A (2026-05-21): 用户停在 /call-recordings 分析 Tab + 今日 时, 30s 自动 loadAnalysis
+let analysisTimer = null
+function startAnalysisAutoRefresh() {
+  stopAnalysisAutoRefresh()
+  if (tab.value === 'analysis' && period.value === 'today') {
+    analysisTimer = setInterval(loadAnalysis, 30000)
+  }
+}
+function stopAnalysisAutoRefresh() {
+  if (analysisTimer) {
+    clearInterval(analysisTimer)
+    analysisTimer = null
+  }
+}
+watch([tab, period], startAnalysisAutoRefresh, { immediate: true })
+
 // ───── 项目切换联动 ─────
 watch(() => projectStore.currentProjectId, () => {
   loadAnalysis()
@@ -786,16 +849,36 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopAnalysisAutoRefresh()
   if (audioSrc.value) URL.revokeObjectURL(audioSrc.value)
 })
 </script>
 
 <style scoped>
-.recordings-page { padding: 16px 20px; }
+/* Sprint D: 根容器 flex 列, Tab pane 内部独立滚 (Tab 2 用 PageLayout 吸底分页) */
+.recordings-page {
+  padding: 16px 20px 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+.tab-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tab-pane-scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 16px;
+}
 
 .page-header {
   display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 12px;
+  flex-shrink: 0;
 }
 .page-title { font-size: 22px; font-weight: 700; }
 
@@ -939,6 +1022,42 @@ onBeforeUnmount(() => {
 .empty-state { padding: 80px 20px; text-align: center; color: var(--text-3); }
 .empty-state .icon { margin-bottom: 16px; opacity: 0.4; }
 .empty-state p { font-size: 14px; }
+
+/* Sprint D: 12 列宽表 + 横向滚 (表格 wrap 在 PageLayout 的 .pg-scroll 里) */
+.data-table-12col .table-header,
+.data-table-12col .table-row {
+  display: grid;
+  grid-template-columns:
+    80px        /* 类型 */
+    160px       /* 呼叫方设备 */
+    100px       /* 呼叫方 */
+    110px       /* 部门 */
+    160px       /* 被叫设备 */
+    140px       /* 被叫方 */
+    160px       /* 信道机 */
+    110px       /* 频率 */
+    80px        /* 时隙 */
+    80px        /* 时长 */
+    160px       /* 开始时间 */
+    160px       /* 结束时间 */
+    150px;      /* 操作 */
+  min-width: 1590px;
+  align-items: center;
+  gap: 0 12px;
+}
+.data-table-12col {
+  overflow-x: auto;
+}
+.data-table-12col .table-cell .cell-main {
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--text);
+}
+.data-table-12col .table-cell .cell-sub {
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
 
 .pagination { display: flex; align-items: center; justify-content: space-between; padding: 20px 16px 0; }
 .pagination-info { font-size: 13px; color: var(--text-3); }

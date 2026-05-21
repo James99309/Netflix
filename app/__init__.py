@@ -751,11 +751,32 @@ def _auto_migrate():
         _rec_adds.append(('gateway_id', 'INTEGER'))
     if 'deleted_at' not in rec_cols:
         _rec_adds.append(('deleted_at', 'TIMESTAMP WITHOUT TIME ZONE'))
+    # Sprint C (2026-05-21): 驱动协议字段透传到云端
+    if 'speaker_talkie_id' not in rec_cols:
+        _rec_adds.append(('speaker_talkie_id', 'INTEGER'))
+    if 'receiver_talkie_id' not in rec_cols:
+        _rec_adds.append(('receiver_talkie_id', 'INTEGER'))
+    if 'communication_timeslot' not in rec_cols:
+        _rec_adds.append(('communication_timeslot', 'INTEGER'))
+    if 'channel_machine_code' not in rec_cols:
+        _rec_adds.append(('channel_machine_code', 'VARCHAR(64)'))
+    if 'channel_machine_id' not in rec_cols:
+        _rec_adds.append(('channel_machine_id', 'INTEGER'))
     for col, typ in _rec_adds:
         db.session.execute(text(f'ALTER TABLE recordings ADD COLUMN IF NOT EXISTS {col} {typ}'))
     if _rec_adds:
         db.session.commit()
-        print(f'[migrate] Sprint 0: recordings added cols {[c for c, _ in _rec_adds]}')
+        print(f'[migrate] Sprint 0/C: recordings added cols {[c for c, _ in _rec_adds]}')
+    # Sprint C: 给主呼 talkie_id 和信道机 code 加索引 (列表筛选/聚合用)
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_recordings_speaker_talkie '
+        'ON recordings (speaker_talkie_id) WHERE deleted_at IS NULL'
+    ))
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_recordings_channel_machine '
+        'ON recordings (channel_machine_id) WHERE deleted_at IS NULL'
+    ))
+    db.session.commit()
 
     # 老 file_name 列改为 nullable (新行不写它, 等 180d 后单独 DROP)
     fn_col = next((c for c in insp.get_columns('recordings') if c['name'] == 'file_name'), None)

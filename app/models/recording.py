@@ -47,6 +47,13 @@ class Recording(db.Model):
     tag = db.Column(db.String(100), nullable=True, default='')
     status = db.Column(db.Integer, nullable=False, default=1)
 
+    # Sprint C (2026-05-21): 驱动 V1.0.3 协议字段 (主呼/被叫 talkie_id, 时隙, 信道机关联)
+    speaker_talkie_id = db.Column(db.Integer, nullable=True, index=True)            # int(speakerId, 16), 主呼方对讲机 Radio ID
+    receiver_talkie_id = db.Column(db.Integer, nullable=True)                       # int(receiverId, 16), 被叫方 Radio ID
+    communication_timeslot = db.Column(db.Integer, nullable=True)                   # 时隙 0/1
+    channel_machine_code = db.Column(db.String(64), nullable=True, index=True)      # 信道机 UUID (Device.device_code)
+    channel_machine_id = db.Column(db.Integer, db.ForeignKey('devices.id', ondelete='SET NULL'), nullable=True)
+
     # 软删除 (按 CLAUDE.md 规范)
     deleted_at = db.Column(db.DateTime, nullable=True)
 
@@ -55,9 +62,14 @@ class Recording(db.Model):
                            default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
                            onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
 
+    # Sprint C (2026-05-21): 信道机 FK relationship (单向, 不反查避免 backref 冲突)
+    channel_machine = db.relationship('Device', foreign_keys=[channel_machine_id])
+
     CALL_TYPE_LABELS = {0: '全呼', 1: '私呼', 2: '组呼'}
 
-    def to_dict(self, device_map=None, personnel_map=None):
+    def to_dict(self, device_map=None, personnel_map=None,
+                dept_map=None, channel_machine_map=None,
+                receiver_resolved_map=None, freq_map=None):
         d = {
             'id': self.id,
             'device_id': self.device_id,
@@ -80,6 +92,20 @@ class Recording(db.Model):
             'status': self.status,
             'gateway_id': self.gateway_id,
             'created_at': self.created_at.isoformat() if self.created_at else None,
+            # Sprint C 新字段
+            'speaker_talkie_id': self.speaker_talkie_id,
+            'receiver_talkie_id': self.receiver_talkie_id,
+            'communication_timeslot': self.communication_timeslot,
+            'channel_machine_id': self.channel_machine_id,
+            'channel_machine_code': self.channel_machine_code,
+            'channel_machine_name': None,
+            'frequency_mhz': None,
+            'speaker_department': None,
+            'receiver_device_id': None,
+            'receiver_device_name': None,
+            'receiver_personnel_id': None,
+            'receiver_personnel_name': None,
+            'receiver_department': None,
         }
         if device_map and self.device_id:
             dev = device_map.get(self.device_id)
@@ -89,4 +115,22 @@ class Recording(db.Model):
             p = personnel_map.get(self.personnel_id)
             if p:
                 d['personnel_name'] = p.name
+                if dept_map and p.department_id:
+                    dep = dept_map.get(p.department_id)
+                    if dep:
+                        d['speaker_department'] = dep.name
+        if channel_machine_map and self.channel_machine_id:
+            chm = channel_machine_map.get(self.channel_machine_id)
+            if chm:
+                d['channel_machine_name'] = chm.name
+        if receiver_resolved_map and self.receiver_talkie_id is not None:
+            r = receiver_resolved_map.get(self.receiver_talkie_id)
+            if r:
+                d['receiver_device_id'] = r.get('device_id')
+                d['receiver_device_name'] = r.get('device_name')
+                d['receiver_personnel_id'] = r.get('personnel_id')
+                d['receiver_personnel_name'] = r.get('personnel_name')
+                d['receiver_department'] = r.get('department')
+        if freq_map and self.device_id:
+            d['frequency_mhz'] = freq_map.get(self.device_id)
         return d

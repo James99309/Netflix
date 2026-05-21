@@ -114,6 +114,78 @@ def _build_personnel_map(items):
     return {p.id: p for p in Personnel.query.filter(Personnel.id.in_(ids)).all()} if ids else {}
 
 
+# Sprint C (2026-05-21): 4 个补充 batch map, 避免 to_dict 单点 N+1 查
+def _build_dept_map(personnel_iter):
+    from app.models.org import Department
+    ids = {p.department_id for p in personnel_iter if p and p.department_id}
+    return {d.id: d for d in Department.query.filter(Department.id.in_(ids)).all()} if ids else {}
+
+
+def _build_channel_machine_map(items):
+    ids = {i.channel_machine_id for i in items if getattr(i, 'channel_machine_id', None)}
+    return {d.id: d for d in Device.query.filter(Device.id.in_(ids)).all()} if ids else {}
+
+
+def _build_receiver_resolved_map(items):
+    """被叫方解析: receiver_talkie_id → {device_id/device_name/personnel_id/personnel_name/department}.
+
+    单次扫: talkie_id 集合 → Device 批量 → DeviceBinding 批量 → Personnel + Department 批量.
+    """
+    from app.models.device import DeviceBinding
+    from app.models.org import Department
+    tids = {i.receiver_talkie_id for i in items if getattr(i, 'receiver_talkie_id', None) is not None}
+    if not tids:
+        return {}
+    devs = Device.query.filter(Device.talkie_id.in_(tids), Device.deleted_at.is_(None)).all()
+    devs_by_tid = {d.talkie_id: d for d in devs}
+    dev_ids = [d.id for d in devs]
+    bindings = (DeviceBinding.query
+                .filter(DeviceBinding.device_id.in_(dev_ids), DeviceBinding.unbound_at.is_(None))
+                .all()) if dev_ids else []
+    bindings_by_dev = {b.device_id: b for b in bindings}
+    pids = [b.personnel_id for b in bindings]
+    persons = Personnel.query.filter(Personnel.id.in_(pids)).all() if pids else []
+    persons_by_id = {p.id: p for p in persons}
+    dept_ids = [p.department_id for p in persons if p.department_id]
+    depts = Department.query.filter(Department.id.in_(dept_ids)).all() if dept_ids else []
+    depts_by_id = {d.id: d for d in depts}
+
+    out = {}
+    for tid in tids:
+        dev = devs_by_tid.get(tid)
+        if not dev:
+            out[tid] = {'device_id': None, 'device_name': None,
+                        'personnel_id': None, 'personnel_name': None, 'department': None}
+            continue
+        binding = bindings_by_dev.get(dev.id)
+        person = persons_by_id.get(binding.personnel_id) if binding else None
+        dept = depts_by_id.get(person.department_id) if person and person.department_id else None
+        out[tid] = {
+            'device_id': dev.id,
+            'device_name': dev.name,
+            'personnel_id': person.id if person else None,
+            'personnel_name': person.name if person else None,
+            'department': dept.name if dept else None,
+        }
+    return out
+
+
+def _build_freq_map(items):
+    """主呼方对讲机的发射频率 (V_SXPL, MHz string) 批量查.
+
+    返回 {device_id: freq_str}.
+    """
+    from app.models.device_param_value import DeviceParamValue
+    dev_ids = {i.device_id for i in items if i.device_id}
+    if not dev_ids:
+        return {}
+    rows = (DeviceParamValue.query
+            .filter(DeviceParamValue.device_id.in_(dev_ids),
+                    DeviceParamValue.param_code == 'V_SXPL')
+            .all())
+    return {r.device_id: r.value for r in rows if r.value}
+
+
 # ─────────────────────────────────────────────────────────
 # C.1 GET /api/recordings — 列表
 # ─────────────────────────────────────────────────────────
@@ -162,9 +234,17 @@ def list_recordings():
 
     dev_map = _build_device_map(items)
     p_map = _build_personnel_map(items)
+    # Sprint C: 4 个补充映射 (部门/信道机/被叫解析/主呼频率)
+    dept_map = _build_dept_map(p_map.values())
+    chm_map = _build_channel_machine_map(items)
+    receiver_map = _build_receiver_resolved_map(items)
+    freq_map = _build_freq_map(items)
 
     return jsonify({
-        'items': [r.to_dict(device_map=dev_map, personnel_map=p_map) for r in items],
+        'items': [r.to_dict(device_map=dev_map, personnel_map=p_map,
+                            dept_map=dept_map, channel_machine_map=chm_map,
+                            receiver_resolved_map=receiver_map, freq_map=freq_map)
+                  for r in items],
         'total': total,
         'page': page,
         'page_size': page_size,
@@ -186,7 +266,14 @@ def get_recording(rid):
     p_map = {rec.personnel_id: Personnel.query.get(rec.personnel_id)} if rec.personnel_id else {}
     dev_map = {k: v for k, v in dev_map.items() if v}
     p_map = {k: v for k, v in p_map.items() if v}
-    return jsonify(rec.to_dict(device_map=dev_map, personnel_map=p_map))
+    # Sprint C: 单点详情也走同一组 helper, 单元素 list 即可
+    dept_map = _build_dept_map(p_map.values())
+    chm_map = _build_channel_machine_map([rec])
+    receiver_map = _build_receiver_resolved_map([rec])
+    freq_map = _build_freq_map([rec])
+    return jsonify(rec.to_dict(device_map=dev_map, personnel_map=p_map,
+                               dept_map=dept_map, channel_machine_map=chm_map,
+                               receiver_resolved_map=receiver_map, freq_map=freq_map))
 
 
 # ─────────────────────────────────────────────────────────
@@ -552,20 +639,61 @@ def upload_recording():
     channel_machine_code = (request.form.get('channel_machine_code')
                             or request.form.get('channelMachineCode'))
 
+    # Sprint C (2026-05-21): 驱动协议透传字段
+    speaker_id_hex = (request.form.get('speaker_id_hex')
+                      or request.form.get('speakerId'))
+    receiver_id_hex = (request.form.get('receiver_id_hex')
+                       or request.form.get('receiverId'))
+    communication_timeslot = _safe_int(
+        request.form.get('communication_timeslot')
+        or request.form.get('communicationTimeSlot')
+    )
+
+    def _hex_to_int(h):
+        if not h:
+            return None
+        try:
+            return int(str(h).strip(), 16)
+        except (ValueError, TypeError):
+            return None
+
+    speaker_talkie_id = _hex_to_int(speaker_id_hex)
+    receiver_talkie_id = _hex_to_int(receiver_id_hex)
+
+    # 主呼方设备: 优先 talkie_id (驱动协议主键), device_code 仅 fallback (历史/远古链路)
     dev = None
-    if device_code:
+    if speaker_talkie_id is not None:
+        dev = Device.query.filter_by(
+            talkie_id=speaker_talkie_id, deleted_at=None
+        ).first()
+    if dev is None and device_code:
         dev = Device.query.filter_by(device_code=device_code, deleted_at=None).first()
     project_id = dev.project_id if dev else None
     device_id = dev.id if dev else None
 
-    # B: device_code 查不到时用信道机 project_id 兜底
-    # (对讲机尚未注册时 device_id 仍留 NULL, 仅回推 project_id)
-    if project_id is None and channel_machine_code:
+    # 信道机 FK 解析: channel_machine_code → Device.device_code → channel_machine_id
+    channel_machine_id = None
+    cm_dev = None
+    if channel_machine_code:
         cm_dev = Device.query.filter_by(
             device_code=channel_machine_code, deleted_at=None
         ).first()
         if cm_dev:
-            project_id = cm_dev.project_id
+            channel_machine_id = cm_dev.id
+
+    # B: device_code/talkie_id 都查不到时用信道机 project_id 兜底
+    if project_id is None and cm_dev is not None:
+        project_id = cm_dev.project_id
+
+    # 主呼方 personnel: DeviceBinding (unbound_at IS NULL) 反查
+    personnel_id = None
+    if device_id is not None:
+        from app.models.device import DeviceBinding
+        binding = DeviceBinding.query.filter_by(
+            device_id=device_id, unbound_at=None
+        ).first()
+        if binding:
+            personnel_id = binding.personnel_id
 
     start_time = _parse_inbound_dt(request.form.get('start_time')
                                    or request.form.get('startTime'))
@@ -615,6 +743,7 @@ def upload_recording():
     rec = Recording(
         device_id=device_id,
         device_code=device_code,
+        personnel_id=personnel_id,
         project_id=project_id,
         call_type=call_type,
         start_time=start_time,
@@ -624,9 +753,13 @@ def upload_recording():
         original_name=original_name,
         file_size=file_size,
         mime_type='audio/mpeg',
+        # Sprint C: 驱动协议字段
+        speaker_talkie_id=speaker_talkie_id,
+        receiver_talkie_id=receiver_talkie_id,
+        communication_timeslot=communication_timeslot,
+        channel_machine_code=channel_machine_code,
+        channel_machine_id=channel_machine_id,
     )
-    if hasattr(Recording, 'channel_machine_code'):
-        rec.channel_machine_code = channel_machine_code
     db.session.add(rec)
     db.session.commit()
 

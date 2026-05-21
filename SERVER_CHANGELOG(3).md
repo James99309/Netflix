@@ -2121,3 +2121,82 @@ ECharts 复用项目已有 `echarts@6.0` + `vue-echarts@8.0` (OverviewScreen 引
 - 设计 plan: `~/.claude/plans/swirling-zooming-newt.md`
 - 容器热改规则: `[[feedback_silent_class_hotpatch]]` (2026-05-21 扩展为通用)
 - 驱动 ZIP 重打: vol2 `2026-05-15 G-019.5`, vol2 `驱动 V1.0.3 重打` 系列
+
+
+---
+
+## G-034 通话录音 Sprint A-D 应用问题修复 + 协议增强 (2026-05-21)
+
+设计 plan: `~/.claude/plans/swirling-zooming-newt.md` (Sprint A-E 切片). G-032 + G-033 模块上线后用户实测发现 5 个应用问题, 围绕**驱动协议字段被网关丢弃 → 云端无法做人员/信道机关联 → 前端展示价值打折**主链路, 分 A-D 落地 + B-fix 紧急修复 + E 待校准。
+
+### Sprint A 前端数据分析自动刷新 (云端仓库 — frontend)
+
+| 文件 | 改动 |
+|---|---|
+| `frontend/src/views/CallRecordings.vue` | 仅当 `tab === 'analysis' && period === 'today'` 时 30s `setInterval(loadAnalysis)`; 切 tab/period/unmount 都 clearInterval |
+
+### Sprint B 网关协议字段补全 (网关仓库)
+
+驱动 V1.0.3 `RecordInfoDto` 反编译: 含 9 字段 (voicePath/speakerId/receiverId/communicationTimeSlot/channelMachineCode/callType/startTime/endTime/createTime), 网关 `compat.update_record_info` 老逻辑只接 5 个 (fileName/callType/startTime/overTime/duration) **且字段名错位** (driver 主名 voicePath/endTime, 网关误用 fileName/overTime)。
+
+| 文件 | 改动 |
+|---|---|
+| `app/models/recording.py` | 加 4 列: `speaker_id_hex` VARCHAR(32), `receiver_id_hex` VARCHAR(32), `communication_timeslot` INT, `channel_machine_code` VARCHAR(64) |
+| `app/__init__.py` | 启动 ALTER recording 加 4 列 (排在 [[migration_ordering_trap]] bootstrap 之前) |
+| `app/routes/compat.py` | `update_record_info`: file_name 改 `voicePath` 主名 + `fileName` fallback; over_time 改 `endTime` 主名 + `overTime` fallback; 入库 4 新字段; `syn_recording_file`: 同样 voicePath/endTime 双向兼容, meta 透传 4 新字段给云端 (snake_case key 对齐云端 ingest) |
+
+### Sprint B-fix 紧急: driver V1.0.3 发 `List<RecordInfoDto>` 不是 dict (网关仓库)
+
+**根因**: 服务器 5/21 上午异常断电 + 手动启动 docker 后, driver JVM 重启, 第一通真实 PTT 进来时网关每次返回 `errorNo=-1 recordInfoDto must be object`. 反查驱动 log 抓到 driver 实际 POST body 是 `[{...}]` 一个 list (`List<RecordInfoDto>`), Sprint B 入口 `if not isinstance(rec, dict): return _err(...)` 拒收。
+
+**这个 bug git HEAD 就在**(不是 Sprint B 引入), 之前 id 53-58 能成功只是 driver 重启较少没暴露。Sprint B 验证时 mock 用的 dict-form POST, 没覆盖真实 List 路径 — 教训记入 [[feedback_patch_script_protocol]] 衍生项。
+
+| 文件 | 改动 |
+|---|---|
+| `app/routes/compat.py` | `update_record_info` 入口改 `items = raw if isinstance(raw, list) else [raw]; for rec in items: ...`, 单 list 多 dto 逐个入库, 返回 `{ids: [..]}`; `syn_recording_file` 同样兼容 (取 items[0] 因 multipart 一次一个文件) |
+
+**E2E 验证**: HUP gunicorn (PID 1 graceful reload) → mock list-form POST 返回 `ids=[62]` → 等 driver 自然 retry → 真实 POST resp `{"data":"{\"ids\":[61/63/64/65/67]}","errorNo":"0"}` 全部入库, `uploaded_at` 写入, 云端 Sprint C 解析 `channel_machine_id=10835` ✅.
+
+### Sprint C 云端 schema + ingest 重做 (云端仓库)
+
+| 文件 | 改动 |
+|---|---|
+| `app/models/recording.py` | 加 5 列: `speaker_talkie_id` INT (= `int(speakerId, 16)`), `receiver_talkie_id` INT, `communication_timeslot` INT, `channel_machine_code` VARCHAR(64) index, `channel_machine_id` INT FK→devices.id; `relationship('Device', foreign_keys=[channel_machine_id])`; `to_dict()` 加 6 个 batch map kwargs + 返回 12 新字段 (speaker/receiver_talkie_id/personnel_name/department, channel_machine_name, frequency_mhz, communication_timeslot 等) |
+| `app/__init__.py` | ALTER recordings 加 5 列 + 2 partial index (speaker_talkie_id, channel_machine_id, WHERE deleted_at IS NULL) |
+| `app/routes/call_recordings.py` | C.9 `upload_recording` 重做: hex → int → Device.talkie_id 查主呼方设备 (兜底 device_code 老路径), DeviceBinding.unbound_at IS NULL 反查 personnel, channel_machine_code → channel_machine_id; C.1 list / C.2 detail 加 4 batch helper (`_build_dept_map`/`_build_channel_machine_map`/`_build_receiver_resolved_map`/`_build_freq_map`) 减少 N+1 |
+
+**E2E 验证** (容器内 PYTHONPATH=/app python3): mock Recording (speaker_id_hex=`000007D1`, channel_machine_code=`4f0b5dea7375442289e080c00ccdb398`) → 6 batch helper 联查 → personnel_name=`张贺`, speaker_department=`保安一部`, channel_machine_name=`和源信道机-中继台1号`. 
+
+**注意**: plan 里写 `DeviceBinding.filter_by(active=True)` 错了, 实际 schema 是 `unbound_at IS NULL` — patch 时纠正。
+
+### Sprint D 前端通话列表 PageLayout + 13 列 (云端仓库 — frontend)
+
+| 文件 | 改动 |
+|---|---|
+| `frontend/src/views/CallRecordings.vue` | 通话列表 Tab 用 `<PageLayout>` 三段式包: #top 筛选条 / 默认 slot 表格 (overflow-x:auto, 1590px min-width) / #bottom `<NfPagination>` 吸底; 13 列 (类型/呼叫方设备+talkie_id 副行/呼叫方/部门/被叫设备/被叫方/信道机/频率/时隙/时长/开始/结束/操作); 播放抽屉补呼叫方+部门/被叫方+部门/信道机/频率/时隙; `.recordings-page` h100 flex column overflow:hidden, `.tab-pane`/`.tab-pane-scroll`/`.data-table-12col`/`.cell-sub` 配套 CSS |
+
+**部署**: `node:20-slim` docker run 构建 dist → docker cp 进 netflex-app → 三向 md5 一致 `d13b76683d01c83ef16bcb59bd23c949` (host=container=:5003 curl) ✅.
+
+### Sprint E callType 现场校准 (待用户 PTT 三种呼叫各一通后确认)
+
+驱动 V1.0.3 `ServerHandler.channelRead0` HJ 分支: `callType = arrVal[18]`, **无任何转换或字典查表**, 直接进 dto. 云端 `Recording.CALL_TYPE_LABELS = {0:'全呼', 1:'私呼', 2:'组呼'}` 是云端模型自己定的, 跟硬件原始字节语义可能不符. 待 PTT 三种各一通后看 DB 实际 call_type 数字, 若不对齐则改 CALL_TYPE_LABELS 字典.
+
+### 重启/异常断电自愈盘点 (用户问的加固清单)
+
+| 项 | 现状 | 评估 |
+|---|---|---|
+| docker daemon | `systemctl is-enabled docker = enabled` | ✅ 服务器重启自起 |
+| 业务容器 restart policy | edge-gateway/edge-mysql/netflex-app/netflex-db 全部 `unless-stopped` | ✅ |
+| mp3 / driver ZIP / 录音 uploads | 全部 host bind mount, 容器重建不丢 | ✅ |
+| driver JVM 自愈 | `driver_sync` 每 60s probe + 拉起 stopped driver (MAX_CONSECUTIVE_FAILURES 上限) | ✅ |
+| sync_log retry | MySQL 持久化, 容器重启继续 retry pending; 但 dead 状态 38 行**永不自动重试** | ⚠️ 长期黑洞, 需 ops 重激活接口 |
+| **本次改动 baked-in** | 容器内 r-w layer 有 'Sprint B-fix', 镜像 grep 0 处 | 🔴 **B1 高优**: 任何 `docker compose down/up` 全部退回老代码, 需 git commit + rebuild image |
+| docker daemon 自动启动后业务容器 38 分钟空窗 | 14:08 dockerd done, 容器从 14:46 才起, 中间 stale sandbox cleanup error | ⚠️ C1 待排查, 下次主动 reboot 抓 journalctl 看时间线 |
+| driver 协议版本回归 | Sprint B mock 用 dict-form 没覆盖 driver 真实 List 形态 | ⚠️ B2 长期: driver 启动时自报 protocol_version, 网关按版本路由 |
+
+### 关联
+
+- 设计 plan: `~/.claude/plans/swirling-zooming-newt.md`
+- 上一段: G-032 + G-033 通话录音模块全期落地 (2026-05-21 同日早些时候)
+- driver V1.0.3 协议: vol2 `2026-05-15 G-019.5`
+- 容器热改规则: `[[feedback_silent_class_hotpatch]]`
