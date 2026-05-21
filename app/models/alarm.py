@@ -152,33 +152,6 @@ class AlarmEvent(db.Model):
         }
 
 
-# G-031.3 (2026-05-21): 管理员对告警实例的处理记录 (审计性, 不改变 alarm.status)
-class AlarmNote(db.Model):
-    __tablename__ = 'alarm_notes'
-
-    id = db.Column(db.Integer, primary_key=True)
-    alarm_id = db.Column(
-        db.Integer,
-        db.ForeignKey('alarms.id', ondelete='CASCADE'),
-        nullable=False,
-        index=True,
-    )
-    user_id = db.Column(db.Integer, nullable=True)
-    user_name = db.Column(db.String(64), nullable=True)
-    content = db.Column(db.Text, nullable=False)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'alarm_id': self.alarm_id,
-            'user_id': self.user_id,
-            'user_name': self.user_name,
-            'content': self.content,
-            'created_at': self.created_at.isoformat() if self.created_at else None,
-        }
-
-
 class AlarmRule(db.Model):
     __tablename__ = 'alarm_rules'
 

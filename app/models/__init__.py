@@ -9,7 +9,7 @@ from app.models.patrol import (
 )
 from app.models.user import User
 from app.models.service_account import ServiceAccount
-from app.models.alarm import AlarmCode, Alarm, AlarmEvent, AlarmNote, AlarmRule, AlarmRuleTemplate, AlarmRuleTemplateItem  # G-031: +AlarmEvent, G-031.3: +AlarmNote
+from app.models.alarm import AlarmCode, Alarm, AlarmEvent, AlarmRule, AlarmRuleTemplate, AlarmRuleTemplateItem  # G-031: +AlarmEvent
 from app.models.workorder import (
     WorkOrder, WorkOrderAlarmItem, WorkOrderMaintenanceItem, WorkOrderHistory,
 )
@@ -37,7 +37,7 @@ __all__ = [
     "Personnel", "ProductType", "Device",
     "DeviceBinding", "DeviceParamValue", "PatrolCheckpoint", "PatrolRoute",
     "PatrolRoutePoint", "PatrolPlan", "PatrolTask", "PatrolCheckin", "PatrolException",
-    "User", "ServiceAccount", "AlarmCode", "Alarm", "AlarmEvent", "AlarmNote", "AlarmRule",
+    "User", "ServiceAccount", "AlarmCode", "Alarm", "AlarmEvent", "AlarmRule",
     "AlarmRuleTemplate", "AlarmRuleTemplateItem",
     "WorkOrder", "WorkOrderAlarmItem", "WorkOrderMaintenanceItem", "WorkOrderHistory",
     "Notification", "Recording", "TalkieReport",

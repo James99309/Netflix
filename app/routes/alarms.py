@@ -345,16 +345,6 @@ def device_alarm_summary(did):
         events_q = events_q.filter(AlarmEvent.occurred_at >= since_dt)
     events_all = events_q.order_by(AlarmEvent.occurred_at.desc()).all()
 
-    # 3.5) G-031.3: alarm_notes (按 alarm_id 分组, 取最近 5 条/实例)
-    from app.models import AlarmNote
-    alarm_ids = [a.id for a in alarms_all]
-    notes_by_alarm = {}
-    if alarm_ids:
-        notes_all = AlarmNote.query.filter(AlarmNote.alarm_id.in_(alarm_ids))\
-            .order_by(AlarmNote.created_at.desc()).all()
-        for n in notes_all:
-            notes_by_alarm.setdefault(n.alarm_id, []).append(n)
-
     # 4) 按 alarm_type / alarm_code 分组
     by_code_instances = {}
     for a in alarms_all:
@@ -433,9 +423,6 @@ def device_alarm_summary(did):
                     'handled_by': a.handled_by,
                     'handled_at': a.handled_at.isoformat() if a.handled_at else None,
                     'updated_at': a.updated_at.isoformat() if a.updated_at else None,
-                    'handle_note': a.handle_note,
-                    'notes': [n.to_dict() for n in notes_by_alarm.get(a.id, [])[:5]],
-                    'notes_count': len(notes_by_alarm.get(a.id, [])),
                 }
                 for a in instances_in_range
             ],
@@ -697,42 +684,6 @@ def handle_alarm(aid):
     except Exception:
         pass
     return jsonify(alarm.to_dict())
-
-
-# ── G-031.3 (2026-05-21): 告警处理记录 (审计性, 不改变 alarm.status) ──
-
-@bp.route('/api/alarms/<int:aid>/notes', methods=['GET'])
-@login_required
-def list_alarm_notes(aid):
-    from app.models import AlarmNote
-    Alarm.query.get_or_404(aid)
-    notes = AlarmNote.query.filter_by(alarm_id=aid)\
-        .order_by(AlarmNote.created_at.desc()).all()
-    return jsonify([n.to_dict() for n in notes])
-
-
-@bp.route('/api/alarms/<int:aid>/notes', methods=['POST'])
-@login_required
-def add_alarm_note(aid):
-    from app.models import AlarmNote, User
-    alarm = Alarm.query.get_or_404(aid)
-    data = request.get_json() or {}
-    content = (data.get('content') or '').strip()
-    if not content:
-        return jsonify({'error': 'content required'}), 400
-    if len(content) > 2000:
-        return jsonify({'error': 'content too long (max 2000)'}), 400
-    uid = int(get_jwt_identity())
-    u = User.query.get(uid)
-    note = AlarmNote(
-        alarm_id=alarm.id,
-        user_id=uid,
-        user_name=(u.realname or u.nickname or u.account) if u else None,
-        content=content,
-    )
-    db.session.add(note)
-    db.session.commit()
-    return jsonify(note.to_dict()), 201
 
 
 # G-030: /api/alarm-rules PUT 已删 (见上方注释)
