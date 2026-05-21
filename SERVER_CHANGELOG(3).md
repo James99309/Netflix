@@ -2269,3 +2269,170 @@ ECharts 复用项目已有 `echarts@6.0` + `vue-echarts@8.0` (OverviewScreen 引
 - 容器热改规则: `[[feedback_silent_class_hotpatch]]`
 - 异常检测反证规则: `[[feedback_signal_negative_control]]`
 - 设计 plan: `~/.claude/plans/swirling-zooming-newt.md`
+
+---
+
+## G-035 通话录音 Sprint G 应用层 7 项整改 + 按系统区分 (2026-05-21)
+
+### 背景
+
+G-032/G-033/G-034 落地后用户做产品级 review, 提出 8 条整改 (前 7 条按编号 + 第 8 条按系统区分):
+
+1. 数据分析 tab 0s 通话不算有效, 卡片/图表全部需排除
+2. 通话列表"呼叫方设备"拆为"呼叫方设备 + 设备ID"两列; 删"被叫设备"列; 被叫方按 call_type + receiver_id 关联解析 (全体 / 私呼人员 / 组呼组ID)
+3. 列表增加序号列
+4. "隐藏空录音"checkbox 保持现状 (默认勾选 = 隐藏 0s)
+5. 列表内容 30s 定时刷新 (跟分析 tab 30s 对齐)
+6. 筛选条件去掉"设备"过滤项 (用处不大)
+7. "人员"筛选下拉只显示当前项目组织人员 (老数据混入)
+8. **关键**: 录音没区分系统, 一个项目多个系统时所有录音混在一起; 类似筛选条件加"系统"下拉, 默认/消防/保安各自看
+
+### 关联逻辑设计 (按系统区分)
+
+录音 → 系统映射主链:
+
+```
+Recording.channel_machine_id  →  Device.system_id  →  Recording.system_id
+```
+
+**为什么用信道机而不是对讲机**:
+
+| 来源 | 可靠性 | 备注 |
+|---|---|---|
+| `channel_machine_id` | ★★★ | 驱动每条上行必带 `channelMachineCode`; 信道机一定注册在 system 下 |
+| 主呼 `device_id` | ★★ | 对讲机有未注册风险, `device_id` 可能 NULL |
+| `receiver_talkie_id` | ★ | 全呼是广播 ID, 组呼是组号, 都不是设备 ID |
+
+**填充优先级** (upload + 历史回填同套):
+1. 信道机查到 → `cm_dev.system_id` (主路径)
+2. 主呼对讲机查到 → `dev.system_id` (兜底)
+3. 都没有 → NULL
+
+**回填实测**: 217 条历史录音全部走主路径 (`cm=217 fallback_dev=0`), 兜底 0 次, 信道机关联完整.
+19 条 NULL 孤儿 = 早期 `000007D1` 没 `channel_machine_code` 的老数据, "全部系统"能看到, 选具体系统过滤掉.
+
+### 改造 — 后端 (cloud)
+
+#### `app/models/recording.py`
+
+加 `system_id INTEGER FK → systems.id ON DELETE SET NULL` (`indexed`), `to_dict` 输出 `system_id`.
+
+#### `app/__init__.py` (auto-migrate)
+
+```python
+if 'system_id' not in rec_cols:
+    _rec_adds.append(('system_id', 'INTEGER'))
+# 索引
+CREATE INDEX IF NOT EXISTS idx_recordings_system ON recordings (system_id) WHERE deleted_at IS NULL
+# 历史回填 (幂等, IS NULL 守护)
+UPDATE recordings r SET system_id = d.system_id
+FROM devices d
+WHERE r.system_id IS NULL AND r.deleted_at IS NULL
+  AND r.channel_machine_id IS NOT NULL AND d.id = r.channel_machine_id AND d.system_id IS NOT NULL
+# 兜底: 主呼对讲机
+UPDATE recordings r SET system_id = d.system_id
+FROM devices d
+WHERE r.system_id IS NULL AND ... AND d.id = r.device_id AND d.system_id IS NOT NULL
+```
+
+部署一次 log 出: `[migrate] Sprint G: recordings.system_id backfilled cm=217 fallback_dev=0`.
+
+#### `app/routes/call_recordings.py`
+
+| 改动 | 描述 |
+|---|---|
+| `_base_query` | 加 `system_id` 参数过滤; `ignore_min_duration` 改名 `enforce_min_duration` (反向语义), 数据分析路由传 True 强制 ≥1s |
+| `upload_recording` | 落库前算 `system_id = cm_dev.system_id or dev.system_id`, 写入 Recording |
+| `recordings_stats` | 加 `system_id` 过滤; 强制 `min_duration ≥ 1`; 移除 `effective_count` 单独算 (现在 = count, ratio 永远 1.0, 字段保留兼容老 build); **新增 `avg_duration_sec`** |
+| `recordings_trend` | 加 `system_id` 过滤 + 强制 ≥1s |
+| `recordings_distribution` | 加 `system_id` 过滤 + 强制 ≥1s; **按派生 `call_kind` 分组 (broadcast/private/group/unknown), 不再按 raw `call_type`** — 之前 raw 分组会把全呼+组呼合并 (call_type 都是 0), call_type=3 错标"未知", 跟列表口径对不上 |
+| `recordings_duration_buckets` | 7 档 → **6 档** (去掉 `b0` 0s 桶), 用 `enforce_min_duration=True` 走相同 ≥1s 口径 |
+| `recordings_top` | 加 `system_id` + 强制 ≥1s |
+
+### 改造 — 前端
+
+#### `frontend/src/views/CallRecordings.vue`
+
+**数据分析 tab**:
+
+- 周期切换栏右侧加"系统"下拉 (`analysisSystem` ref, `systemOpts` 来自 `projectStore.systems`); `margin-left: auto` 推到行尾
+- 第 4 张统计卡 "有效通话率" → **"平均通话时长"** (因 0s 全局过滤后 effective_ratio 永远 100% 无意义, 用 `avg_duration_sec` 取而代之)
+- 新 formatter `fmtAvgDuration(sec)`: `<60s` 输出 `2.8s` (1 位小数); `≥60s` 输出 `1m23.4s`; `≥3600s` 输出 `1h2.5m` — 不动 `fmtDurationLong` 避免影响趋势图
+
+**通话列表 tab**:
+
+- filter-bar 加"系统"下拉 (`filterSystem`, 同一份 `systemOpts`); 删"设备"下拉 + `devices` ref + `loadDevices()`
+- 表头 13 列 → **14 列**: `# / 类型 / 呼叫方设备 / 设备ID / 呼叫方 / 部门 / 被叫方 / 信道机 / 频率 / 时隙 / 时长 / 开始时间 / 结束时间 / 操作`
+- 序号 = `(page-1)*pageSize + idx + 1`
+- 拆"呼叫方设备" 单元格的 sub `ID:` 为独立"设备ID"列, 显示 `speaker_talkie_id` (Radio ID 十进制)
+- 删"被叫设备"列
+- 被叫方按 `call_type_label` 分支渲染:
+  - 全呼 → `"全体"`
+  - 私呼 → `receiver_personnel_name` 或 `receiver_device_name` 或 `ID xxx`
+  - 组呼 → `"组 xxx"` (等部门组呼 ID 配置落地后再翻译为部门名)
+- CSS `data-table-12col` (类名保留) 重写 grid-template-columns: `60 80 140 90 100 110 140 150 100 80 80 160 160 150` (min-width 1600)
+- 列表 30s 自动刷新 (`listTimer`, `tab === 'list'` 时启动, `onBeforeUnmount` 清理)
+- `loadPersonnel()` 加 `project_id` 参数; `watch(currentProjectId)` 切项目时清空两个 system filter 并重载人员
+
+#### 共享参数构造抽出
+
+```js
+function _analysisParams() {
+  // project_id + system_id + 日期 (5 个数据分析路由共用)
+}
+```
+
+### 验证
+
+#### 后端 (Flask test_client)
+
+```
+STATS:           count=25, avg_duration_sec=2.84, range=今日
+STATS sys=435:   count=7,  avg=2.71              (子集匹配)
+DISTRIBUTION:    broadcast=1, private=1, group=23  (≥1s)
+LIST (min=1):    broadcast=1, private=1, group=23  ✓ 与 distribution 对齐
+DURATION-BUCKETS 6 档: b1(≤5s)=24, b2(6-15s)=1, b3-b6=0 (无 0s 桶)
+```
+
+#### DB
+
+```
+recordings.system_id:
+  435 → 218 行 (默认系统)
+  NULL → 19 行 (早期老数据, 信道机/对讲机都查不到)
+orphan personnel dry-run: 83 全部归属活跃项目, 0 孤儿 — 不需要清理动作
+```
+
+### 部署
+
+通过 `make deploy` 走 image rebuild + container recreate (两次 deploy: 后端三件套 + 前端 vue, 第二次叠加 distribution 派生口径修复 + `fmtAvgDuration` 1 位小数):
+
+```
+docker build -t netflex-app .   # bake src + frontend dist 到 image
+docker compose up -d app         # recreate netflex-app, 加载新 image
+smoke: area.py SHA1 一致, /api/edge/heartbeat 200
+```
+
+**镜像状态**: 已 baked-in 最新代码 (`make deploy` 自动 rebuild + restart). 后续 down/up 不会丢, 改 r-w layer 的风险点不存在.
+
+### 不一致排查 (用户 review 暴露的口径错位)
+
+用户反馈"数据分析的类型分布数据 vs 列表数据对不上": 根因 `recordings_distribution` 按 raw `call_type` 分组 + 用 `CALL_TYPE_LABELS={0:'全呼',1:'私呼',2:'组呼'}` 标签化, 跟列表用的 `derive_call_kind` 口径不一致:
+
+- raw `call_type=0` 包含 全呼 (receiver=0xFFFFFF) + 组呼 (receiver=组号), 被错合并为"全呼"
+- raw `call_type=3` 没在 LABELS 里, 错标"未知"
+
+修复改 `case_when` 派生 kind 后分组, 两边完全对齐.
+
+教训: **派生字段的统一口径**应在 model 层 `derive_call_kind` 落定; route 层后续如果还要 group/filter, 复用同一派生表达式 (case_when), 不能私自走 raw 字段. 类似 [[feedback_signal_negative_control]] 一类需 cross-check 的规则.
+
+### 未来工作 (本次不做)
+
+1. 组呼"组号 → 部门名"翻译: 等部门组呼 ID 配置功能上线后, 后端 `_build_receiver_resolved_map` 加 group_id → department 反查, 前端 "组 xxx" 自动变 "保安一部" 之类
+2. 19 条孤儿 system_id 录音: 默认"全部"看, 选具体系统过滤掉, 不强迫归属
+
+### 关联
+
+- 通话录音模块全期: `2026-05-21 G-032+G-033 + G-034`
+- 派生口径必须统一: model `Recording.derive_call_kind`
+- 平均时长 formatter: `fmtAvgDuration` 在 `CallRecordings.vue`

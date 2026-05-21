@@ -17,7 +17,7 @@
          Tab 1: 数据分析
          ═════════════════════════════════════════════════════ -->
     <div v-show="tab === 'analysis'" class="tab-pane tab-pane-scroll">
-      <!-- 周期切换器 -->
+      <!-- 周期切换器 + 系统下拉 (Sprint G) -->
       <div class="period-bar">
         <span class="period-label">统计周期</span>
         <div class="period-tabs">
@@ -33,6 +33,10 @@
           <input type="date" v-model="customFrom" class="filter-input" @change="loadAnalysis" />
           <span class="filter-sep">-</span>
           <input type="date" v-model="customTo" class="filter-input" @change="loadAnalysis" />
+        </div>
+        <div class="period-system">
+          <span class="period-label">系统</span>
+          <NfSelect v-model="analysisSystem" :options="systemOpts" placeholder="全部" compact @update:modelValue="loadAnalysis" />
         </div>
       </div>
 
@@ -62,9 +66,9 @@
         <div class="stat-card">
           <div class="stat-icon-wrap purple"><CheckCircle2 :size="20" /></div>
           <div class="stat-body">
-            <div class="stat-label">有效通话率</div>
-            <div class="stat-value font-num">{{ fmtRatio(stats?.effective_ratio) }}</div>
-            <div class="stat-sub">{{ stats?.effective_count ?? 0 }} / {{ stats?.count ?? 0 }} 条 &gt; 0s</div>
+            <div class="stat-label">平均通话时长</div>
+            <div class="stat-value font-num">{{ fmtAvgDuration(stats?.avg_duration_sec) }}</div>
+            <div class="stat-sub">仅统计 &gt; 0s 通话</div>
           </div>
         </div>
       </div>
@@ -145,12 +149,12 @@
             <input type="date" v-model="filterTo" class="filter-input" />
           </div>
           <div class="filter-group">
-            <span class="filter-label">类型</span>
-            <NfSelect v-model="filterCallType" :options="callTypeFilterOpts" placeholder="全部" compact />
+            <span class="filter-label">系统</span>
+            <NfSelect v-model="filterSystem" :options="systemOpts" placeholder="全部" compact />
           </div>
           <div class="filter-group">
-            <span class="filter-label">设备</span>
-            <NfSelect v-model="filterDevice" :options="deviceOpts" placeholder="全部" compact />
+            <span class="filter-label">类型</span>
+            <NfSelect v-model="filterCallType" :options="callTypeFilterOpts" placeholder="全部" compact />
           </div>
           <div class="filter-group">
             <span class="filter-label">人员</span>
@@ -178,11 +182,12 @@
 
       <div class="data-table data-table-12col">
         <div class="table-header">
+          <span>#</span>
           <span>类型</span>
           <span>呼叫方设备</span>
+          <span>设备ID</span>
           <span>呼叫方</span>
           <span>部门</span>
-          <span>被叫设备</span>
           <span>被叫方</span>
           <span>信道机</span>
           <span>频率</span>
@@ -196,22 +201,27 @@
           <Mic :size="48" class="icon" />
           <p>暂无录音数据</p>
         </div>
-        <div v-for="r in list" :key="r.id" class="table-row">
+        <div v-for="(r, idx) in list" :key="r.id" class="table-row">
+          <div class="table-cell muted font-num">{{ (page - 1) * pageSize + idx + 1 }}</div>
           <div class="table-cell">
             <span class="type-tag" :class="callTypeCls[r.call_type_label]">{{ r.call_type_label }}</span>
           </div>
-          <div class="table-cell">
-            <div class="cell-main">{{ r.device_name || r.device_code || '—' }}</div>
-            <div class="cell-sub" v-if="r.speaker_talkie_id != null">ID: {{ r.speaker_talkie_id }}</div>
-          </div>
+          <div class="table-cell">{{ r.device_name || r.device_code || '—' }}</div>
+          <div class="table-cell muted font-num">{{ r.speaker_talkie_id != null ? r.speaker_talkie_id : '—' }}</div>
           <div class="table-cell muted">{{ r.personnel_name || '—' }}</div>
           <div class="table-cell muted">{{ r.speaker_department || '—' }}</div>
-          <div class="table-cell">
-            <div class="cell-main">{{ r.receiver_device_name || r.receiver_display || '—' }}</div>
-            <div class="cell-sub" v-if="r.receiver_talkie_id != null && r.receiver_display !== '全体'">ID: {{ r.receiver_talkie_id }}</div>
-          </div>
           <div class="table-cell muted">
-            <span v-if="r.receiver_personnel_name">{{ r.receiver_personnel_name }}<span class="cell-sub" v-if="r.receiver_department"> / {{ r.receiver_department }}</span></span>
+            <!-- Sprint G: 被叫方按 call_type 解析: 全呼→全体, 私呼→人名(ID), 组呼→组ID -->
+            <span v-if="r.call_type_label === '全呼'">全体</span>
+            <template v-else-if="r.call_type_label === '私呼'">
+              <span v-if="r.receiver_personnel_name">{{ r.receiver_personnel_name }}</span>
+              <span v-else-if="r.receiver_device_name">{{ r.receiver_device_name }}</span>
+              <span v-else-if="r.receiver_talkie_id != null" class="font-num">ID {{ r.receiver_talkie_id }}</span>
+              <span v-else>—</span>
+            </template>
+            <template v-else-if="r.call_type_label === '组呼'">
+              <span class="font-num">组 {{ r.receiver_talkie_id ?? '—' }}</span>
+            </template>
             <span v-else>—</span>
           </div>
           <div class="table-cell muted" :title="r.channel_machine_code">{{ r.channel_machine_name || '—' }}</div>
@@ -411,15 +421,15 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
-const devices = ref([])
 const personnel = ref([])
 
 const filterFrom = ref('')
 const filterTo = ref('')
 const filterCallType = ref('')
-const filterDevice = ref('')
 const filterPersonnel = ref('')
 const filterKeyword = ref('')
+const filterSystem = ref('')                  // Sprint G: 通话列表系统过滤
+const analysisSystem = ref('')                // Sprint G: 数据分析系统过滤
 const hideZeroDuration = ref(localStorage.getItem('nf_rec_hide_zero') !== '0')
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
@@ -434,13 +444,14 @@ const callTypeOpts = [
 const callTypeFilterOpts = [{ value: '', label: '全部' }, ...callTypeOpts]
 const callTypeCls = { '全呼': 'broadcast', '私呼': 'private', '组呼': 'group' }
 
-const deviceOpts = computed(() => [
-  { value: '', label: '全部' },
-  ...devices.value.map(d => ({ value: d.id, label: d.name })),
-])
 const personnelOpts = computed(() => [
   { value: '', label: '全部' },
   ...personnel.value.map(p => ({ value: p.id, label: p.name })),
+])
+// Sprint G: 系统下拉数据源 = projectStore.systems
+const systemOpts = computed(() => [
+  { value: '', label: '全部' },
+  ...(projectStore.systems || []).map(s => ({ value: s.id, label: s.name })),
 ])
 
 // ───── 分页处理 (Sprint D: NfPagination emit) ─────
@@ -470,6 +481,21 @@ function fmtDurationLong(sec) {
   if (m) return `${m}m${s}s`
   return `${s}s`
 }
+// Sprint G-fix: 平均通话时长保留小数点后 1 位 (avg_duration_sec 是浮点数)
+function fmtAvgDuration(sec) {
+  if (sec == null) return '—'
+  if (sec >= 3600) {
+    const h = Math.floor(sec / 3600)
+    const m = ((sec % 3600) / 60).toFixed(1)
+    return `${h}h${m}m`
+  }
+  if (sec >= 60) {
+    const m = Math.floor(sec / 60)
+    const s = (sec % 60).toFixed(1)
+    return `${m}m${s}s`
+  }
+  return `${sec.toFixed(1)}s`
+}
 function fmtRatio(r) {
   if (r == null) return '—'
   return (r * 100).toFixed(1) + '%'
@@ -482,26 +508,28 @@ function fmtSize(b) {
 }
 
 // ───── 加载: 分析区 ─────
-async function loadStats() {
+// Sprint G: 数据分析共享参数构造 (project_id + system_id + 日期)
+function _analysisParams() {
   const { from, to } = periodRange()
   const params = new URLSearchParams()
   if (from) params.set('date_from', from)
   if (to) params.set('date_to', to)
   if (projectStore.currentProjectId) params.set('project_id', projectStore.currentProjectId)
+  if (analysisSystem.value) params.set('system_id', analysisSystem.value)
+  return params
+}
+
+async function loadStats() {
   try {
-    stats.value = await api.get('/api/recordings/stats?' + params.toString())
+    stats.value = await api.get('/api/recordings/stats?' + _analysisParams().toString())
   } catch {
     stats.value = null
   }
 }
 
 async function loadTrend() {
-  const { from, to } = periodRange()
-  const params = new URLSearchParams()
+  const params = _analysisParams()
   params.set('granularity', granularity.value)
-  if (from) params.set('date_from', from)
-  if (to) params.set('date_to', to)
-  if (projectStore.currentProjectId) params.set('project_id', projectStore.currentProjectId)
   try {
     const res = await api.get('/api/recordings/trend?' + params.toString())
     trendBuckets.value = res.buckets || []
@@ -511,13 +539,8 @@ async function loadTrend() {
 }
 
 async function loadDistribution() {
-  const { from, to } = periodRange()
-  const params = new URLSearchParams()
-  if (from) params.set('date_from', from)
-  if (to) params.set('date_to', to)
-  if (projectStore.currentProjectId) params.set('project_id', projectStore.currentProjectId)
   try {
-    const res = await api.get('/api/recordings/distribution?' + params.toString())
+    const res = await api.get('/api/recordings/distribution?' + _analysisParams().toString())
     distributionItems.value = res.items || []
   } catch {
     distributionItems.value = []
@@ -525,13 +548,8 @@ async function loadDistribution() {
 }
 
 async function loadDurationBuckets() {
-  const { from, to } = periodRange()
-  const params = new URLSearchParams()
-  if (from) params.set('date_from', from)
-  if (to) params.set('date_to', to)
-  if (projectStore.currentProjectId) params.set('project_id', projectStore.currentProjectId)
   try {
-    const res = await api.get('/api/recordings/duration-buckets?' + params.toString())
+    const res = await api.get('/api/recordings/duration-buckets?' + _analysisParams().toString())
     durationBuckets.value = res.buckets || []
   } catch {
     durationBuckets.value = []
@@ -539,13 +557,9 @@ async function loadDurationBuckets() {
 }
 
 async function loadTops() {
-  const { from, to } = periodRange()
-  const baseQS = new URLSearchParams()
+  const baseQS = _analysisParams()
   baseQS.set('limit', '10')
   baseQS.set('metric', topMetric.value)
-  if (from) baseQS.set('date_from', from)
-  if (to) baseQS.set('date_to', to)
-  if (projectStore.currentProjectId) baseQS.set('project_id', projectStore.currentProjectId)
   try {
     const [d, p] = await Promise.all([
       api.get(`/api/recordings/top?dim=device&${baseQS.toString()}`),
@@ -703,7 +717,7 @@ async function loadList() {
     params.set('page', String(page.value))
     params.set('page_size', String(pageSize.value))
     if (filterCallType.value !== '') params.set('call_kind', filterCallType.value)
-    if (filterDevice.value) params.set('device_id', filterDevice.value)
+    if (filterSystem.value) params.set('system_id', filterSystem.value)  // Sprint G
     if (filterPersonnel.value) params.set('personnel_id', filterPersonnel.value)
     if (filterFrom.value) params.set('date_from', filterFrom.value)
     if (filterTo.value) params.set('date_to', filterTo.value)
@@ -723,15 +737,13 @@ function onHideZeroToggle() {
   loadList()
 }
 
-async function loadDevices() {
-  try {
-    const res = await api.get('/api/devices')
-    devices.value = (res.items || res || []).filter(d => d.device_type === 'walkie_talkie')
-  } catch { devices.value = [] }
-}
+// Sprint G: loadDevices 已删除 (筛选条件不再含"设备")
 async function loadPersonnel() {
   try {
-    const res = await api.get('/api/personnel')
+    const params = new URLSearchParams()
+    if (projectStore.currentProjectId) params.set('project_id', projectStore.currentProjectId)
+    const qs = params.toString()
+    const res = await api.get('/api/personnel' + (qs ? '?' + qs : ''))
     personnel.value = res || []
   } catch { personnel.value = [] }
 }
@@ -740,7 +752,7 @@ function resetFilters() {
   filterFrom.value = ''
   filterTo.value = ''
   filterCallType.value = ''
-  filterDevice.value = ''
+  filterSystem.value = ''
   filterPersonnel.value = ''
   filterKeyword.value = ''
   page.value = 1
@@ -837,14 +849,33 @@ function stopAnalysisAutoRefresh() {
 }
 watch([tab, period], startAnalysisAutoRefresh, { immediate: true })
 
+// ───── 列表 Tab 自动刷新 (Sprint G, 30s 轮询) ─────
+let listTimer = null
+function startListAutoRefresh() {
+  stopListAutoRefresh()
+  if (tab.value === 'list') {
+    listTimer = setInterval(loadList, 30000)
+  }
+}
+function stopListAutoRefresh() {
+  if (listTimer) {
+    clearInterval(listTimer)
+    listTimer = null
+  }
+}
+watch(tab, startListAutoRefresh, { immediate: true })
+
 // ───── 项目切换联动 ─────
+// Sprint G: 项目切换时, 同时重载人员下拉 + 清空系统过滤
 watch(() => projectStore.currentProjectId, () => {
+  filterSystem.value = ''
+  analysisSystem.value = ''
+  loadPersonnel()
   loadAnalysis()
   loadList()
 })
 
 onMounted(() => {
-  loadDevices()
   loadPersonnel()
   loadAnalysis()
   loadList()
@@ -852,6 +883,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopAnalysisAutoRefresh()
+  stopListAutoRefresh()
   if (audioSrc.value) URL.revokeObjectURL(audioSrc.value)
 })
 </script>
@@ -906,6 +938,8 @@ onBeforeUnmount(() => {
 }
 .period-tab.active { background: var(--black); color: var(--bg); border-color: var(--black); }
 .custom-range { display: flex; align-items: center; gap: 6px; }
+/* Sprint G: 系统下拉跟周期 tabs 同一行, 用 margin-left:auto 推到右侧 */
+.period-system { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
 /* Stat cards */
 .stat-grid {
@@ -1025,25 +1059,26 @@ onBeforeUnmount(() => {
 .empty-state .icon { margin-bottom: 16px; opacity: 0.4; }
 .empty-state p { font-size: 14px; }
 
-/* Sprint D: 12 列宽表 + 横向滚 (表格 wrap 在 PageLayout 的 .pg-scroll 里) */
+/* Sprint G: 14 列宽表 (新增 序号/设备ID, 删除 被叫设备列) */
 .data-table-12col .table-header,
 .data-table-12col .table-row {
   display: grid;
   grid-template-columns:
+    60px        /* 序号 */
     80px        /* 类型 */
-    160px       /* 呼叫方设备 */
+    140px       /* 呼叫方设备 */
+    90px        /* 设备ID */
     100px       /* 呼叫方 */
     110px       /* 部门 */
-    160px       /* 被叫设备 */
     140px       /* 被叫方 */
-    160px       /* 信道机 */
-    110px       /* 频率 */
+    150px       /* 信道机 */
+    100px       /* 频率 */
     80px        /* 时隙 */
     80px        /* 时长 */
     160px       /* 开始时间 */
     160px       /* 结束时间 */
     150px;      /* 操作 */
-  min-width: 1590px;
+  min-width: 1600px;
   align-items: center;
   gap: 0 12px;
 }

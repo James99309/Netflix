@@ -74,11 +74,11 @@ def _parse_date_param(s, end_of_day=False):
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _base_query(args, *, soft_delete=True, ignore_min_duration=False):
-    """构造基础 Recording 查询: 软删除 + project_id + 日期范围 + min_duration。
+def _base_query(args, *, soft_delete=True, enforce_min_duration=False):
+    """构造基础 Recording 查询: 软删除 + project_id + system_id + 日期范围 + min_duration。
 
-    ignore_min_duration=True 时强制忽略 min_duration 参数 (duration-buckets 用,
-    保证 0s 桶始终展示)。
+    enforce_min_duration=True (数据分析路由用): 即使 args 没传 min_duration, 也强制 ≥1
+    过滤 0s. 列表路由不传, 让 hideZeroDuration toggle 控制.
     """
     q = Recording.query
     if soft_delete:
@@ -89,6 +89,11 @@ def _base_query(args, *, soft_delete=True, ignore_min_duration=False):
         q = q.filter(Recording.project_id == project_id)
     q = apply_project_scope(q, Recording.project_id)
 
+    # Sprint G (2026-05-21): system_id 过滤 (跨系统区分通话)
+    system_id = args.get('system_id', type=int)
+    if system_id is not None:
+        q = q.filter(Recording.system_id == system_id)
+
     df = _parse_date_param(args.get('date_from'))
     dt = _parse_date_param(args.get('date_to'), end_of_day=True)
     if df is not None:
@@ -96,10 +101,11 @@ def _base_query(args, *, soft_delete=True, ignore_min_duration=False):
     if dt is not None:
         q = q.filter(Recording.start_time <= dt)
 
-    if not ignore_min_duration:
-        md = args.get('min_duration', type=int)
-        if md is not None and md > 0:
-            q = q.filter(and_(Recording.duration.isnot(None), Recording.duration >= md))
+    md = args.get('min_duration', type=int)
+    if md is None and enforce_min_duration:
+        md = 1
+    if md is not None and md > 0:
+        q = q.filter(and_(Recording.duration.isnot(None), Recording.duration >= md))
 
     return q
 
@@ -315,34 +321,45 @@ def recordings_stats():
     if project_id is not None:
         q = q.filter(Recording.project_id == project_id)
     q = apply_project_scope(q, Recording.project_id)
+    # Sprint G (2026-05-21): system_id 过滤
+    system_id = args.get('system_id', type=int)
+    if system_id is not None:
+        q = q.filter(Recording.system_id == system_id)
     if df_utc is not None:
         q = q.filter(Recording.start_time >= df_utc)
     if dt_utc is not None:
         q = q.filter(Recording.start_time <= dt_utc)
 
+    # Sprint G (2026-05-21): 数据分析默认排除 0s 通话 (信道机短按等无效记录),
+    # 客户端若显式传 min_duration=0 也按 1 强制 (避免污染统计)
     md = args.get('min_duration', type=int)
-    if md is not None and md > 0:
-        q = q.filter(and_(Recording.duration.isnot(None), Recording.duration >= md))
+    if md is None or md < 1:
+        md = 1
+    q = q.filter(and_(Recording.duration.isnot(None), Recording.duration >= md))
 
-    # 单次扫描算 4 个指标
+    # Sprint G (2026-05-21): 单次扫描算 3 个指标 (0s 已在 base 过滤掉)
     row = q.with_entities(
         func.count(Recording.id),
         func.coalesce(func.sum(Recording.duration), 0),
         func.count(func.distinct(Recording.device_id)),
-        func.count(case((Recording.duration > 0, 1), else_=None)),
     ).one()
-    count, duration_sec, active_devices, effective_count = row
+    count, duration_sec, active_devices = row
+    count = int(count or 0)
+    duration_sec = int(duration_sec or 0)
+    avg_duration_sec = (duration_sec / count) if count else 0.0
 
     return jsonify({
         'range': {
             'date_from': df_utc.isoformat() if df_utc else None,
             'date_to': dt_utc.isoformat() if dt_utc else None,
         },
-        'count': int(count or 0),
-        'duration_sec': int(duration_sec or 0),
+        'count': count,
+        'duration_sec': duration_sec,
         'active_devices': int(active_devices or 0),
-        'effective_count': int(effective_count or 0),
-        'effective_ratio': (float(effective_count or 0) / count) if count else 0.0,
+        'avg_duration_sec': avg_duration_sec,
+        # Sprint G: effective_* 字段在 0s 全局过滤后等价 count, 保留兼容前端老 build
+        'effective_count': count,
+        'effective_ratio': 1.0 if count else 0.0,
     })
 
 
@@ -378,10 +395,16 @@ def recordings_trend():
     if project_id is not None:
         q = q.filter(Recording.project_id == project_id)
     q = apply_project_scope(q, Recording.project_id)
+    # Sprint G (2026-05-21): system_id 过滤
+    system_id = args.get('system_id', type=int)
+    if system_id is not None:
+        q = q.filter(Recording.system_id == system_id)
 
+    # Sprint G: 趋势默认排除 0s 通话
     md = args.get('min_duration', type=int)
-    if md is not None and md > 0:
-        q = q.filter(and_(Recording.duration.isnot(None), Recording.duration >= md))
+    if md is None or md < 1:
+        md = 1
+    q = q.filter(and_(Recording.duration.isnot(None), Recording.duration >= md))
 
     # 拉全量行再 Python 端按项目时区分桶 (仿 alarms.py:259-289 模式)
     rows = q.with_entities(Recording.start_time, Recording.duration).all()
@@ -426,19 +449,31 @@ def recordings_trend():
 @login_required
 @permission_required('recording:view')
 def recordings_distribution():
-    q = _base_query(request.args)
-    rows = q.with_entities(Recording.call_type, func.count(Recording.id)) \
-        .group_by(Recording.call_type).all()
-    total = sum(n for _, n in rows)
+    # Sprint G (2026-05-21): 数据分析全局排除 0s
+    # Sprint G-fix: 按派生 call_kind 分组 (broadcast/private/group), 与列表口径一致.
+    #   原按 raw call_type 分组会把 全呼+组呼 合并 (都是 call_type=0), 又把 call_type=3
+    #   错标"未知", 导致分布饼跟列表对不上.
+    q = _base_query(request.args, enforce_min_duration=True)
+    kind_expr = case(
+        (Recording.receiver_talkie_id == Recording.BROADCAST_RECEIVER_ID, 'broadcast'),
+        (Recording.call_type == 3, 'private'),
+        (Recording.call_type == 0, 'group'),
+        else_='unknown',
+    ).label('kind')
+    rows = q.with_entities(kind_expr, func.count(Recording.id)) \
+        .group_by(kind_expr).all()
+    KIND_LABEL = {'broadcast': '全呼', 'private': '私呼', 'group': '组呼', 'unknown': '未知'}
+    KIND_ORDER = {'broadcast': 0, 'private': 1, 'group': 2, 'unknown': 3}
+    total = sum(int(n) for _, n in rows)
     items = []
-    for ct, n in rows:
+    for kind, n in rows:
         items.append({
-            'call_type': ct,
-            'label': Recording.CALL_TYPE_LABELS.get(ct, '未知'),
+            'call_kind': kind,
+            'label': KIND_LABEL.get(kind, '未知'),
             'count': int(n),
-            'ratio': (n / total) if total else 0.0,
+            'ratio': (int(n) / total) if total else 0.0,
         })
-    items.sort(key=lambda x: x['call_type'])
+    items.sort(key=lambda x: KIND_ORDER.get(x['call_kind'], 99))
     return jsonify({'items': items, 'total': total})
 
 
@@ -446,8 +481,8 @@ def recordings_distribution():
 # C.5.1 GET /api/recordings/duration-buckets — 时长分布 (7 档)
 # ─────────────────────────────────────────────────────────
 
+# Sprint G (2026-05-21): 0s 不算有效通话, 时长分布从 7 档 (含0s) 改为 6 档, ≤5s 起步
 DURATION_BUCKETS = [
-    ('b0', '0s',     lambda d: or_(d.is_(None), d == 0)),
     ('b1', '≤5s',    lambda d: and_(d >= 1, d <= 5)),
     ('b2', '6-15s',  lambda d: and_(d >= 6, d <= 15)),
     ('b3', '16-30s', lambda d: and_(d >= 16, d <= 30)),
@@ -461,13 +496,12 @@ DURATION_BUCKETS = [
 @login_required
 @permission_required('recording:view')
 def recordings_duration_buckets():
-    # 不接受 min_duration: 与全局开关解耦, 保证 0s 桶始终展示
-    q_base = _base_query(request.args, ignore_min_duration=True)
+    # Sprint G (2026-05-21): 数据分析全局排除 0s, 时长分布也走相同口径 (不再单独保留 0s 桶)
+    q_base = _base_query(request.args, enforce_min_duration=True)
 
-    # 单次扫描 7 个 CASE 聚合
+    # 单次扫描 6 个 CASE 聚合
     d = Recording.duration
     sums = q_base.with_entities(
-        func.sum(case((or_(d.is_(None), d == 0), 1), else_=0)),
         func.sum(case((and_(d >= 1, d <= 5), 1), else_=0)),
         func.sum(case((and_(d >= 6, d <= 15), 1), else_=0)),
         func.sum(case((and_(d >= 16, d <= 30), 1), else_=0)),
@@ -511,7 +545,8 @@ def recordings_top():
         metric = 'count'
     limit = min(50, max(1, request.args.get('limit', 10, type=int)))
 
-    q = _base_query(request.args)
+    # Sprint G (2026-05-21): 数据分析全局排除 0s
+    q = _base_query(request.args, enforce_min_duration=True)
 
     if dim == 'device':
         col = Recording.device_id
@@ -700,6 +735,15 @@ def upload_recording():
     if project_id is None and cm_dev is not None:
         project_id = cm_dev.project_id
 
+    # Sprint G (2026-05-21): 录音 system_id 主链 = 信道机.system_id;
+    # 主呼对讲机.system_id 仅作 fallback. 信道机可靠性更高 (驱动每条必带),
+    # 对讲机有 device_id 落 NULL 风险.
+    system_id = None
+    if cm_dev is not None:
+        system_id = cm_dev.system_id
+    if system_id is None and dev is not None:
+        system_id = dev.system_id
+
     # 主呼方 personnel: DeviceBinding (unbound_at IS NULL) 反查
     personnel_id = None
     if device_id is not None:
@@ -760,6 +804,7 @@ def upload_recording():
         device_code=device_code,
         personnel_id=personnel_id,
         project_id=project_id,
+        system_id=system_id,
         call_type=call_type,
         start_time=start_time,
         over_time=over_time,

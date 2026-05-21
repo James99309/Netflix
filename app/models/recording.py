@@ -22,6 +22,8 @@ class Recording(db.Model):
     personnel_id = db.Column(db.Integer, db.ForeignKey('personnel.id', ondelete='SET NULL'), nullable=True)
 
     project_id = db.Column(db.Integer, db.ForeignKey('projects.id', ondelete='SET NULL'))
+    system_id = db.Column(db.Integer, db.ForeignKey('systems.id', ondelete='SET NULL'),
+                          nullable=True, index=True)
     gateway_id = db.Column(db.Integer, nullable=True)  # 多网关识别预留
 
     # 录音类型: 0=全呼 1=私呼 2=组呼
@@ -110,6 +112,7 @@ class Recording(db.Model):
             'tag': self.tag,
             'status': self.status,
             'gateway_id': self.gateway_id,
+            'system_id': self.system_id,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             # Sprint C 新字段
             'speaker_talkie_id': self.speaker_talkie_id,

@@ -784,11 +784,14 @@ def _auto_migrate():
         _rec_adds.append(('channel_machine_code', 'VARCHAR(64)'))
     if 'channel_machine_id' not in rec_cols:
         _rec_adds.append(('channel_machine_id', 'INTEGER'))
+    # Sprint G (2026-05-21): 通话录音按系统区分, system_id 主链=信道机.system_id
+    if 'system_id' not in rec_cols:
+        _rec_adds.append(('system_id', 'INTEGER'))
     for col, typ in _rec_adds:
         db.session.execute(text(f'ALTER TABLE recordings ADD COLUMN IF NOT EXISTS {col} {typ}'))
     if _rec_adds:
         db.session.commit()
-        print(f'[migrate] Sprint 0/C: recordings added cols {[c for c, _ in _rec_adds]}')
+        print(f'[migrate] Sprint 0/C/F: recordings added cols {[c for c, _ in _rec_adds]}')
     # Sprint C: 给主呼 talkie_id 和信道机 code 加索引 (列表筛选/聚合用)
     db.session.execute(text(
         'CREATE INDEX IF NOT EXISTS idx_recordings_speaker_talkie '
@@ -798,7 +801,39 @@ def _auto_migrate():
         'CREATE INDEX IF NOT EXISTS idx_recordings_channel_machine '
         'ON recordings (channel_machine_id) WHERE deleted_at IS NULL'
     ))
+    # Sprint G: system_id 索引 (列表+5分析API筛选用)
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_recordings_system '
+        'ON recordings (system_id) WHERE deleted_at IS NULL'
+    ))
     db.session.commit()
+
+    # Sprint G (2026-05-21): 历史回填 system_id —— 主链信道机, 兜底主呼对讲机.
+    # 幂等: 只回填 system_id IS NULL 的行; 已有值不动. ondelete=SET NULL 时再跑也安全.
+    _bf = db.session.execute(text('''
+        UPDATE recordings r
+        SET system_id = d.system_id
+        FROM devices d
+        WHERE r.system_id IS NULL
+          AND r.deleted_at IS NULL
+          AND r.channel_machine_id IS NOT NULL
+          AND d.id = r.channel_machine_id
+          AND d.system_id IS NOT NULL
+    '''))
+    _bf2 = db.session.execute(text('''
+        UPDATE recordings r
+        SET system_id = d.system_id
+        FROM devices d
+        WHERE r.system_id IS NULL
+          AND r.deleted_at IS NULL
+          AND r.device_id IS NOT NULL
+          AND d.id = r.device_id
+          AND d.system_id IS NOT NULL
+    '''))
+    if (_bf.rowcount or 0) + (_bf2.rowcount or 0) > 0:
+        db.session.commit()
+        print(f'[migrate] Sprint G: recordings.system_id backfilled '
+              f'cm={_bf.rowcount} fallback_dev={_bf2.rowcount}')
 
     # 老 file_name 列改为 nullable (新行不写它, 等 180d 后单独 DROP)
     fn_col = next((c for c in insp.get_columns('recordings') if c['name'] == 'file_name'), None)
