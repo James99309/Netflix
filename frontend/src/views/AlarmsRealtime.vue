@@ -76,7 +76,7 @@
         <span class="text-right">次数</span>
         <span>所属系统</span>
         <span>位置描述</span>
-        <span>首次发生</span>
+        <span>最近活动</span>
         <span>状态</span>
         <span class="text-right">操作</span>
       </div>
@@ -105,7 +105,12 @@
           <div class="table-cell num-col text-right">{{ a.alarm_times }}</div>
           <div class="table-cell">{{ a.system_id ? `系统 ${a.system_id}` : '—' }}</div>
           <div class="table-cell location-col">{{ a.location_desc || '—' }}</div>
-          <div class="table-cell time-col">{{ formatRelative(a.created_at) }}</div>
+          <div class="table-cell time-col">
+            <div class="time-primary">{{ formatRelative(a.updated_at || a.created_at) }}</div>
+            <div v-if="a.alarm_times > 1" class="time-secondary" :title="'首次发生 ' + a.created_at">
+              首次 {{ formatRelative(a.created_at) }}
+            </div>
+          </div>
           <div class="table-cell">
             <span class="status-text" :style="{ color: alarmStatusColor(a.status) }">
               {{ alarmStatusLabel(a.status) }}
@@ -450,7 +455,9 @@ onMounted(loadAll)
 .table-cell.name-col { font-weight: 500; }
 .font-num { font-family: var(--font-num); }
 .location-col { color: var(--text-2); }
-.time-col { color: var(--text-2); font-size: 13px; }
+.time-col { color: var(--text-2); font-size: 13px; line-height: 1.35; }
+.time-col .time-primary { color: var(--text-1); font-weight: 500; }
+.time-col .time-secondary { color: var(--text-3); font-size: 11px; margin-top: 2px; }
 .text-right { text-align: right; }
 
 .alarm-code {

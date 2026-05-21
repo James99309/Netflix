@@ -2436,3 +2436,222 @@ smoke: area.py SHA1 一致, /api/edge/heartbeat 200
 - 通话录音模块全期: `2026-05-21 G-032+G-033 + G-034`
 - 派生口径必须统一: model `Recording.derive_call_kind`
 - 平均时长 formatter: `fmtAvgDuration` 在 `CallRecordings.vue`
+
+## G-031.1 + G-031.2 告警入库 system_id 修复 + 设备详情告警 Tab 管理员视角重设计 (2026-05-21)
+
+### 背景
+
+用户报"信道机驻波比当前值 10.4 应该有告警但在告警 Tab 看不到", 排查链路得出 3 层问题:
+
+1. **平台 alarms 表里有 V_GJZT_ZBGJ pending (id=9, 5/19 创建, alarm_times=10913 持续累加)**, 但全局告警 Tab 按 system_id 筛选看不到 — `alarms.system_id=0` 入库时没反查 `Device.system_id`
+2. **设备详情抽屉「告警」Tab 显示"正常"** — 它用 since=24h 过滤的 alarmHistory 派生当前状态, 长期 pending (5/19, 已 2 天) 被时段窗口排除
+3. **管理员视角缺失** — 抽屉的告警 Tab 是给"用户"看的简化视图 (一行一状态 + 历史列表), 没有统计、没有时序
+
+用户原话(批准重设计):
+> 这里是管理员的视角, 希望看到最真实、最新、最全面的关于告警的内容, 有别于用户看到的告警中心 (那些是经告警规则、降噪规则处理后的结果). 管理员偏向解决问题, 用户偏向有没有解决问题.
+
+### G-031.1 全局告警链路修复 (3 件)
+
+#### 1. alarms.system_id 入库反查
+
+文件: `app/routes/alarms.py:402-414` (`batch_report_alarms`)
+
+老代码:
+```python
+alarm = Alarm(
+    device_id=device_id,
+    system_id=ev.get('system_id', 0),    # ← 边缘从不传, 永远 0
+    ...
+)
+```
+
+改为 fallback 链:
+```python
+# G-031.1: payload 优先 → Device.system_id → 兜底 0
+_payload_sid = ev.get('system_id')
+if _payload_sid:
+    _resolved_sid = int(_payload_sid)
+else:
+    _dev_for_sys = Device.query.get(device_id) if device_id else None
+    _resolved_sid = (_dev_for_sys.system_id or 0) if _dev_for_sys else 0
+alarm = Alarm(device_id=device_id, system_id=_resolved_sid, ...)
+```
+
+**根因复盘** (用户问"之前修过为什么又复发"): 实际从未修过. 5767092 `parameter_alarm_service.py` 是新写的代码自带 `system_id=sys.id` 反查 (Sprint B3); 而事件告警入库 `routes/alarms.py:404` 从 baseline 起就是 `ev.get('system_id', 0)`, G-027 修了 category/driver_version_id/alarm_name 但**漏盘点 system_id**, 验收维度只看 alarms 表有新行 + category != fault, 没人 SELECT system_id.
+
+#### 2. 全局告警列表按 updated_at desc 排序
+
+`app/routes/alarms.py:174` 列表查询 `order_by(Alarm.created_at.desc())` → `order_by(Alarm.updated_at.desc())`.
+
+dedup 累加的"持续在响"告警会浮顶, 解决"列表里 5/19 那条像没动 (其实 updated_at 每 10 秒在刷)"的视觉错觉.
+
+#### 3. 全局告警列表 UI: 「最近活动」双行单元格
+
+`frontend/src/views/AlarmsRealtime.vue` 表头 "首次发生" → "最近活动"; 单元格双行: 主行 `formatRelative(updated_at)` (2 分钟前) + 副行 `首次 {{ formatRelative(created_at) }}` (alarm_times > 1 时显示).
+
+CSS 加 `.time-primary` (主色 500 字重) + `.time-secondary` (text-3, 11px, margin-top 2px).
+
+#### 4. DB 数据清理 (一次性 SQL)
+
+```sql
+-- 回填存量 2 条 V_GJZT_* (id=9 信道机驻波 + id=10 近端机测试码)
+UPDATE alarms SET system_id = devices.system_id, updated_at = NOW()
+  FROM devices WHERE alarms.device_id = devices.id AND alarms.id IN (9, 10);
+
+-- 删 8 条历史脏数据 (2026-04-14, device_id NULL 无法反查)
+DELETE FROM alarms WHERE id BETWEEN 1 AND 8;
+
+-- 删 3 条 5/20 G-031 烟测残留通知
+DELETE FROM notifications WHERE id IN (11, 12, 13);
+
+-- 后续: V_GJZT_5 (id=10) 经核实是 5/19 G-027 烟测时手工 POST 的模拟告警
+-- 驱动字典里完全不存在 V_GJZT_5, 只有 V_GJZT_WDGJ + V_GJZT_ZBGJ
+DELETE FROM alarms WHERE id=10;
+DELETE FROM notifications WHERE title LIKE '%V_GJZT_5%';
+```
+
+### G-031.2 设备详情抽屉告警 Tab 重设计
+
+#### 新后端端点
+
+文件: `app/routes/alarms.py:307-450` (新增 `device_alarm_summary`)
+
+`GET /api/devices/<int:did>/alarm-summary[?since=ISO]`
+
+返回结构化告警全景, **不经过 noise_engine 过滤** (管理员视角拿原始数据):
+
+```json
+{
+  "device_id": 10835, "since": null, "now": "2026-05-21T...",
+  "stats": { "active": 1, "in_range_total_times": 10913,
+             "in_range_event_count": 1, "distinct_codes_ever": 1 },
+  "codes": [
+    { "code": "V_GJZT_ZBGJ", "name": "驻波告警", "level": "medium",
+      "current_status": "pending", "current_alarm_id": 9,
+      "total_times": 10913,
+      "first_occurred": "2026-05-19T10:17:30", "last_seen": "2026-05-21T...",
+      "instances": [
+        { "alarm_id": 9, "status": "pending", "start": "2026-05-19T10:17:30",
+          "end": null, "alarm_times": 10913, ... }
+      ],
+      "events": [ { "type": "occurred", "at": "2026-05-19T10:17:30" } ] },
+    { "code": "V_GJZT_WDGJ", "name": "温度告警", "current_status": "never", ... }
+  ]
+}
+```
+
+数据源:
+- 骨架: `driver_alarm_codes` (该设备所属驱动版本的字典, 复用 `_resolve_driver_version_id_for_device`)
+- 实例: `alarms.query.filter_by(device_id=did)` 全量 (无 since 无 status 过滤)
+- 事件: `alarm_events` hypertable (按 since 过滤)
+- 排序: pending → processing → recovered → never, 组内按 last_seen desc
+
+`current_status` 派生: 任一实例 pending → 'pending'; 否则任一 processing → 'processing'; 否则有实例但全 handled → 'recovered'; 无实例 → 'never'.
+
+#### 抽屉模板重写
+
+文件: `frontend/src/components/DeviceDetailDrawer.vue:416-540` (Tab 4 alarms 模板) + script 替换 (`_fetchAlarms` + helpers) + 新增 CSS ~150 行
+
+**段 1: 4 张统计卡** (grid-template-columns repeat(4, 1fr))
+- 当前活跃 (红卡: stat-card-active, 边框 + 24px 红色数字)
+- 触发次数 (时段累计)
+- 告警事件 (occurred/cleared 计数)
+- 历史告警 (告警码种类)
+
+**段 2: 时段切换** (1h / 24h / 7d / **全部默认**) + 告警明细卡片列表
+
+每张 code 卡:
+- 标题行: 状态点 (3 色: 红 pulse / 橙 / 绿 / 灰) + 名称 + code + 状态标签
+- 信息行 (条件渲染按 current_status):
+  - `pending`: `首次 5/19 10:17 · 最近 X 分钟前 · 触发 N 次`
+  - `processing`: 同 pending
+  - `recovered`: `首次 5/19 10:17 · 恢复 X 分钟前 (2026-05-21 13:46:08) · 持续 2d 3h · 触发 N 次`
+- **时序条** (纯 CSS, 不引图表库):
+  - 横轴: rangeStart → now (rangeStart = now - seconds, 全部时取最早 instance + 5% pad)
+  - 实例: `<div class="inst-bar inst-{status}">` 用 absolute left/width%
+  - 颜色: pending 红渐变 + tlpulse 2s 脉冲 / processing 橙 / handled 灰 0.7
+  - 事件点: `<div class="event-dot evt-{type}">` 绝对定位 left%
+    - occurred 红 / cleared 绿 / handled 紫 / reopened 橙, 白 1.5px 描边
+  - 轴标: 起点 / 中点 / 现在 (M/D 格式)
+- **实例明细表** (折叠展开, 默认折叠): `▶ 实例明细 (N)` 点击切换 expandedCodes Set
+  - 列: 起 / 止 / 持续 / 次数 / 状态 (5 列 grid)
+  - 进行中实例 `inst-row-pending` 浅红背景
+
+**从未触发 (never)**: `.code-never` 整卡 opacity 0.55 弱化, 不渲染时序条 + 实例表
+
+#### handled_at bug 修复
+
+文件: `app/routes/alarms.py:617-633` (`batch_report_alarms` 的 alarm_value=0 分支)
+
+老代码只在**人工"完成"按钮**走 `/api/alarms/<id>/handle` 时设 `handled_at`. 驱动主动发 value=0 → 平台 `existing.status = 'handled'` 但 **handled_at 没写**.
+
+这导致新时序条画错: `inst.end = a.handled_at` 为 None 时, 前端 fallback 用 "now" → 红条会一直延伸到现在, 即便告警已经在 1 小时前恢复.
+
+修复: clear 分支同步设 `existing.handled_at = _clear_ts`, 跟 alarm_events 的 cleared 事件时刻对齐.
+
+#### 删除认领/完成按钮 (按用户决策)
+
+用户在 review 时反馈: 抽屉里"认领"/"完成"在驱动还在持续上报场景下意义不大 (点完成会立刻被新建的 pending 告警替代, 因为 unique 约束 `uq_alarms_active_per_device WHERE status=pending`). 决策"暂时不需要", 已删除模板里两个按钮 + 对应 `openHandle` 函数.
+
+#### 删除原"当前告警状态" + "历史告警"两个 section
+
+旧 section (按 driverInfo.alarms 遍历 + alarmStateClass/alarmStateLabel + alarmHistory 列表) 完全被新设计的告警明细卡片取代. 同步删除 `latestAlarmByType` / `alarmStateClass` / `alarmStateLabel` / `currentAlarms` / `alarmHistory` 等过期 computed/ref.
+
+### 验证
+
+#### 后端端点实测
+
+```bash
+curl /api/devices/10835/alarm-summary?
+→ stats: active=1, distinct_codes_ever=1, in_range_total_times=10913
+→ V_GJZT_ZBGJ: status=pending, times=10913, inst=1
+→ V_GJZT_WDGJ: status=never (字典里有但未触发)
+```
+
+#### 全局列表 endpoint 实测
+
+```bash
+curl /api/alarms?system_id=435&suppress=hidden&page_size=5
+→ total: 2 (id=9 V_GJZT_ZBGJ + id=10 V_GJZT_5)  // 后被删, 现在 1
+→ system_id 都是 435 (回填成功)
+```
+
+#### Image bake 验证
+
+```
+docker exec netflex-app grep -c 'G-031.1\|G-031.2\|alarm-summary' /app/app/routes/alarms.py  →  8
+docker exec netflex-app grep -c '告警明细 · 时序' /app/frontend/dist/assets/Devices-*.js  →  1
+docker exec netflex-app grep -c 'openHandle' /app/frontend/dist/assets/Devices-*.js  →  0  (按钮删除验证)
+```
+
+#### 时序条 cleared 视觉效果 (设计)
+
+当驱动发 value=0 触发恢复:
+- 状态点: 🔴 红脉冲 → 🟢 绿
+- 状态标签: `⚠ 激活` (红底) → `✓ 已恢复` (绿底)
+- 时序条: 红色脉冲渐变 → 灰色 70% 透明 + **终点停在 handled_at 时刻** (handled_at bug 修复确保正确)
+- 事件点: 红点 + **绿点 (cleared)**
+- 顶部统计: active 1 → 0
+
+### 部署
+
+`make deploy` 自动 rebuild image (3 次, 每次代码迭代后), bake 进容器. 状态机:
+- `netflex-app` 13:24+ rebuild → 加 system_id 反查 + updated_at 排序 + AlarmsRealtime UI
+- `netflex-app` ~13:40 rebuild → 加 alarm-summary endpoint + 抽屉重写
+- `netflex-app` ~13:48 rebuild → handled_at bug 修复 + 去按钮 + 恢复信息
+
+**镜像状态**: 最终 image 已 baked-in 所有改动. `docker compose down/up` 不会丢, r-w layer 风险点不存在.
+
+### 未来工作 (本次不做)
+
+1. 告警告警的"心跳间隔"判活: 驱动停发不写 cleared 时, 当前 UI 还显示红色脉冲条, 误导. 后续考虑后台 job 检测 updated_at 超过阈值 (如 5 分钟) 自动转 handled
+2. 时序条 hover 显示工具提示: 当前用 `title` attribute, 后期可以做悬浮卡片 (时间 + 持续 + 次数 + 状态)
+3. 抽屉里加"添加处理记录" 替代被删的认领/完成: 让管理员留下"我看了这个, 现场原因是 X"等审计信息, 不改变 alarm.status
+4. 全局告警中心 AlarmsHistory.vue 也加同样的 "最近活动" 列 (本次只改 AlarmsRealtime.vue)
+5. 鼓励驱动逐步迁移 value=0 心跳协议: 当前温度告警每分钟发 value=0 (恢复信号) → 平台 ignore. 业务侧应该把"温度正常"和"温度告警恢复"语义化分开
+
+### 关联
+
+- G-031 主线: 告警降噪模块 (本次是 G-031 之后的 UI 修正 + 入库 bug 修复)
+- 派生口径统一: [[feedback_signal_negative_control]]
+- 静默热改回写: [[feedback_silent_class_hotpatch]] (本次没踩, image 通过 make deploy 全程 bake)

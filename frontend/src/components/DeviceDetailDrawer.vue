@@ -413,29 +413,39 @@
               </div>
             </template>
 
-            <!-- ==================== Tab 4: 告警 ==================== -->
+            <!-- ==================== Tab 4: 告警 (G-031.2 管理员视角) ==================== -->
             <template #alarms>
               <div class="tab-scroll">
+                <!-- 段 1: 统计概览 -->
                 <section class="detail-section">
-                  <h4 class="section-title">当前告警状态</h4>
-                  <div class="empty-inline" v-if="!driverInfo?.alarms?.length">
-                    <p v-if="loading">加载中…</p>
-                    <p v-else>该设备所属驱动未定义告警类型</p>
-                  </div>
-                  <div v-else class="alarm-status-list">
-                    <div v-for="a in driverInfo.alarms" :key="a.code" class="alarm-status-row">
-                      <span class="alarm-name">{{ a.name }}</span>
-                      <span class="alarm-code mono">{{ a.code }}</span>
-                      <span class="alarm-state" :class="alarmStateClass(a.code)">
-                        {{ alarmStateLabel(a.code) }}
-                      </span>
+                  <div class="alarm-stats-grid">
+                    <div class="stat-card stat-card-active">
+                      <div class="stat-value">{{ alarmSummary?.stats?.active ?? 0 }}</div>
+                      <div class="stat-label">当前活跃</div>
+                      <div class="stat-sub">告警实例</div>
+                    </div>
+                    <div class="stat-card">
+                      <div class="stat-value">{{ alarmSummary?.stats?.in_range_total_times ?? 0 }}</div>
+                      <div class="stat-label">触发次数</div>
+                      <div class="stat-sub">{{ alarmRangeLabel }}累计</div>
+                    </div>
+                    <div class="stat-card">
+                      <div class="stat-value">{{ alarmSummary?.stats?.in_range_event_count ?? 0 }}</div>
+                      <div class="stat-label">告警事件</div>
+                      <div class="stat-sub">occurred/cleared</div>
+                    </div>
+                    <div class="stat-card">
+                      <div class="stat-value">{{ alarmSummary?.stats?.distinct_codes_ever ?? 0 }}</div>
+                      <div class="stat-label">历史告警</div>
+                      <div class="stat-sub">告警码种类</div>
                     </div>
                   </div>
                 </section>
 
+                <!-- 段 2: 告警明细 (按 alarm_code 分组) -->
                 <section class="detail-section">
                   <div class="section-title-row">
-                    <h4 class="section-title">历史告警</h4>
+                    <h4 class="section-title">告警明细 · 时序</h4>
                     <div class="range-switch">
                       <button v-for="r in ALARM_RANGES" :key="r.key"
                               :class="['range-btn', { active: alarmRange === r.key }]"
@@ -444,17 +454,89 @@
                       </button>
                     </div>
                   </div>
-                  <div class="empty-inline" v-if="!alarmHistory.length">
+
+                  <div class="empty-inline" v-if="!alarmSummary?.codes?.length">
                     <p v-if="loading">加载中…</p>
-                    <p v-else>所选时段内无告警记录</p>
+                    <p v-else>该设备所属驱动未定义告警类型</p>
                   </div>
-                  <div v-else class="alarm-hist-list">
-                    <div v-for="h in alarmHistory" :key="h.id" class="alarm-hist-row">
-                      <span class="alarm-hist-time mono">{{ formatISO(h.created_at) }}</span>
-                      <span class="alarm-hist-name">{{ h.alarm_name || h.alarm_type }}</span>
-                      <span class="alarm-hist-status" :class="'hist-' + h.status">
-                        {{ ALARM_HIST_STATUS[h.status] || h.status }}
-                      </span>
+
+                  <div v-else class="code-list">
+                    <div v-for="c in alarmSummary.codes" :key="c.code"
+                         :class="['code-row', 'code-' + c.current_status]">
+                      <!-- 标题行 -->
+                      <div class="code-header">
+                        <span class="code-state-dot" :class="'dot-' + c.current_status"></span>
+                        <span class="code-name">{{ c.name }}</span>
+                        <span class="code-code mono">{{ c.code }}</span>
+                        <span class="code-state-tag" :class="'tag-' + c.current_status">
+                          {{ currentStatusLabel(c.current_status) }}
+                        </span>
+                        <span class="code-spacer"></span>
+                      </div>
+
+                      <!-- 信息行 -->
+                      <div class="code-meta" v-if="c.current_status !== 'never'">
+                        <span>首次 {{ formatISO(c.first_occurred) }}</span>
+                        <span class="code-meta-sep">·</span>
+                        <span v-if="c.current_status === 'recovered'">
+                          恢复 {{ formatRelativeShort(c.last_seen) }} ({{ formatISO(c.last_seen) }})
+                        </span>
+                        <span v-else>
+                          最近 {{ formatRelativeShort(c.last_seen) }}
+                        </span>
+                        <span class="code-meta-sep">·</span>
+                        <span v-if="c.current_status === 'recovered'">
+                          持续 {{ formatDuration(c.first_occurred, c.last_seen) }}
+                        </span>
+                        <span v-else>
+                          触发 <b>{{ c.total_times }}</b> 次
+                        </span>
+                        <template v-if="c.current_status === 'recovered'">
+                          <span class="code-meta-sep">·</span>
+                          <span>触发 <b>{{ c.total_times }}</b> 次</span>
+                        </template>
+                      </div>
+
+                      <!-- 时序条 -->
+                      <div v-if="c.instances.length || c.events.length" class="timeline-container">
+                        <div class="timeline-track">
+                          <div v-for="(inst, i) in c.instances" :key="'i'+i"
+                               :class="['inst-bar', 'inst-' + inst.status]"
+                               :style="timelineBarStyle(inst)"
+                               :title="`${formatISO(inst.start)} ~ ${inst.end ? formatISO(inst.end) : '进行中'}\n触发 ${inst.alarm_times} 次`">
+                          </div>
+                          <div v-for="(ev, i) in c.events" :key="'e'+i"
+                               :class="['event-dot', 'evt-' + ev.type]"
+                               :style="{ left: timelinePct(ev.at) + '%' }"
+                               :title="`${ev.type} @ ${formatISO(ev.at)}`">
+                          </div>
+                        </div>
+                        <div class="timeline-axis">
+                          <span>{{ timelineAxisStart }}</span>
+                          <span>{{ timelineAxisMid }}</span>
+                          <span>现在</span>
+                        </div>
+                      </div>
+
+                      <!-- 实例明细表 (折叠) -->
+                      <div v-if="c.instances.length" class="code-detail-toggle"
+                           @click="toggleExpanded(c.code)">
+                        <span class="caret">{{ expandedCodes.has(c.code) ? '▼' : '▶' }}</span>
+                        实例明细 ({{ c.instances.length }})
+                      </div>
+                      <div v-if="expandedCodes.has(c.code)" class="instance-table">
+                        <div class="inst-row inst-head">
+                          <span>起</span><span>止</span><span>持续</span><span>次数</span><span>状态</span>
+                        </div>
+                        <div v-for="inst in c.instances" :key="inst.alarm_id"
+                             :class="['inst-row', 'inst-row-' + inst.status]">
+                          <span class="mono">{{ formatISO(inst.start) }}</span>
+                          <span class="mono">{{ inst.end ? formatISO(inst.end) : '进行中' }}</span>
+                          <span>{{ formatDuration(inst.start, inst.end) }}</span>
+                          <span><b>{{ inst.alarm_times }}</b></span>
+                          <span :class="'inst-status-' + inst.status">{{ ALARM_HIST_STATUS[inst.status] || inst.status }}</span>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </section>
@@ -483,12 +565,19 @@ import NfTabs from './NfTabs.vue'
 
 const STATUS_LABELS = { online: '在线', offline: '离线', alert: '告警' }
 const ALARM_HIST_STATUS = { pending: '待处理', processing: '处理中', handled: '已处理' }
+// G-031.2: 默认"全部", 管理员视角看完整时序
 const ALARM_RANGES = [
   { key: '1h', label: '1 小时', seconds: 3600 },
   { key: '24h', label: '24 小时', seconds: 86400 },
   { key: '7d', label: '7 天', seconds: 604800 },
   { key: 'all', label: '全部', seconds: null },
 ]
+const CURRENT_STATUS_LABELS = {
+  pending: '⚠ 激活',
+  processing: '⚠ 处理中',
+  recovered: '✓ 已恢复',
+  never: '● 从未触发',
+}
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -509,17 +598,14 @@ const emit = defineEmits(['update:visible', 'edit', 'refresh-device'])
 
 const activeTab = ref('device')
 const driverInfo = ref(null)       // { driver, params, alarms, matched_model }
-const alarmHistory = ref([])
-const alarmRange = ref('24h')
+// G-031.2: alarmSummary 取代 alarmHistory + currentAlarms
+const alarmSummary = ref(null)  // { device_id, since, now, stats, codes[] }
+const expandedCodes = ref(new Set())
+const alarmRange = ref('all')
 const loading = computed(() => refreshState.value === 'sending')  // G-026: 派生自 refreshState, 兼容 tab 模板 v-if="loading"
 
 const activeAlarmCount = computed(() => {
-  const defs = driverInfo.value?.alarms || []
-  const latest = latestAlarmByType.value
-  return defs.filter(a => {
-    const h = latest[a.code]
-    return h && (h.status === 'pending' || h.status === 'processing')
-  }).length
+  return alarmSummary.value?.stats?.active || 0
 })
 
 // G-019.5: 按 data_class 分块参数 (顺序: telemetry → config → 其他兜底)
@@ -600,26 +686,80 @@ const hasNetworkInfo = computed(() => {
   return d.sn || d.device_code || d.device_ip || d.device_port || d.tag
 })
 
-// 每个 alarm_code 的最新记录 — 遍历历史取首条（假设 API 已按 created_at DESC）
-const latestAlarmByType = computed(() => {
-  const map = {}
-  for (const h of alarmHistory.value) {
-    if (!(h.alarm_type in map)) map[h.alarm_type] = h
-  }
-  return map
+// G-031.2: 时段标签 + 时序轴范围 + 各种 helper
+const alarmRangeLabel = computed(() => {
+  const r = ALARM_RANGES.find(x => x.key === alarmRange.value)
+  return r ? r.label : '全部'
 })
-function alarmStateClass(code) {
-  const h = latestAlarmByType.value[code]
-  if (!h) return 'ok'
-  if (h.status === 'pending' || h.status === 'processing') return 'active'
-  return 'recovered'
+function currentStatusLabel(s) { return CURRENT_STATUS_LABELS[s] || s || '—' }
+
+// 时序范围: rangeStart = now - seconds, rangeEnd = now;
+// "全部"时 rangeStart 取所有 instance 的最早 first_occurred, 没有就回退 7 天
+const timelineRange = computed(() => {
+  const nowMs = alarmSummary.value?.now ? new Date(alarmSummary.value.now).getTime() : Date.now()
+  const r = ALARM_RANGES.find(x => x.key === alarmRange.value)
+  if (r && r.seconds) return { start: nowMs - r.seconds * 1000, end: nowMs }
+  // 全部 — 找最早 instance
+  let earliest = nowMs
+  for (const c of alarmSummary.value?.codes || []) {
+    if (c.first_occurred) {
+      const t = new Date(c.first_occurred).getTime()
+      if (t < earliest) earliest = t
+    }
+  }
+  if (earliest >= nowMs) earliest = nowMs - 7 * 24 * 3600 * 1000
+  // 留 5% 头部余量, 防止首点贴边
+  const pad = (nowMs - earliest) * 0.05
+  return { start: earliest - pad, end: nowMs }
+})
+
+function timelinePct(iso) {
+  if (!iso) return 0
+  const { start, end } = timelineRange.value
+  const t = new Date(iso).getTime()
+  const span = Math.max(end - start, 1)
+  const p = ((t - start) / span) * 100
+  return Math.max(0, Math.min(100, p))
 }
-function alarmStateLabel(code) {
-  const h = latestAlarmByType.value[code]
-  if (!h) return '● 正常'
-  if (h.status === 'pending') return '⚠ 激活'
-  if (h.status === 'processing') return '⚠ 处理中'
-  return '✓ 已恢复'
+function timelineBarStyle(inst) {
+  const { end } = timelineRange.value
+  const startP = timelinePct(inst.start)
+  const endP = inst.end ? timelinePct(inst.end) : timelinePct(new Date(end).toISOString())
+  const width = Math.max(endP - startP, 0.5)  // 至少 0.5% 宽防止看不到
+  return { left: startP + '%', width: width + '%' }
+}
+const timelineAxisStart = computed(() => formatAxisDate(timelineRange.value.start))
+const timelineAxisMid = computed(() => formatAxisDate((timelineRange.value.start + timelineRange.value.end) / 2))
+function formatAxisDate(ms) {
+  const d = new Date(ms)
+  if (isNaN(d.getTime())) return '—'
+  return `${d.getMonth() + 1}/${d.getDate()}`
+}
+function formatRelativeShort(iso) {
+  if (!iso) return '—'
+  const t = new Date(iso).getTime()
+  const diff = Date.now() - t
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3600_000) return Math.floor(diff / 60_000) + ' 分钟前'
+  if (diff < 86400_000) return Math.floor(diff / 3600_000) + ' 小时前'
+  return Math.floor(diff / 86400_000) + ' 天前'
+}
+function formatDuration(startIso, endIso) {
+  if (!startIso) return '—'
+  const s = new Date(startIso).getTime()
+  const e = endIso ? new Date(endIso).getTime() : Date.now()
+  const diff = e - s
+  if (diff < 60_000) return Math.floor(diff / 1000) + ' 秒'
+  if (diff < 3600_000) return Math.floor(diff / 60_000) + ' 分钟'
+  if (diff < 86400_000) return Math.floor(diff / 3600_000) + ' 小时'
+  const days = Math.floor(diff / 86400_000)
+  const hours = Math.floor((diff % 86400_000) / 3600_000)
+  return `${days}d ${hours}h`
+}
+function toggleExpanded(code) {
+  const s = new Set(expandedCodes.value)
+  if (s.has(code)) s.delete(code); else s.add(code)
+  expandedCodes.value = s
 }
 
 function formatCoord(v) {
@@ -666,15 +806,15 @@ async function _fetchDriverInfo() {
   const t = Date.now()
   lastUpdated.value = { ...lastUpdated.value, driver: t, params: t }
 }
+// G-031.2: 改调一次 /api/devices/<id>/alarm-summary 拿结构化数据
 async function _fetchAlarms() {
-  const r = ALARM_RANGES.find(x => x.key === alarmRange.value) || ALARM_RANGES[1]
+  const r = ALARM_RANGES.find(x => x.key === alarmRange.value) || ALARM_RANGES[0]
   const since = r.seconds ? new Date(Date.now() - r.seconds * 1000).toISOString() : null
   const qs = new URLSearchParams()
-  qs.append('device_id', String(props.device.id))
-  qs.append('page_size', '200')
   if (since) qs.append('since', since)
-  const al = await api.get(`/api/alarms?${qs.toString()}`)
-  alarmHistory.value = Array.isArray(al) ? al : (al?.items || al?.alarms || [])
+  const url = `/api/devices/${props.device.id}/alarm-summary${qs.toString() ? '?' + qs : ''}`
+  const data = await api.get(url)
+  alarmSummary.value = data
   lastUpdated.value = { ...lastUpdated.value, alarms: Date.now() }
 }
 
@@ -759,7 +899,8 @@ watch(() => props.visible, (v) => {
     loadAll()
   } else if (!v) {
     driverInfo.value = null
-    alarmHistory.value = []
+    alarmSummary.value = null
+    expandedCodes.value = new Set()
     lastUpdated.value = {}
   }
 })
@@ -1407,4 +1548,147 @@ onBeforeUnmount(clearAllPolls)
   background: rgba(33, 150, 243, 0.12);
   color: #1565c0;
 }
+
+/* ── G-031.2 告警 Tab 管理员视角 ─────────────────────────────── */
+.alarm-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.stat-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stat-card-active { border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.04); }
+.stat-card .stat-value { font-size: 24px; font-weight: 700; color: var(--text-1); line-height: 1; }
+.stat-card-active .stat-value { color: #dc2626; }
+.stat-card .stat-label { font-size: 13px; color: var(--text-2); font-weight: 500; }
+.stat-card .stat-sub { font-size: 11px; color: var(--text-3); }
+
+.code-list { display: flex; flex-direction: column; gap: 10px; }
+.code-row {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.code-row.code-never { opacity: 0.55; }
+.code-row.code-pending { border-color: rgba(239, 68, 68, 0.35); }
+.code-row.code-processing { border-color: rgba(245, 158, 11, 0.4); }
+
+.code-header { display: flex; align-items: center; gap: 8px; }
+.code-state-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.dot-pending { background: #ef4444; box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18); }
+.dot-processing { background: #f59e0b; }
+.dot-recovered { background: #10b981; }
+.dot-never { background: #9ca3af; }
+
+.code-name { font-weight: 600; color: var(--text-1); }
+.code-code { font-size: 12px; color: var(--text-3); }
+.code-state-tag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-weight: 500;
+}
+.tag-pending { background: rgba(239, 68, 68, 0.12); color: #dc2626; }
+.tag-processing { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+.tag-recovered { background: rgba(16, 185, 129, 0.12); color: #059669; }
+.tag-never { background: var(--surface-2); color: var(--text-3); }
+.code-spacer { flex: 1; }
+
+.code-meta {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.code-meta b { color: var(--text-1); font-weight: 600; }
+.code-meta-sep { color: var(--text-3); }
+
+.timeline-container {
+  margin: 12px 0 6px;
+}
+.timeline-track {
+  position: relative;
+  height: 14px;
+  background: var(--surface-2);
+  border-radius: 4px;
+  overflow: visible;
+}
+.inst-bar { position: absolute; top: 0; height: 100%; border-radius: 3px; }
+.inst-pending {
+  background: linear-gradient(90deg, #ef4444, #dc2626);
+  animation: tlpulse 2s ease-in-out infinite;
+}
+.inst-processing { background: #f59e0b; }
+.inst-handled { background: #9ca3af; opacity: 0.7; }
+@keyframes tlpulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); }
+  50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+}
+.event-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid #fff;
+  z-index: 2;
+}
+.evt-occurred { background: #ef4444; }
+.evt-cleared { background: #10b981; }
+.evt-handled { background: #6366f1; }
+.evt-reopened { background: #f97316; }
+
+.timeline-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-3);
+  margin-top: 6px;
+}
+
+.code-detail-toggle {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.code-detail-toggle:hover { color: var(--accent); }
+.code-detail-toggle .caret { font-size: 10px; }
+
+.instance-table {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  font-size: 12px;
+}
+.inst-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1.4fr 0.9fr 0.7fr 0.8fr;
+  padding: 6px 10px;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.inst-row:last-child { border-bottom: none; }
+.inst-row.inst-head { background: var(--surface-2); font-weight: 600; color: var(--text-2); }
+.inst-row-pending { background: rgba(239, 68, 68, 0.04); }
+.inst-status-pending { color: #dc2626; font-weight: 500; }
+.inst-status-processing { color: #d97706; font-weight: 500; }
+.inst-status-handled { color: var(--text-3); }
 </style>

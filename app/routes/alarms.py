@@ -171,7 +171,8 @@ def list_alarms():
     page = max(int(request.args.get('page', 1)), 1)
     page_size = min(max(int(request.args.get('page_size', 20)), 1), 200)
     total = q.count()
-    alarms = q.order_by(Alarm.created_at.desc()) \
+    # G-031.1 (2026-05-21): 改按 updated_at desc — dedup 累加的"持续在响"告警浮顶
+    alarms = q.order_by(Alarm.updated_at.desc()) \
                .offset((page - 1) * page_size) \
                .limit(page_size) \
                .all()
@@ -303,6 +304,158 @@ def alarm_stats():
     })
 
 
+# ── G-031.2 (2026-05-21): 设备告警全景 (管理员视角, 不经过 noise_engine) ──
+
+@bp.route('/api/devices/<int:did>/alarm-summary', methods=['GET'])
+@login_required
+def device_alarm_summary(did):
+    from app.models.driver import DriverAlarmCode
+
+    dev = Device.query.get_or_404(did)
+    now = datetime.now(timezone.utc)
+    since_param = request.args.get('since')
+    since_dt = None
+    since_naive = None
+    if since_param:
+        try:
+            s = since_param.replace('Z', '+00:00')
+            since_dt = datetime.fromisoformat(s)
+            if since_dt.tzinfo is None:
+                since_dt = since_dt.replace(tzinfo=timezone.utc)
+            since_naive = since_dt.replace(tzinfo=None)
+        except ValueError:
+            return jsonify({'error': 'invalid since param'}), 400
+
+    # 1) 驱动字典 (该设备的告警码全集) — 复用本文件已有的 driver_version_id 反查
+    driver_version_id = _resolve_driver_version_id_for_device(did)
+    code_dict = []
+    if driver_version_id:
+        code_dict = DriverAlarmCode.query.filter_by(
+            driver_version_id=driver_version_id,
+        ).all()
+    code_dict_map = {c.code: c for c in code_dict}
+
+    # 2) alarms 实例 — 全量, 无 since 无 status 过滤 (管理员要看完整时序)
+    alarms_all = Alarm.query.filter_by(device_id=did)\
+        .order_by(Alarm.created_at.desc()).all()
+
+    # 3) alarm_events 事件点 — 按 since 过滤
+    events_q = AlarmEvent.query.filter(AlarmEvent.device_id == did)
+    if since_dt is not None:
+        events_q = events_q.filter(AlarmEvent.occurred_at >= since_dt)
+    events_all = events_q.order_by(AlarmEvent.occurred_at.desc()).all()
+
+    # 4) 按 alarm_type / alarm_code 分组
+    by_code_instances = {}
+    for a in alarms_all:
+        by_code_instances.setdefault(a.alarm_type, []).append(a)
+    by_code_events = {}
+    for e in events_all:
+        by_code_events.setdefault(e.alarm_code, []).append(e)
+
+    # 5) 合并组装 — 以驱动字典为骨架, 加上字典外的"野"告警码 (驱动迭代过的历史码)
+    all_codes = set(code_dict_map.keys()) | set(by_code_instances.keys())
+
+    stats_active = 0
+    stats_in_range_total_times = 0
+    stats_in_range_event_count = 0
+    stats_distinct_codes_ever = 0
+
+    codes_out = []
+    for code in sorted(all_codes):
+        instances = by_code_instances.get(code, [])
+        events = by_code_events.get(code, [])
+        dict_entry = code_dict_map.get(code)
+
+        # instances_in_range: 与 [since, now] 区间有交集的实例 (handled_at 在 since 之前的不要)
+        if since_naive is not None:
+            instances_in_range = [
+                a for a in instances
+                if (a.handled_at is None) or (a.handled_at >= since_naive)
+            ]
+        else:
+            instances_in_range = instances
+
+        # current_status: pending > processing > recovered > never
+        cur_status = 'never'
+        cur_alarm_id = None
+        for a in instances:
+            if a.status == 'pending':
+                cur_status, cur_alarm_id = 'pending', a.id
+                break
+        if cur_status == 'never':
+            for a in instances:
+                if a.status == 'processing':
+                    cur_status, cur_alarm_id = 'processing', a.id
+                    break
+        if cur_status == 'never' and instances:
+            cur_status, cur_alarm_id = 'recovered', instances[0].id
+
+        # stats 累加
+        if cur_status in ('pending', 'processing'):
+            stats_active += 1
+        if instances:
+            stats_distinct_codes_ever += 1
+        stats_in_range_total_times += sum(a.alarm_times for a in instances_in_range)
+        stats_in_range_event_count += len(events)
+
+        first_occurred = min((a.created_at for a in instances), default=None)
+        last_seen = max(
+            ((a.updated_at or a.created_at) for a in instances), default=None
+        )
+
+        codes_out.append({
+            'code': code,
+            'name': (dict_entry.name if dict_entry and dict_entry.name else code),
+            'level': (dict_entry.level if dict_entry else None),
+            'current_status': cur_status,
+            'current_alarm_id': cur_alarm_id,
+            'total_times': sum(a.alarm_times for a in instances),
+            'first_occurred': first_occurred.isoformat() if first_occurred else None,
+            'last_seen': last_seen.isoformat() if last_seen else None,
+            'instances': [
+                {
+                    'alarm_id': a.id,
+                    'status': a.status,
+                    'start': a.created_at.isoformat() if a.created_at else None,
+                    'end': a.handled_at.isoformat() if a.handled_at else None,
+                    'alarm_times': a.alarm_times,
+                    'handled_by': a.handled_by,
+                    'handled_at': a.handled_at.isoformat() if a.handled_at else None,
+                    'updated_at': a.updated_at.isoformat() if a.updated_at else None,
+                }
+                for a in instances_in_range
+            ],
+            'events': [
+                {
+                    'type': e.event_type,
+                    'at': e.occurred_at.isoformat() if e.occurred_at else None,
+                }
+                for e in events
+            ],
+        })
+
+    # 排序: pending/processing 优先, 然后 recovered, 然后 never; 组内按 last_seen 倒序
+    _STATUS_RANK = {'pending': 0, 'processing': 1, 'recovered': 2, 'never': 3}
+    codes_out.sort(key=lambda c: (
+        _STATUS_RANK.get(c['current_status'], 9),
+        -(datetime.fromisoformat(c['last_seen']).timestamp() if c['last_seen'] else 0),
+    ))
+
+    return jsonify({
+        'device_id': did,
+        'since': since_dt.isoformat() if since_dt else None,
+        'now': now.isoformat(),
+        'stats': {
+            'active': stats_active,
+            'in_range_total_times': stats_in_range_total_times,
+            'in_range_event_count': stats_in_range_event_count,
+            'distinct_codes_ever': stats_distinct_codes_ever,
+        },
+        'codes': codes_out,
+    })
+
+
 # ── Alarm code dictionary ────────────────────────────────────────────
 
 @bp.route('/api/alarm-codes', methods=['GET'])
@@ -399,9 +552,18 @@ def batch_report_alarms():
                 device_id, alarm_type, code, driver_version_id,
             )
 
+            # G-031.1 (2026-05-21): system_id 反查 — payload 优先, 否则 Device.system_id, 兜底 0
+            # 老 bug: 边缘不传 system_id, alarms.system_id=0 导致按系统筛选丢失
+            _payload_sid = ev.get('system_id')
+            if _payload_sid:
+                _resolved_sid = int(_payload_sid)
+            else:
+                _dev_for_sys = Device.query.get(device_id) if device_id else None
+                _resolved_sid = (_dev_for_sys.system_id or 0) if _dev_for_sys else 0
+
             alarm = Alarm(
                 device_id=device_id,
-                system_id=ev.get('system_id', 0),
+                system_id=_resolved_sid,
                 alarm_type=alarm_type,
                 alarm_name=alarm_name,
                 alarm_times=1,
@@ -453,16 +615,19 @@ def batch_report_alarms():
             result['updated'] += 1
 
         elif alarm_value == 0 and existing is not None:
+            # G-031.2 (2026-05-21): 驱动主动恢复也写 handled_at, 不然时序条画不出"恢复时刻"
+            _clear_ts = datetime.now(timezone.utc)
             existing.status = 'handled'
             existing.handle_note = '设备上报恢复'
-            existing.updated_at = datetime.now(timezone.utc)
+            existing.handled_at = _clear_ts
+            existing.updated_at = _clear_ts
             # G-031 A.2: event-stream cleared
             db.session.add(AlarmEvent(
                 alarm_id=existing.id,
                 device_id=device_id,
                 alarm_code=alarm_type,
                 event_type='cleared',
-                occurred_at=datetime.now(timezone.utc),
+                occurred_at=_clear_ts,
             ))
             result['cleared'] += 1
 
