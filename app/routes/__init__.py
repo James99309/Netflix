@@ -12,7 +12,7 @@ def register_blueprints(app):
     from app.routes.workorders import bp as workorders_bp
     from app.routes.notifications import bp as notifications_bp
     from app.routes.export import bp as export_bp
-    from app.routes.recordings import bp as recordings_bp
+    from app.routes.call_recordings import bp as recordings_bp  # Sprint 0 (2026-05-20): 通话录音业务模块, 替代老 recordings.py
     from app.routes.talkie_reports import bp as talkie_reports_bp
     from app.routes.drivers import bp as drivers_bp
     from app.routes.driver_types import bp as driver_types_bp

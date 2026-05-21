@@ -54,7 +54,7 @@ const routes = [
       { path: 'alarms/history', name: 'AlarmsHistory', component: () => import('../views/AlarmsHistory.vue'), meta: { title: '历史告警' } },
       { path: 'alarm-rule-templates', name: 'AlarmRuleTemplates', component: () => import('../views/AlarmRuleTemplates.vue'), meta: { title: '告警规则', role: 'admin' } },
       { path: 'health-rules', name: 'HealthRules', component: () => import('../views/HealthRules.vue'), meta: { title: '健康度规则', role: 'admin' } },
-      { path: 'recordings', name: 'Recordings', component: () => import('../views/Recordings.vue'), meta: { title: '录音管理' } },
+      { path: 'call-recordings', name: 'CallRecordings', component: () => import('../views/CallRecordings.vue'), meta: { title: '通话录音' } },
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
       { path: 'my-project', redirect: '/my-project/overview' },
       { path: 'my-project/:tab', name: 'MyProject', component: () => import('../views/MyProject.vue'), meta: { title: '我的项目' } },

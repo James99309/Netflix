@@ -243,7 +243,7 @@ const menuSections = computed(() => {
         { groupLabel: '服务工单' },
         { path: '/work-orders', label: '工单列表', icon: Wrench },
         { groupLabel: '录音管理' },
-        { path: '/recordings', label: '通话录音', icon: Mic },
+        { path: '/call-recordings', label: '通话录音', icon: Mic },
       ],
     },
   ]

@@ -733,9 +733,54 @@ def _auto_migrate():
     from app.models.recording import Recording
     if not insp.has_table('recordings'):
         Recording.__table__.create(db.engine)
+
+    # Sprint 0 (2026-05-20) 通话录音模块 schema 演进:
+    # 老 file_name 列 DB 保留兼容, 模型层不读写; 新增字段对齐云端为主+网关过渡的存储模型
+    insp = inspect(db.engine)
+    rec_cols = [c['name'] for c in insp.get_columns('recordings')]
+    _rec_adds = []
+    if 'device_code' not in rec_cols:
+        _rec_adds.append(('device_code', 'VARCHAR(64)'))
+    if 'file_path' not in rec_cols:
+        _rec_adds.append(('file_path', 'VARCHAR(500)'))
+    if 'original_name' not in rec_cols:
+        _rec_adds.append(('original_name', 'VARCHAR(255)'))
+    if 'mime_type' not in rec_cols:
+        _rec_adds.append(('mime_type', 'VARCHAR(32)'))
+    if 'gateway_id' not in rec_cols:
+        _rec_adds.append(('gateway_id', 'INTEGER'))
+    if 'deleted_at' not in rec_cols:
+        _rec_adds.append(('deleted_at', 'TIMESTAMP WITHOUT TIME ZONE'))
+    for col, typ in _rec_adds:
+        db.session.execute(text(f'ALTER TABLE recordings ADD COLUMN IF NOT EXISTS {col} {typ}'))
+    if _rec_adds:
+        db.session.commit()
+        print(f'[migrate] Sprint 0: recordings added cols {[c for c, _ in _rec_adds]}')
+
+    # 老 file_name 列改为 nullable (新行不写它, 等 180d 后单独 DROP)
+    fn_col = next((c for c in insp.get_columns('recordings') if c['name'] == 'file_name'), None)
+    if fn_col is not None and fn_col.get('nullable') is False:
+        db.session.execute(text('ALTER TABLE recordings ALTER COLUMN file_name DROP NOT NULL'))
+        db.session.commit()
+        print('[migrate] Sprint 0: recordings.file_name DROP NOT NULL')
+
+    # 索引重建为 partial (跳过软删行)
+    db.session.execute(text('DROP INDEX IF EXISTS idx_recordings_device_start'))
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_recordings_project_start '
+        'ON recordings (project_id, start_time DESC NULLS LAST) WHERE deleted_at IS NULL'
+    ))
     db.session.execute(text(
         'CREATE INDEX IF NOT EXISTS idx_recordings_device_start '
-        'ON recordings (device_id, start_time DESC)'
+        'ON recordings (device_id, start_time DESC NULLS LAST) WHERE deleted_at IS NULL'
+    ))
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_recordings_personnel '
+        'ON recordings (personnel_id) WHERE deleted_at IS NULL'
+    ))
+    db.session.execute(text(
+        'CREATE INDEX IF NOT EXISTS idx_recordings_devcode '
+        'ON recordings (device_code) WHERE device_id IS NULL'
     ))
     db.session.commit()
 

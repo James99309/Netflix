@@ -12,6 +12,8 @@ venv/
 uploads/drivers/*
 !uploads/drivers/.gitkeep
 uploads/floor_plans/*
+uploads/recordings/*
+!uploads/recordings/.gitkeep
 !uploads/floor_plans/.gitkeep
 logs/
 *.log
