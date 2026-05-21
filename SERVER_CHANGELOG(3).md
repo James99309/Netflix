@@ -2033,3 +2033,91 @@ UI 视觉:
 - 设计 plan: `~/.claude/plans/g031-alarm-noise-reduction.md`
 - 用户说明文案草稿 (已嵌入 AlarmNoiseRules.vue 抽屉): `d:/tmp/g031_a1/user_doc_noise_rules.md`
 - 依赖 G-027 (告警链路复活) + G-028 (告警规则模板) + G-029 (健康度白名单)
+
+
+---
+
+## G-032 + G-033 通话录音业务模块全期落地 (2026-05-21)
+
+设计 plan: `~/.claude/plans/swirling-zooming-newt.md` (4 sprint 切片), 实际分两次 commit:
+- **G-032** (云端仓库) — Sprint 0 + Sprint 1: schema + CRUD/统计 + 前端 CallRecordings.vue
+- **G-033** (边缘网关仓库) — Sprint 3: 网关 7d 过渡缓存清理 + ops 上行链路统计
+
+Sprint 2 (.driver ZIP V1.0.3 + SZBUtil.class 热补) 不在 git 仓库内, 已在 [server_changelog vol1] `驱动 ZIP 重打` 系列条目记录。
+
+### G-032 Sprint 0 后端
+
+| 文件 | 改动 |
+|---|---|
+| `app/__init__.py` | recordings 表 ALTER 加 device_code/file_path/original_name/mime_type/gateway_id/deleted_at; file_name 改 nullable; 索引重建为 partial (WHERE deleted_at IS NULL) |
+| 新 `app/routes/call_recordings.py` | C.1 list + C.2 detail + C.3 stats + C.4 trend + C.5 distribution + C.5.1 duration-buckets + C.6 top + C.7 stream + C.8 download + C.9 multipart upload + C.10 soft delete (共 10 端点) |
+| `app/models/recording.py` | 字段对齐云端为主 + 网关过渡的存储模型; 时区按 Sprint -1 架构 DB naive UTC, to_dict 输出原 UTC 让前端转项目时区 |
+| `app/routes/__init__.py` | 注册从老 recordings 切到 call_recordings |
+| 删 `app/routes/recordings.py` | 整文件删除 (199 行老"管理员手动上传"语义) |
+
+存储路径: 云端 `uploads/recordings/{project_id}/{YYYY}/{MM}/{DD}/{uuid4}.mp3`, 原驱动文件名进 `original_name` 字段做排错保留。
+
+### G-032 Sprint 1 前端
+
+| 文件 | 改动 |
+|---|---|
+| 新 `frontend/src/views/CallRecordings.vue` | 顶部 Tab 切换 [数据分析\|通话列表]; 数据分析: 周期切换 (今日/本周/本月/近30天/自定义) + 4 卡 (总通话/总时长/活跃设备/有效率) + 趋势 line+bar + 类型饼 + 时长 7 桶 + 设备/人员 TOP10; 通话列表: 多维筛选 + 表格 + 播放抽屉 (audio Range 自动) + 下载 |
+| `frontend/src/router/index.js` | /recordings → /call-recordings, name → CallRecordings |
+| `frontend/src/layouts/MainLayout.vue` | "录音管理" → "通话录音" |
+| 删 `frontend/src/views/Recordings.vue` | 整文件删除 (517 行) |
+| `.gitignore` | 加 `uploads/recordings/*` 保留 `.gitkeep` |
+
+ECharts 复用项目已有 `echarts@6.0` + `vue-echarts@8.0` (OverviewScreen 引入), 零新增依赖。
+
+### G-032 数据迁移 (服务器 prod)
+
+| 操作 | 说明 |
+|---|---|
+| `TRUNCATE TABLE recordings RESTART IDENTITY CASCADE` | 老 3480 条 2024 年迁移数据全无效 (device_id/file_size 全空 + file_url 死链), 用户明确放弃备份 |
+
+### G-033 Sprint 3 网关 7d 清理 + 上行链路运维
+
+| 文件 | 改动 |
+|---|---|
+| `app/config.py` | 新增 `GATEWAY_RECORDING_RETENTION_DAYS=int(os.getenv(...,"7"))` |
+| 新 `app/services/recording_cleanup.py` | tick() 扫 `Recording WHERE uploaded_at IS NOT NULL AND uploaded_at < now()-7d AND file_path IS NOT NULL` (BATCH_LIMIT=1000), 删 mp3 + 清 file_path/uploaded_at, 保留 cloud_id 做审计指针; register_jobs() APScheduler cron 03:30 每日; run_once() CLI 入口 |
+| `app/__init__.py` | (a) import + register recording_cleanup jobs; (b) ALTER TABLE recording MODIFY file_path VARCHAR(255) NULL (Sprint 3 必须, 否则清理时 NOT NULL 报错) |
+| `app/models/recording.py` | `file_path` `nullable=False` → `nullable=True` |
+| `app/routes/ops.py` | 新端点 `GET /api/ops/recording-uplink/stats` 返回 sync_log {pending/retrying/dead/success} + recording {total/uploaded/local_file_held} + latest_dead 快照 |
+
+未上云成功 (`uploaded_at IS NULL`) 永不清理, 由 SyncLog 自身 retry-to-dead 兜底; 单次最多 1000 行防积压扫死。
+
+### 容器内热改回写 (本期最大踩坑)
+
+5/20 写完 Sprint 0 后端没回 git, 5/21 准备 commit 时 `git status` 看不出后端变更 — 容器 `/app/app/routes/call_recordings.py` 等 28KB 文件**完全不在宿主仓库**, docker 重 build 镜像就丢。同时还有容器内 4 个 `.bak.cluster/.preamble/.s2b/.s2b_B` 备份污染。
+
+修复:
+- `docker cp` 把容器内 14 个新/改 Python 文件回写到 `/root/Netflex_claude/Netflex/app/` 对应位置
+- `docker exec edge-gateway rm /app/app/routes/call_recordings.py.bak.{cluster,preamble,s2b,s2b_B}` 清理
+- 升级 `[[feedback_silent_class_hotpatch]]` 记忆: 从"驱动 class 必须 docker cp 回 ZIP 源"扩展为通用规则 (driver class + Python 源码 + 配置 + 模板, 任一容器热改必须当窗口 docker cp 回宿主源仓库 + `git status` 检查 + `[[server_changelog]]` 留痕)
+- 协议含: baked-in 镜像 (`/app` 不挂 bind mount) 改完容器必须**同时**改宿主, 不允许只改容器以为 dev 模式重启会同步 — prod 不会同步
+
+### e2e 验证 (服务器实测)
+
+| 项 | 结果 |
+|---|---|
+| ALTER 迁移 | `[migrate] recording.file_path -> nullable` 重启日志可见; `DESC recording` 显示 file_path Null=YES |
+| 清理 job 自愈 | id=29 (上次部分失败) 重跑 cleanup: `scanned=1, removed_files=0, missing_files=1, cleaned_rows=1`; DB 行 file_path/uploaded_at=NULL, cloud_id=34 保留 |
+| 清理 job 完整 E2E | 把 id=31 `uploaded_at` 改 9d 前 (mp3 还在), 跑 cleanup: `scanned=1, removed_files=1, cleaned_rows=1, missing_files=0, errors=0`; 文件物理删, DB 行 file_path=NULL/uploaded_at=NULL/cloud_id=36 保留 |
+| ops 接口 | `curl http://192.168.2.69:5000/api/ops/recording-uplink/stats` 返回 JSON 含 sync_log + recording + latest_dead 三段 (latest_dead 当前是 5/21 00:55 一条 "recording file gone: None") |
+| 调度注册 | 启动日志 `recording_cleanup scheduled daily at 03:30 (retention=7d)` |
+
+### Sprint 状态
+
+| Sprint | 状态 | 备注 |
+|---|---|---|
+| Sprint 0 (云端 schema + API) | ✅ G-032 已 commit 未 push | |
+| Sprint 1 (前端 CallRecordings.vue) | ✅ G-032 含 | |
+| Sprint 2 (驱动上行链路修复) | ✅ 5/20 完成 | V1.0.3 重打 + SZBUtil 热补回 ZIP, 详 server_changelog vol2 驱动条目 |
+| Sprint 3 (网关 7d 清理 + ops stats) | ✅ G-033 待 commit 未 push | |
+
+### 关联
+
+- 设计 plan: `~/.claude/plans/swirling-zooming-newt.md`
+- 容器热改规则: `[[feedback_silent_class_hotpatch]]` (2026-05-21 扩展为通用)
+- 驱动 ZIP 重打: vol2 `2026-05-15 G-019.5`, vol2 `驱动 V1.0.3 重打` 系列
