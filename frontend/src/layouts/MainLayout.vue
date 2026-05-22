@@ -93,6 +93,39 @@
           <div v-if="sidebarCollapsed || !collapsedSections[sec.key]" class="nav-section-body">
             <template v-for="(it, idx) in sec.items" :key="idx">
               <div v-if="it.groupLabel" class="nav-group-label">{{ it.groupLabel }}</div>
+              <!-- v0.6: 父项 (含 children, 如告警中心) -->
+              <template v-else-if="it.children">
+                <div
+                  class="nav-item nav-parent"
+                  :class="{ active: isActive(it.path) }"
+                  :title="sidebarCollapsed ? it.label : ''"
+                  @click="handleParentClick(it)"
+                >
+                  <component :is="it.icon" :size="18" />
+                  <span class="nav-label" v-show="!sidebarCollapsed">{{ it.label }}</span>
+                  <ChevronDown
+                    v-show="!sidebarCollapsed"
+                    :size="12"
+                    class="nav-item-chevron"
+                    :class="{ collapsed: !isItemExpanded(it.path) }"
+                  />
+                </div>
+                <div
+                  v-show="!sidebarCollapsed && isItemExpanded(it.path)"
+                  class="nav-children"
+                >
+                  <router-link
+                    v-for="ch in it.children" :key="ch.path"
+                    :to="ch.path"
+                    class="nav-item nav-subitem"
+                    :class="{ active: isActive(ch.path) }"
+                  >
+                    <component :is="ch.icon" :size="14" />
+                    <span class="nav-label">{{ ch.label }}</span>
+                  </router-link>
+                </div>
+              </template>
+              <!-- leaf 项 -->
               <router-link
                 v-else-if="it.path"
                 :to="it.path"
@@ -131,6 +164,7 @@ import {
   LocateFixed,
   HardDrive, Server, ShieldCheck, Network,
   MonitorPlay,  // Sprint 2: 大屏入口图标
+  BarChart3,    // v0.6 告警中心: 告警分析
 } from 'lucide-vue-next'
 
 const router = useRouter()
@@ -221,6 +255,26 @@ function isActive(path) {
 }
 const $route = useRoute()
 
+// v0.6: 二级菜单展开状态 (parent path -> collapsed?). 默认: 当前路由在 parent 下则自动展开
+const collapsedItems = ref(
+  JSON.parse(localStorage.getItem('netflex_menu_items_collapsed') || '{}')
+)
+function isItemExpanded(path) {
+  if (collapsedItems.value[path] !== undefined) return !collapsedItems.value[path]
+  return $route.path === path || $route.path.startsWith(path + '/')
+}
+function toggleItem(path) {
+  const expanded = isItemExpanded(path)
+  collapsedItems.value[path] = expanded  // 当前展开 -> collapsed=true
+  localStorage.setItem('netflex_menu_items_collapsed', JSON.stringify(collapsedItems.value))
+}
+function handleParentClick(it) {
+  // sidebar 收起态: 点父项 = 跳转 (无法展开子菜单)
+  if (sidebarCollapsed.value && it.path) { router.push(it.path); return }
+  // 展开态: 仅切换 children 展开 (不跳转, 由 children 处理导航)
+  if (it.path) toggleItem(it.path)
+}
+
 const menuSections = computed(() => {
   const sections = [
     {
@@ -229,7 +283,15 @@ const menuSections = computed(() => {
         { path: '/project-overview',     label: '项目总览', icon: LayoutDashboard },
         { path: '/system-topology',      label: '系统拓扑', icon: Network },
         { path: '/personnel-locations',  label: '人员定位', icon: Map },
-        { path: '/alarm-center',         label: '告警中心', icon: AlertTriangle },
+        {
+          path: '/alarm-center', label: '告警中心', icon: AlertTriangle,
+          children: [
+            { path: '/alarm-center/overview',  label: '告警概览', icon: LayoutDashboard },
+            { path: '/alarm-center/realtime',  label: '实时告警', icon: Bell },
+            { path: '/alarm-center/history',   label: '历史告警', icon: History },
+            { path: '/alarm-center/analytics', label: '告警分析', icon: BarChart3 },
+          ],
+        },
       ],
     },
     {
@@ -581,6 +643,33 @@ onUnmounted(() => {
 
 .nav-label {
   overflow: hidden;
+}
+
+/* v0.6: 二级菜单 (父项 + children) */
+.nav-parent { cursor: pointer; }
+.nav-item-chevron {
+  margin-left: auto;
+  color: var(--text-3);
+  transition: transform 0.15s;
+  flex-shrink: 0;
+}
+.nav-item-chevron.collapsed { transform: rotate(-90deg); }
+.nav-children {
+  display: flex; flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 4px 14px;
+  padding-left: 12px;
+  border-left: 1px dashed var(--border-light);
+}
+.nav-subitem {
+  padding: 7px 10px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.nav-subitem.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
 }
 
 /* ── Content ── */

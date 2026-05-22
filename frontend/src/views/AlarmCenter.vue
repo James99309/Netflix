@@ -1,28 +1,11 @@
 <!--
-  AlarmCenter.vue — 告警中心入口 (2026-05-22 重建)
-  老告警中心 (AlarmsRealtime / AlarmsHistory / AlarmRuleTemplates) 已废弃删除
-  新模块在此文件内逐步搭建, 当前仅显示占位
+  AlarmCenter.vue — 告警中心 layout 壳 (v0.6, 2026-05-22 改)
+  纯 passthrough: 每个子页面 (overview/realtime/history/detail/analytics)
+  各自承载自己的 PageLayout (面包屑 + 内容 + 吸底分页), 与 Users.vue / Devices.vue 同模式
 -->
 <template>
-  <PageLayout>
-    <template #top>
-      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '告警中心' }]" />
-      <div class="page-head">
-        <p class="tip">告警实时看板、历史告警查询、规则模板与噪声抑制配置 (新模块建设中)。</p>
-      </div>
-    </template>
-
-    <AlarmCenterPlaceholder />
-  </PageLayout>
+  <router-view />
 </template>
 
 <script setup>
-import PageLayout from '../components/PageLayout.vue'
-import NfBreadcrumb from '../components/NfBreadcrumb.vue'
-import AlarmCenterPlaceholder from './AlarmCenterPlaceholder.vue'
 </script>
-
-<style scoped>
-.page-head { padding: 4px 0 8px; }
-.tip { color: var(--text-3); font-size: 13px; margin: 0; }
-</style>

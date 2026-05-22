@@ -57,7 +57,19 @@ const routes = [
       { path: 'project-overview', name: 'ProjectOverview', component: () => import('../views/ProjectOverview.vue'), meta: { title: '项目总览' } },
       { path: 'system-topology', name: 'SystemTopology', component: () => import('../views/SystemTopology.vue'), meta: { title: '系统拓扑' } },
       { path: 'personnel-locations', name: 'PersonnelLocations', component: () => import('../views/PersonnelLocations.vue'), meta: { title: '人员定位' } },
-      { path: 'alarm-center', name: 'AlarmCenter', component: () => import('../views/AlarmCenter.vue'), meta: { title: '告警中心' } },
+      {
+        path: 'alarm-center',
+        component: () => import('../views/AlarmCenter.vue'),
+        meta: { title: '告警中心' },
+        children: [
+          { path: '', redirect: '/alarm-center/overview' },
+          { path: 'overview',   name: 'AlarmCenterOverview',   component: () => import('../views/AlarmCenterOverview.vue'),  meta: { title: '告警概览' } },
+          { path: 'realtime',   name: 'AlarmCenterRealtime',   component: () => import('../views/AlarmCenterRealtime.vue'),  meta: { title: '实时告警' } },
+          { path: 'history',    name: 'AlarmCenterHistory',    component: () => import('../views/AlarmCenterHistory.vue'),   meta: { title: '历史告警' } },
+          { path: 'detail/:id', name: 'AlarmCenterDetail',     component: () => import('../views/AlarmCenterDetail.vue'),    meta: { title: '告警详情' } },
+          { path: 'analytics',  name: 'AlarmCenterAnalytics',  component: () => import('../views/AlarmCenterAnalytics.vue'), meta: { title: '告警分析' } },
+        ],
+      },
       // 老 /my-project/:tab 兼容: 重定向到对应顶级路由
       { path: 'my-project', redirect: '/project-overview' },
       { path: 'my-project/overview', redirect: '/project-overview' },
