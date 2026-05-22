@@ -43,7 +43,7 @@
         <AlertOctagon :size="18" color="#dc2626" />
         <span class="urgent-title">紧急告警看板</span>
         <span class="urgent-count">{{ urgentAlarms.length }}</span>
-        <router-link to="/alarms/realtime" class="panel-link">处理告警 →</router-link>
+        <router-link to="/alarm-center" class="panel-link">处理告警 →</router-link>
       </div>
       <div v-if="urgentAlarms.length === 0" class="urgent-empty">
         <Shield :size="32" color="#3d8c5c" />
@@ -56,7 +56,7 @@
           :key="a.id"
           class="urgent-card"
           :class="`lv-${a.level || 'medium'}`"
-          @click="$router.push('/alarms/realtime')"
+          @click="$router.push('/alarm-center')"
         >
           <div class="urgent-card-head">
             <span class="level-tag" :class="`lv-${a.level || 'medium'}`">
@@ -147,7 +147,7 @@
       <div class="panel-title">
         <CheckCircle2 :size="16" />
         近期处理记录
-        <router-link to="/alarms/history" class="panel-link">历史告警 →</router-link>
+        <router-link to="/alarm-center" class="panel-link">历史告警 →</router-link>
       </div>
       <div class="table-wrap">
         <table class="alarm-table">

@@ -127,7 +127,7 @@ def list_alarms():
 
     real_time = request.args.get('real_time') in ('1', 'true')
     if real_time:
-        q = q.filter(Alarm.status.in_(['pending', 'processing']))
+        q = q.filter(Alarm.status.in_(['triggered', 'acknowledged', 'processing']))
     elif request.args.get('status'):
         statuses = [s for s in request.args['status'].split(',') if s]
         if statuses:
@@ -142,8 +142,20 @@ def list_alarms():
     area_id = request.args.get('area_id', type=int)
     if area_id is not None:
         q = q.filter(Alarm.area_id == area_id)
-    if request.args.get('system_id'):
-        q = q.filter(Alarm.system_id == int(request.args['system_id']))
+    # B.5 (v0.6 2026-05-22): system_ids[] 多选过滤 (含 ?system_ids=1,2,3 / ?system_ids[]=1&system_ids[]=2)
+    # 兼容老的单选 ?system_id=1
+    system_ids_param = request.args.getlist('system_ids[]')
+    if not system_ids_param:
+        raw = request.args.get('system_ids') or request.args.get('system_id')
+        if raw:
+            system_ids_param = [s.strip() for s in str(raw).split(',') if s.strip()]
+    if system_ids_param:
+        try:
+            sids = [int(s) for s in system_ids_param]
+        except ValueError:
+            return jsonify({'error': 'system_ids 必须是整数列表'}), 400
+        if sids:
+            q = q.filter(Alarm.system_id.in_(sids))
 
     sn = request.args.get('sn')
     device_type = request.args.get('device_type')
@@ -244,7 +256,7 @@ def alarm_stats():
     devices_all = dev_q.all()
     pending_device_ids = {
         row[0] for row in db.session.query(Alarm.device_id)
-            .filter(Alarm.status.in_(['pending', 'processing']))
+            .filter(Alarm.status.in_(['triggered', 'acknowledged', 'processing']))
             .distinct().all()
         if row[0]
     }
@@ -289,9 +301,22 @@ def alarm_stats():
         if 0 <= idx < 7:
             trend_7d[idx] += 1
 
+    # v0.6: 5 态拆分 + 兼容老字段 (pending/handled 仍返回, 但语义改为活跃 / 终态聚合)
+    _active_total = (status_counts.get('triggered', 0)
+                     + status_counts.get('acknowledged', 0)
+                     + status_counts.get('processing', 0))
+    _terminal_total = (status_counts.get('resolved', 0)
+                       + status_counts.get('closed', 0))
     return jsonify({
-        'pending': status_counts.get('pending', 0),
-        'handled': status_counts.get('handled', 0),
+        'triggered': status_counts.get('triggered', 0),
+        'acknowledged': status_counts.get('acknowledged', 0),
+        'processing': status_counts.get('processing', 0),
+        'resolved': status_counts.get('resolved', 0),
+        'closed': status_counts.get('closed', 0),
+        'ignored': status_counts.get('ignored', 0),
+        # 老字段兼容 (前端 v0.6 完工后可删)
+        'pending': _active_total,
+        'handled': _terminal_total,
         'last_24h': last_24h,
         'devices': {
             'total': len(devices_all),
@@ -376,23 +401,21 @@ def device_alarm_summary(did):
         else:
             instances_in_range = instances
 
-        # current_status: pending > processing > recovered > never
+        # current_status (v0.6): triggered > acknowledged > processing > recovered > never
         cur_status = 'never'
         cur_alarm_id = None
-        for a in instances:
-            if a.status == 'pending':
-                cur_status, cur_alarm_id = 'pending', a.id
-                break
-        if cur_status == 'never':
+        for _state in ('triggered', 'acknowledged', 'processing'):
             for a in instances:
-                if a.status == 'processing':
-                    cur_status, cur_alarm_id = 'processing', a.id
+                if a.status == _state:
+                    cur_status, cur_alarm_id = _state, a.id
                     break
+            if cur_status != 'never':
+                break
         if cur_status == 'never' and instances:
             cur_status, cur_alarm_id = 'recovered', instances[0].id
 
         # stats 累加
-        if cur_status in ('pending', 'processing'):
+        if cur_status in ('triggered', 'acknowledged', 'processing'):
             stats_active += 1
         if instances:
             stats_distinct_codes_ever += 1
@@ -436,7 +459,7 @@ def device_alarm_summary(did):
         })
 
     # 排序: pending/processing 优先, 然后 recovered, 然后 never; 组内按 last_seen 倒序
-    _STATUS_RANK = {'pending': 0, 'processing': 1, 'recovered': 2, 'never': 3}
+    _STATUS_RANK = {'triggered': 0, 'acknowledged': 1, 'processing': 2, 'recovered': 3, 'never': 4}
     codes_out.sort(key=lambda c: (
         _STATUS_RANK.get(c['current_status'], 9),
         -(datetime.fromisoformat(c['last_seen']).timestamp() if c['last_seen'] else 0),
@@ -540,8 +563,10 @@ def batch_report_alarms():
             logger.warning('unknown alarm_code %r from edge — soft-insert (device_id=%s)',
                            alarm_type, device_id)
 
+        # v0.6 dedup 语义: 只对 'triggered' (新建未处理) 累加 alarm_times.
+        # acknowledged/processing 的设备复触发 → 视为新告警另立一条 (unique 索引也只盯 triggered).
         existing = Alarm.query.filter_by(
-            device_id=device_id, alarm_type=alarm_type, status='pending'
+            device_id=device_id, alarm_type=alarm_type, status='triggered'
         ).first()
 
         if alarm_value == 1 and existing is None:
@@ -567,7 +592,7 @@ def batch_report_alarms():
                 alarm_type=alarm_type,
                 alarm_name=alarm_name,
                 alarm_times=1,
-                status='pending',
+                status='triggered',
                 category=alarm_category,
                 driver_version_id=driver_version_id,
             )
@@ -614,25 +639,33 @@ def batch_report_alarms():
             existing.updated_at = datetime.now(timezone.utc)
             result['updated'] += 1
 
-        elif alarm_value == 0 and existing is not None:
-            # G-031.2 (2026-05-21): 驱动主动恢复也写 handled_at, 不然时序条画不出"恢复时刻"
-            _clear_ts = datetime.now(timezone.utc)
-            existing.status = 'handled'
-            existing.handle_note = '设备上报恢复'
-            existing.handled_at = _clear_ts
-            existing.updated_at = _clear_ts
-            # G-031 A.2: event-stream cleared
-            db.session.add(AlarmEvent(
-                alarm_id=existing.id,
-                device_id=device_id,
-                alarm_code=alarm_type,
-                event_type='cleared',
-                occurred_at=_clear_ts,
-            ))
-            result['cleared'] += 1
+        elif alarm_value == 0:
+            # v0.6: device 恢复要覆盖任意 active 态 (triggered/acknowledged/processing) → resolved
+            active = Alarm.query.filter(
+                Alarm.device_id == device_id,
+                Alarm.alarm_type == alarm_type,
+                Alarm.status.in_(['triggered', 'acknowledged', 'processing']),
+            ).order_by(Alarm.created_at.desc()).first()
+            if active is not None:
+                _clear_ts = datetime.now(timezone.utc)
+                active.status = 'resolved'
+                active.recovered_at = _clear_ts
+                active.recovery_source = 'device'
+                active.handle_note = '设备上报恢复'
+                active.handled_at = _clear_ts
+                active.updated_at = _clear_ts
+                db.session.add(AlarmEvent(
+                    alarm_id=active.id,
+                    device_id=device_id,
+                    alarm_code=alarm_type,
+                    event_type='cleared',
+                    occurred_at=_clear_ts,
+                ))
+                result['cleared'] += 1
+            else:
+                result['ignored'].append(ev)
 
         else:
-            # alarm_value=0 with no active alarm → ignore (matches legacy behavior)
             result['ignored'].append(ev)
 
     db.session.commit()
@@ -644,46 +677,170 @@ def batch_report_alarms():
 @bp.route('/api/alarms/<int:aid>/handle', methods=['POST'])
 @login_required
 def handle_alarm(aid):
-    alarm = Alarm.query.get_or_404(aid)
-    if alarm.status == 'handled':
-        return jsonify({'error': '告警已处理'}), 409
-
-    data = request.get_json() or {}
+    """v0.6 (2026-05-22): 老接口保留, 映射到新 transition.
+    target='processing' → start_processing; target='handled' → resolve.
+    新前端用 /api/alarms/:id/{acknowledge,start,resolve,close,ignore}.
+    """
+    data = request.get_json(silent=True) or {}
     target = data.get('status', 'handled')
-    if target not in ('processing', 'handled'):
+    action_map = {'processing': 'start_processing', 'handled': 'resolve'}
+    action = action_map.get(target)
+    if action is None:
         return jsonify({'error': 'status 必须是 processing 或 handled'}), 400
+    return _do_alarm_transition(aid, action)
 
-    uid = int(get_jwt_identity())
-    alarm.status = target
-    alarm.handled_by = uid
-    if target == 'handled':
-        alarm.handled_at = datetime.now(timezone.utc)
-        alarm.handle_note = data.get('note', '')
-        # G-031 A.2: event-stream handled
-        db.session.add(AlarmEvent(
-            alarm_id=alarm.id,
-            device_id=alarm.device_id,
-            alarm_code=alarm.alarm_type,
-            event_type='handled',
-            occurred_at=alarm.handled_at,
-        ))
-    else:
-        # claim: mark who is processing, keep handled_at empty until closed
-        alarm.handle_note = data.get('note', '') or alarm.handle_note
-    db.session.commit()
+
+# G-030: /api/alarm-rules PUT 已删 (见上方注释)
+
+
+# ── v0.6 告警中心 (S1.B.3/B.4 2026-05-22): 5 态状态机 transition + handle_logs ──
+# 状态机: triggered → acknowledged → processing → resolved → closed (+ ignored 旁路)
+# 每次 transition 落 alarm_handle_logs 一条 + AlarmEvent + SSE
+
+_TRANSITION_RULES = {
+    # action          : (allowed from set,                              to_status)
+    'acknowledge'     : ({'triggered'},                                  'acknowledged'),
+    'start_processing': ({'triggered', 'acknowledged'},                  'processing'),
+    'resolve'         : ({'triggered', 'acknowledged', 'processing'},    'resolved'),
+    'close'           : ({'resolved'},                                   'closed'),
+    'ignore'          : ({'triggered'},                                  'ignored'),
+}
+
+
+def _apply_alarm_transition(alarm, action, uid, payload):
+    """Mutate alarm + insert handle_log + AlarmEvent. Returns (ok, err, http_code)."""
+    from app.models.alarm_handle_log import AlarmHandleLog
+
+    rule = _TRANSITION_RULES.get(action)
+    if rule is None:
+        return False, f'unknown action {action}', 400
+    allowed_from, to_status = rule
+    if alarm.status not in allowed_from:
+        return False, f'当前状态 {alarm.status} 不允许执行 {action}', 409
+
+    now = datetime.now(timezone.utc)
+    from_status = alarm.status
+    note = (payload.get('note') or '').strip() or None
+
+    alarm.status = to_status
+    alarm.updated_at = now
+
+    if action == 'acknowledge':
+        alarm.handled_by = uid
+        if note:
+            alarm.handle_note = note
+    elif action == 'start_processing':
+        if alarm.handled_by is None:
+            alarm.handled_by = uid
+        if note:
+            alarm.handle_note = note
+    elif action == 'resolve':
+        alarm.handled_by = uid
+        alarm.handled_at = now
+        alarm.recovered_at = now
+        alarm.recovery_source = 'manual'
+        if note:
+            alarm.handle_note = note
+    elif action == 'close':
+        alarm.closed_at = now
+        alarm.closed_by = uid
+        if note:
+            alarm.handle_note = (alarm.handle_note + '\n' + note) if alarm.handle_note else note
+    elif action == 'ignore':
+        reason = (payload.get('reason') or '').strip()
+        if not reason:
+            return False, 'ignore 必须提供 reason', 400
+        alarm.ignore_reason = reason
+        alarm.handled_by = uid
+        alarm.handled_at = now
+
+    db.session.add(AlarmHandleLog(
+        alarm_id=alarm.id,
+        user_id=uid,
+        action=action,
+        from_status=from_status,
+        to_status=to_status,
+        comment=note,
+        extra=payload.get('extra'),
+    ))
+
+    event_type = 'cleared' if action == 'resolve' else 'handled'
+    db.session.add(AlarmEvent(
+        alarm_id=alarm.id,
+        device_id=alarm.device_id,
+        alarm_code=alarm.alarm_type,
+        event_type=event_type,
+        occurred_at=now,
+    ))
+
+    return True, None, 200
+
+
+def _publish_alarm_transition(alarm, action):
     try:
-        from app.models.device import Device as _Dev
-        _dev = _Dev.query.get(alarm.device_id)
-        _pid = _dev.project_id if _dev else None
-        if _pid:
-            hub.publish(_pid, 'alarm.handled', {
+        dev = Device.query.get(alarm.device_id) if alarm.device_id else None
+        pid = dev.project_id if dev else None
+        if pid:
+            hub.publish(pid, 'alarm.transition', {
                 'id': alarm.id,
                 'device_id': alarm.device_id,
+                'action': action,
                 'status': alarm.status,
             })
     except Exception:
         pass
+
+
+def _do_alarm_transition(aid, action):
+    alarm = Alarm.query.get_or_404(aid)
+    uid = int(get_jwt_identity())
+    payload = request.get_json(silent=True) or {}
+    ok, err, code = _apply_alarm_transition(alarm, action, uid, payload)
+    if not ok:
+        return jsonify({'error': err}), code
+    db.session.commit()
+    _publish_alarm_transition(alarm, action)
     return jsonify(alarm.to_dict())
 
 
-# G-030: /api/alarm-rules PUT 已删 (见上方注释)
+@bp.route('/api/alarms/<int:aid>/acknowledge', methods=['POST'])
+@login_required
+def alarm_acknowledge(aid):
+    return _do_alarm_transition(aid, 'acknowledge')
+
+
+@bp.route('/api/alarms/<int:aid>/start', methods=['POST'])
+@login_required
+def alarm_start(aid):
+    return _do_alarm_transition(aid, 'start_processing')
+
+
+@bp.route('/api/alarms/<int:aid>/resolve', methods=['POST'])
+@login_required
+def alarm_resolve(aid):
+    return _do_alarm_transition(aid, 'resolve')
+
+
+@bp.route('/api/alarms/<int:aid>/close', methods=['POST'])
+@login_required
+def alarm_close(aid):
+    return _do_alarm_transition(aid, 'close')
+
+
+@bp.route('/api/alarms/<int:aid>/ignore', methods=['POST'])
+@login_required
+def alarm_ignore(aid):
+    return _do_alarm_transition(aid, 'ignore')
+
+
+# B.4: 告警处理流水查询 (审计 + MTTA/MTTR 统计 + 详情页时间线)
+@bp.route('/api/alarms/<int:aid>/handle_logs', methods=['GET'])
+@login_required
+def list_alarm_handle_logs(aid):
+    from app.models.alarm_handle_log import AlarmHandleLog
+    Alarm.query.get_or_404(aid)
+    logs = AlarmHandleLog.query.filter_by(alarm_id=aid)\
+        .order_by(AlarmHandleLog.created_at.asc()).all()
+    uids = {l.user_id for l in logs if l.user_id}
+    user_map = {u.id: u for u in User.query.filter(User.id.in_(uids)).all()} if uids else {}
+    return jsonify([l.to_dict(user_map) for l in logs])

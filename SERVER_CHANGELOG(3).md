@@ -2655,3 +2655,133 @@ docker exec netflex-app grep -c 'openHandle' /app/frontend/dist/assets/Devices-*
 - G-031 主线: 告警降噪模块 (本次是 G-031 之后的 UI 修正 + 入库 bug 修复)
 - 派生口径统一: [[feedback_signal_negative_control]]
 - 静默热改回写: [[feedback_silent_class_hotpatch]] (本次没踩, image 通过 make deploy 全程 bake)
+
+
+---
+
+## 告警中心 v0.6 S1.B — 五态状态机后端落地 + 全局字面值迁移
+
+时间: 2026-05-22
+
+### 背景
+
+v0.6 签字方案 (memory `project_alarm_center_design_v0_6_signed.md`) 要求老告警中心全废 + 5 view 从零建 + 嵌套子路由 + 起手刀后端先. v0.5 双态 `pending/handled` 升级为 5 态状态机:
+
+```
+triggered → acknowledged → processing → resolved → closed
+                                ↘ ignored (旁路)
+```
+
+S1.A (2026-05-22 早) 已落: ALTER alarms ADD 10 字段 + CREATE alarm_handle_logs + 2 索引. 本次 S1.B 把 ORM + 业务字面值全量切换.
+
+### 改造范围 (B.1 - B.6, 9 个 server 文件)
+
+#### B.1 — `app/models/alarm.py`
+
+加 10 新字段 (S1.A 已 ALTER, 这里补 ORM):
+- `severity_at_create` (string16): 落库时严重度快照
+- `recovered_at` (datetime): 设备/工单/驱动恢复时刻
+- `recovery_source` (string16): `device` / `manual` / `auto-clear`
+- `closed_at` / `closed_by` (FK users SET NULL)
+- `escalated` / `escalated_at`: S6 通知中心后用
+- `locked_by_workorder` / `workorder_id`: 不挂接 work_orders, 字段占位
+- `ignore_reason` (text)
+
+`status` 列 `String(10)` 改 `String(16)` (`acknowledged` = 12 字符), 默认 `pending → triggered`. `to_dict()` 同步加 10 字段输出.
+
+#### B.2 — `app/models/alarm_handle_log.py` (S1.A 已写, 补 commit)
+
+完整 ORM: `alarm_id` (FK CASCADE), `user_id` (NOT NULL, indexed, 无 FK), `action`, `from_status`, `to_status`, `comment`, `extra` (JSON), `created_at`. `to_dict(user_map=None)` 输出用户姓名.
+
+#### B.3 — 5 transition API (`app/routes/alarms.py`)
+
+```python
+_TRANSITION_RULES = {
+    'acknowledge'     : ({'triggered'},                                  'acknowledged'),
+    'start_processing': ({'triggered', 'acknowledged'},                  'processing'),
+    'resolve'         : ({'triggered', 'acknowledged', 'processing'},    'resolved'),
+    'close'           : ({'resolved'},                                   'closed'),
+    'ignore'          : ({'triggered'},                                  'ignored'),
+}
+```
+
+新增路由:
+- `POST /api/alarms/<aid>/acknowledge`
+- `POST /api/alarms/<aid>/start`
+- `POST /api/alarms/<aid>/resolve`
+- `POST /api/alarms/<aid>/close`
+- `POST /api/alarms/<aid>/ignore`
+
+每次 transition 落 `alarm_handle_logs` (action/from_status/to_status/comment/extra) + 同步发 SSE `alarm.transition` 事件.
+
+#### B.4 — `GET /api/alarms/<aid>/handle_logs`
+
+按时间倒序返回该告警的完整处理时间线 (含用户姓名).
+
+#### B.5 — `system_ids[]` 多选过滤 (alarms.py list_alarms)
+
+兼容老 `system_id=N` 单选, 新增 `system_ids=1,2,3` 多选. 跨 system 默认聚合 + 前端 chips 多选.
+
+#### B.6 — 全局 `pending → triggered` / `handled → resolved|closed` 字面值替换 (8 文件)
+
+| 文件 | 改动 |
+|---|---|
+| `app/models/alarm.py` | 默认值 + `String(16)` |
+| `app/routes/alarms.py` | `list_alarms` real_time 过滤 / `stats` 5 态 buckets + 老 key 兼容 / `device_alarm_summary` 状态检查 / `_STATUS_RANK` / `batch_report_alarms` 拆分 dedup vs recovery 查询 / 老 `handle_alarm` 改 12 行 proxy |
+| `app/__init__.py` | unique 索引 DDL `WHERE status = 'triggered'` + 调度器 `noise_release` 过滤改 active set |
+| `app/services/health_calculator.py` | `open_alarms` 查 active set |
+| `app/routes/health.py` | 3 处 `Alarm.status.in_(('pending', 'processing'))` 改 active set |
+| `app/routes/export.py` | `ALARM_STATUS` dict 加 5 态 + 老 `pending/handled` 兼容 |
+| `app/routes/workorders.py` | active 过滤 + WO 验收通过 → alarm `resolved` + `recovery_source='manual'` |
+| `app/services/parameter_alarm_service.py` | `ACTIVE_STATUSES` 改 active set + 新 alarm `status='triggered'` |
+| `app/services/noise_engine.py` | 4 处 active 查询 + 文档同步 |
+
+关键设计点:
+- **active set** = `('triggered', 'acknowledged', 'processing')`
+- **terminal** = `('resolved', 'closed')`, **bypass** = `('ignored')`
+- **dedup vs recovery 分离**: 老代码用单个 `existing` 查询同时做"重复触发计数"和"设备主动恢复". 5 态下 dedup 只 match `triggered` (避免认领后再触发不计数), recovery 要 match 整个 active set (认领/处理中都能被恢复信号关掉). 拆成两个独立查询.
+- **老 `handle_alarm` 改 proxy**: 非前端调用方 (驱动/工单) 还在调 `POST /handle`, 改 12 行映射到新 transition (`processing → start_processing`, `handled → resolve`), 保持向后兼容.
+
+### 部署窗口 (一气呵成, 4 步)
+
+代码 + DB 必须同窗, 否则中间任一时刻新代码搜 `triggered` 但 DB 还是 `pending` → 列表空.
+
+```
+1. scp 9 server py 到宿主仓库 (非破坏性)        ✅
+2. ⚠️ DB: ALTER COLUMN status TYPE varchar(16)    ⏭️ 跳过 (DB 已是 16)
+3. ⚠️ DB: UPDATE alarms SET status='triggered'    ✅ (1 行影响)
+       WHERE status='pending'
+4. ⚠️ DB: DROP + CREATE uq_alarms_active_per_device ✅
+       (WHERE status='triggered')
+5. docker compose -f docker-compose.bundle.yml    ✅
+       build app + up -d app
+6. smoke: route 加载验证 (401 而非 404)            ✅
+```
+
+frontend layer 全 cached, build 耗时 ~10s. 启动日志 [migrate] 系列正常, heartbeat/comm-logs 200.
+
+### 验证
+
+- `GET /api/alarms?real_time=1` → 401 (auth required, route ok)
+- `GET /api/alarms/stats` → 401
+- `GET /api/alarms/<aid>/handle_logs` → 401
+- `POST /api/alarms/<aid>/acknowledge` → 401
+
+5 transition API + handle_logs 端点全部加载. bootstrap 索引 DDL 跟刚才手动 DROP/CREATE 的定义一致, 无冲突.
+
+### 备份
+
+`/root/Netflex_claude/Netflex/backups/B6_pre_deploy_20260522_143024/` — 9 个老 py 文件 (~300KB), 出问题原地 cp 回滚.
+
+### B.9 (老数据反推 closed/resolved) 跳过原因
+
+部署后查 alarms 全表: 仅 1 行测试数据, 已转 `triggered`. 无 `handled` 历史数据需要拆 `closed/resolved`, 跳过.
+
+### 关联
+
+- v0.6 plan: `~/.claude/plans/2026-05-22-alarm-center-v0_6.md`
+- v0.6 memory: [[alarm-center-v0-6]]
+- 4 菜单拆分前端改动 (顶级 /alarm-center 路由 + 老 4 alarm view 全删) 同 commit
+- 下一步: B.10-17 前端 5 view 从零建 (overview/realtime/history/detail/analytics)
+- 字典翻译 B1.5 后议: [[project_alarm_code_dict_translation_todo]]
+- rebuild image 规则: [[feedback_rebuild_image_reminder]]

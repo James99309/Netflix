@@ -151,7 +151,7 @@
       <div class="panel-title">
         <ClipboardList :size="16" />
         近期未处理告警
-        <router-link to="/alarms/realtime" class="panel-link">查看全部 →</router-link>
+        <router-link to="/alarm-center" class="panel-link">查看全部 →</router-link>
       </div>
       <div class="table-wrap">
         <table class="alarm-table">

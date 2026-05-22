@@ -1,7 +1,7 @@
 <!--
   PersonalCenter.vue — 个人中心 (V2)
   - PageLayout + NfBreadcrumb 统一外壳
-  - 顶部有返回按钮 (router.back 或回到上一页, 无上一页时 fallback 到 /my-project/overview)
+  - 顶部有返回按钮 (router.back 或回到上一页, 无上一页时 fallback 到 /project-overview)
   - 精简字段: 去除省/市/区、个人简介、推送开关
   - 头像在左侧圆形图标上直接编辑 (预设 6 套 + 自定义 URL)
   - 我的权限用中文 label 展示 (从 /api/permissions 拉)
@@ -545,7 +545,7 @@ function exitPage() {
   if (window.history.length > 1) {
     router.back()
   } else {
-    router.push('/my-project/overview')
+    router.push('/project-overview')
   }
 }
 

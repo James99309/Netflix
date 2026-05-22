@@ -34,8 +34,10 @@ class Alarm(db.Model):
     device_id = db.Column(db.Integer, db.ForeignKey('devices.id', ondelete='SET NULL'))
     alarm_type = db.Column(db.String(20), nullable=False)
     alarm_times = db.Column(db.Integer, nullable=False, default=1)
-    status = db.Column(db.String(10), nullable=False, default='pending')
-    # status: 'pending'（旧 "0" 未处理）/ 'processing'（旧 "2" 处理中）/ 'handled'（旧 "1" 已处理）
+    # v0.6 (2026-05-22): 5 态状态机 — 默认 'triggered'. String(16) 容 'acknowledged'.
+    # 老库迁移: pending→triggered (B.7), handled→resolved 或 closed (B.9).
+    status = db.Column(db.String(16), nullable=False, default='triggered')
+    # status: triggered → acknowledged → processing → resolved → closed (+ ignored 旁路)
 
     alarm_name = db.Column(db.String(100))
     system_id = db.Column(db.Integer, nullable=True, default=0)
@@ -74,6 +76,21 @@ class Alarm(db.Model):
     suppressed_count = db.Column(db.Integer, nullable=False, default=0)
     affects_health = db.Column(db.Boolean, nullable=False, default=True)
 
+    # v0.6 告警中心 (S1.A 2026-05-22 ALTER 已落库): 5 态状态机扩展
+    # 状态机: triggered → acknowledged → processing → resolved → closed (+ ignored 旁路)
+    # acknowledged/processing 的操作人/时间/备注复用上面 handled_by/handled_at/handle_note
+    severity_at_create = db.Column(db.String(16), nullable=True)
+    recovered_at = db.Column(db.DateTime, nullable=True)
+    recovery_source = db.Column(db.String(16), nullable=True)
+    closed_at = db.Column(db.DateTime, nullable=True)
+    closed_by = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    escalated = db.Column(db.Boolean, nullable=False, default=False)
+    escalated_at = db.Column(db.DateTime, nullable=True)
+    # work_orders 不在 v0.6 对接 (S2 transfer 空挂), 字段保留
+    locked_by_workorder = db.Column(db.Boolean, nullable=False, default=False)
+    workorder_id = db.Column(db.Integer, nullable=True)
+    ignore_reason = db.Column(db.Text, nullable=True)
+
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime,
                            default=lambda: datetime.now(timezone.utc),
@@ -105,6 +122,16 @@ class Alarm(db.Model):
             'correlation_root': self.correlation_root,
             'suppressed_count': self.suppressed_count or 0,
             'affects_health': bool(self.affects_health),
+            'severity_at_create': self.severity_at_create,
+            'recovered_at': self.recovered_at.isoformat() if self.recovered_at else None,
+            'recovery_source': self.recovery_source,
+            'closed_at': self.closed_at.isoformat() if self.closed_at else None,
+            'closed_by': self.closed_by,
+            'escalated': bool(self.escalated),
+            'escalated_at': self.escalated_at.isoformat() if self.escalated_at else None,
+            'locked_by_workorder': bool(self.locked_by_workorder),
+            'workorder_id': self.workorder_id,
+            'ignore_reason': self.ignore_reason,
         }
         if device_map and self.device_id in device_map:
             dev = device_map[self.device_id]

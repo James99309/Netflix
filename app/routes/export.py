@@ -21,7 +21,12 @@ STATUS_LABELS = {
 }
 TYPE_LABELS = {0: '维修工单', 1: '维保工单'}
 
-ALARM_STATUS = {'pending': '未处理', 'processing': '处理中', 'handled': '已处理'}
+ALARM_STATUS = {
+    'triggered': '已触发', 'acknowledged': '已认领', 'processing': '处理中',
+    'resolved': '已恢复', 'closed': '已关闭', 'ignored': '已忽略',
+    # 老字段兼容 (B.7 迁移前老数据)
+    'pending': '未处理', 'handled': '已处理',
+}
 TASK_STATUS = {
     'pending': '待执行', 'running': '执行中', 'completed': '已完成',
     'cancelled': '已取消', 'overdue': '已逾期',

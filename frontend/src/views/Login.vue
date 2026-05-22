@@ -109,7 +109,7 @@ async function handleLogin() {
     } else {
       localStorage.removeItem('netflex_account')
     }
-    router.push('/my-project/overview')
+    router.push('/project-overview')
   } catch (e) {
     error.value = e.message || '登录失败'
   } finally {
@@ -118,7 +118,7 @@ async function handleLogin() {
 }
 
 onMounted(() => {
-  if (auth.isLoggedIn) router.replace('/my-project/overview')
+  if (auth.isLoggedIn) router.replace('/project-overview')
   if (localStorage.getItem('theme') === 'dark') {
     document.documentElement.classList.add('dark')
     isDark.value = true

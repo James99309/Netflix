@@ -93,7 +93,7 @@
         <div class="panel-title">
           <Bell :size="16" />
           近期系统消息
-          <router-link to="/alarms/realtime" class="panel-link">查看全部 →</router-link>
+          <router-link to="/alarm-center" class="panel-link">查看全部 →</router-link>
         </div>
         <div class="feed-body">
           <div v-if="recentAlarms.length === 0" class="empty">暂无消息</div>

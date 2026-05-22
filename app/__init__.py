@@ -672,9 +672,11 @@ def _auto_migrate():
         AlarmRule.__table__.create(db.engine)
 
     # Alarm indexes (partial unique + composites). Use IF NOT EXISTS so it's idempotent.
+    # v0.6 (2026-05-22): unique 索引谓词改 status='triggered' (新建未处理才 dedup,
+    # acknowledged/processing 时重复触发会另立一条)
     db.session.execute(text(
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_alarms_active_per_device "
-        "ON alarms (device_id, alarm_type) WHERE status = 'pending'"
+        "ON alarms (device_id, alarm_type) WHERE status = 'triggered'"
     ))
     db.session.execute(text(
         "CREATE INDEX IF NOT EXISTS idx_alarms_status_created "
@@ -2270,7 +2272,7 @@ def _maybe_start_scheduler(app):
                     # 对应规则抑制的 active 告警横占处理 -> 恢复可见
                     n = db.session.query(Alarm).filter(
                         Alarm.suppressed_by == w.rule_id,
-                        Alarm.status == 'pending',
+                        Alarm.status.in_(['triggered', 'acknowledged', 'processing']),
                     ).update({
                         'suppressed_by': None,
                         'suppressed_reason': None,

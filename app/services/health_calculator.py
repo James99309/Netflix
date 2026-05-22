@@ -175,8 +175,9 @@ def _category_scores(
     open_alarms = (
         db.session.query(Alarm, AlarmCode)
         .outerjoin(AlarmCode, Alarm.alarm_type == AlarmCode.code)
-        .filter(Alarm.device_id == device_id, Alarm.status == 'pending',
-                Alarm.affects_health.is_(True))  # G-031 B.3: 告警降噪
+        .filter(Alarm.device_id == device_id,
+                Alarm.status.in_(['triggered', 'acknowledged', 'processing']),
+                Alarm.affects_health.is_(True))  # G-031 B.3: 告警降噪 + v0.6 5 态
         .all()
     )
 

@@ -193,7 +193,7 @@
             </div>
           </div>
           <p class="hint" style="margin-top: 8px">
-            告警代码 + 业务类别 在 <a href="/alarm-rule-templates" target="_blank">告警规则模板</a> 维护. 此处仅"勾选哪些计入算分".
+            告警代码 + 业务类别 维护入口已废弃 (老告警规则模板 2026-05-22 删除), 新告警中心建设中. 此处仅"勾选哪些计入算分".
           </p>
         </div>
 

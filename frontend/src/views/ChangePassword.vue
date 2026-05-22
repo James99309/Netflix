@@ -79,7 +79,7 @@ async function handleSubmit() {
     if (window.history.length > 1) {
       router.back()
     } else {
-      router.push('/my-project/overview')
+      router.push('/project-overview')
     }
   } catch (e) {
     error.value = e.message

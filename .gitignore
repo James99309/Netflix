@@ -46,3 +46,4 @@ uploads/icons/*
 
 # Sprint -1: local backup snapshots (pg_dump etc., not for VCS)
 _snapshots/
+backups/

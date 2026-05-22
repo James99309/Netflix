@@ -17,7 +17,7 @@
 
 R5 reactor:
   reevaluate_for_rule(rule_id) — 规则 create/edit/delete/enable/disable 后异步触发
-  重跑 status='pending' 的 active 告警的判定, diff 后 UPDATE alarms 表.
+  重跑 active (triggered/acknowledged/processing) 告警的判定, diff 后 UPDATE alarms 表.
 """
 import logging
 import threading
@@ -210,7 +210,7 @@ def _eval_correlation(alarm, rule, now):
     parent_active = db.session.query(Alarm.id).filter(
         Alarm.device_id == dev.parent_id,
         Alarm.alarm_type.in_(codes),
-        Alarm.status == 'pending',
+        Alarm.status.in_(['triggered', 'acknowledged', 'processing']),
     ).first()
     return parent_active is not None
 
@@ -301,7 +301,7 @@ def apply_to_alarm(alarm, *, now=None, device_cache=None):
             parent_alarm = Alarm.query.filter(
                 Alarm.device_id == dev.parent_id,
                 Alarm.alarm_type.in_(codes),
-                Alarm.status == 'pending',
+                Alarm.status.in_(['triggered', 'acknowledged', 'processing']),
             ).order_by(Alarm.created_at.asc()).first()
             if parent_alarm:
                 alarm.correlation_root = parent_alarm.id
@@ -314,8 +314,8 @@ def apply_to_alarm(alarm, *, now=None, device_cache=None):
 def reevaluate_for_rule(rule_id=None):
     """规则 create/edit/delete/enable/disable 后调用 (异步 via scheduler).
 
-    扫所有 status='pending' 的活跃告警, 重跑 evaluate, 把变化写回 alarms.
-    historical (handled/cancelled) 告警不动 (R5b 决策).
+    扫所有 active (triggered/acknowledged/processing) 告警, 重跑 evaluate, 把变化写回 alarms.
+    historical (resolved/closed/ignored) 告警不动 (R5b 决策).
 
     Args:
       rule_id: 当前不使用 (扫全量), 保留参数以便未来按规则缩范围
@@ -327,7 +327,9 @@ def reevaluate_for_rule(rule_id=None):
     invalidate_cache()
 
     now = datetime.now(timezone.utc)
-    active_alarms = Alarm.query.filter(Alarm.status == 'pending').all()
+    active_alarms = Alarm.query.filter(
+        Alarm.status.in_(['triggered', 'acknowledged', 'processing'])
+    ).all()
     # 预热 device cache
     device_ids = {a.device_id for a in active_alarms if a.device_id}
     device_map = {}
@@ -361,7 +363,7 @@ def reevaluate_for_rule(rule_id=None):
                     parent_alarm = Alarm.query.filter(
                         Alarm.device_id == dev.parent_id,
                         Alarm.alarm_type.in_(codes),
-                        Alarm.status == 'pending',
+                        Alarm.status.in_(['triggered', 'acknowledged', 'processing']),
                     ).order_by(Alarm.created_at.asc()).first()
                     alarm.correlation_root = parent_alarm.id if parent_alarm else None
             else:

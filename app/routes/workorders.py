@@ -194,7 +194,7 @@ def unlinked_alarms():
         .subquery()
     )
     q = Alarm.query.filter(
-        Alarm.status.in_(['pending', 'processing']),
+        Alarm.status.in_(['triggered', 'acknowledged', 'processing']),
         ~Alarm.id.in_(db.session.query(linked_alarm_ids)),
     )
     alarms = q.order_by(Alarm.created_at.desc()).all()
@@ -342,8 +342,12 @@ def update_status(oid):
             a_items = WorkOrderAlarmItem.query.filter_by(order_id=oid).all()
             alarm_ids = [i.alarm_id for i in a_items if i.alarm_id]
             if alarm_ids:
+                # v0.6: 工单验收通过 → 关联告警标 resolved (手动 close 可后续, 或 7d 自动 close)
                 Alarm.query.filter(Alarm.id.in_(alarm_ids)).update(
-                    {'status': 'handled', 'handled_at': _utcnow(),
+                    {'status': 'resolved',
+                     'handled_at': _utcnow(),
+                     'recovered_at': _utcnow(),
+                     'recovery_source': 'manual',
                      'handle_note': '工单验收通过自动解除'},
                     synchronize_session=False,
                 )

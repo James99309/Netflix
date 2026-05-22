@@ -540,7 +540,7 @@ def overview_areas(project_id):
         .join(Device, Device.id == Alarm.device_id)
         .filter(
             Device.deleted_at.is_(None),
-            Alarm.status.in_(('pending', 'processing')),
+            Alarm.status.in_(('triggered', 'acknowledged', 'processing')),
         ).all()
     )
     sev_by_area = {}
@@ -606,7 +606,7 @@ def overview_area_compare(project_id):
 
     alarms = (db.session.query(Alarm)
               .join(Device, Device.id == Alarm.device_id)
-              .filter(Alarm.status.in_(('pending', 'processing')),
+              .filter(Alarm.status.in_(('triggered', 'acknowledged', 'processing')),
                       Device.project_id == project_id,
                       Device.deleted_at.is_(None))
               .all())
@@ -843,7 +843,7 @@ def overview_kpi_cards(project_id):
         .join(Device, Device.id == Alarm.device_id)
         .filter(Device.project_id == project_id,
                 Device.deleted_at.is_(None),
-                Alarm.status.in_(('pending', 'processing'))))
+                Alarm.status.in_(('triggered', 'acknowledged', 'processing'))))
     if area_id is not None:
         dev_with_alarm_q = dev_with_alarm_q.filter(Device.area_id == area_id)
     dev_with_alarm_ids = set(r[0] for r in dev_with_alarm_q.distinct().all())

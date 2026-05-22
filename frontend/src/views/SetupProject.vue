@@ -1,7 +1,7 @@
 <!--
   SetupProject.vue — 系统初始化向导 (本地单项目)
   当 /api/projects 返空时, 路由守卫强制跳这里。admin 填入项目基本信息后创建,
-  完成后跳回 /my-project/overview。
+  完成后跳回 /project-overview。
 -->
 <template>
   <div class="setup-page">
@@ -85,7 +85,7 @@ async function submit() {
       description: form.description,
       address: form.address,
     })
-    router.push('/my-project/overview')
+    router.push('/project-overview')
   } catch (e) {
     error.value = e.message || '创建失败'
   } finally { submitting.value = false }
@@ -101,7 +101,7 @@ onMounted(async () => {
   try {
     const res = await api.get('/api/projects')
     const list = Array.isArray(res) ? res : (res.items || [])
-    if (list.length > 0) router.replace('/my-project/overview')
+    if (list.length > 0) router.replace('/project-overview')
   } catch { /* 加载失败也让用户看到表单 */ }
 })
 </script>

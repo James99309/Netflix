@@ -27,7 +27,7 @@ from app.models.org import System
 from app.services.telemetry_store import get_telemetry_store
 
 
-ACTIVE_STATUSES = ('pending', 'processing')
+ACTIVE_STATUSES = ('triggered', 'acknowledged', 'processing')
 
 
 def _crosses_threshold(val, threshold):
@@ -114,7 +114,7 @@ def trigger_parameter_alarms_for_project(project_id: int) -> Dict[str, int]:
                     alarm_type=rule.alarm_code,
                     alarm_name=f'参数告警: {rule.alarm_code}={val}',
                     category=rule.category or 'fault',
-                    status='pending',
+                    status='triggered',
                     alarm_times=1,
                     created_at=datetime.now(timezone.utc),
                 )

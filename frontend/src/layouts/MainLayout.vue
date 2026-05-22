@@ -188,7 +188,7 @@ async function handleNotifClick(n) {
   }
   showNotifPanel.value = false
   if (n.ref_type === 'work_order') router.push('/work-orders')
-  else if (n.ref_type === 'alarm') router.push('/alarms/realtime')
+  else if (n.ref_type === 'alarm') router.push('/alarm-center')
   else if (n.ref_type === 'patrol_exception') router.push('/patrol-exceptions')
 }
 
@@ -226,10 +226,10 @@ const menuSections = computed(() => {
     {
       key: 'my', label: '我的项目', icon: Briefcase,
       items: [
-        { path: '/my-project/overview',     label: '项目总览', icon: LayoutDashboard },
-        { path: '/my-project/topology',     label: '系统拓扑', icon: Network },
-        { path: '/my-project/locations',    label: '人员定位', icon: Map },
-        { path: '/my-project/alarm-center', label: '告警中心', icon: AlertTriangle },
+        { path: '/project-overview',     label: '项目总览', icon: LayoutDashboard },
+        { path: '/system-topology',      label: '系统拓扑', icon: Network },
+        { path: '/personnel-locations',  label: '人员定位', icon: Map },
+        { path: '/alarm-center',         label: '告警中心', icon: AlertTriangle },
       ],
     },
     {
@@ -262,7 +262,6 @@ const menuSections = computed(() => {
         { groupLabel: '场地与组织' },
         { path: '/trajectory', label: '历史轨迹', icon: Route },
         { groupLabel: '规则' },
-        { path: '/alarm-rule-templates', label: '告警规则', icon: SlidersHorizontal },
         { path: '/health-rules', label: '健康度规则', icon: SlidersHorizontal },
         { groupLabel: '安全与审计' },
         { path: '/users', label: '账户管理', icon: UserCog },
