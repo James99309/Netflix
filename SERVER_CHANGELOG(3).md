@@ -2785,3 +2785,94 @@ frontend layer 全 cached, build 耗时 ~10s. 启动日志 [migrate] 系列正�
 - 下一步: B.10-17 前端 5 view 从零建 (overview/realtime/history/detail/analytics)
 - 字典翻译 B1.5 后议: [[project_alarm_code_dict_translation_todo]]
 - rebuild image 规则: [[feedback_rebuild_image_reminder]]
+
+
+---
+
+## v0.6 告警中心前端完成 + 顶级菜单 leaf 页面 (commit 8d1761c)
+
+时间: 2026-05-22 晚
+
+### 范围
+
+承接 commit `852cd9d` (S1.B 后端 + 5 态状态机 + 顶级菜单壳)。本次落地前端从零的 5 view + 跨页复用组件 + 顶级菜单 leaf 页, 至此 v0.6 告警中心闭环, S1.A + S1.B (除 B.20 Analytics 数据层) 全数交付。
+
+### 改动文件 (14 file, +2996 / -80)
+
+**告警中心 (alarm-center)**:
+- `views/AlarmCenter.vue` ← rewrite 为 passthrough `<router-view />` 外壳 (11 行)
+- `views/AlarmCenterOverview.vue` ← 新 504 行 — 健康度 + KPI 2x2 + 24h 趋势(echarts line) + 状态分布(pie) + Top 设备 + Pending Top 5; SSE 轻刷
+- `views/AlarmCenterRealtime.vue` ← 新 392 行 — PageLayout(top=面包屑+AlarmFilterBar / default=表 / bottom=吸底分页), 5 态状态机操作行内按钮, SSE 实时
+- `views/AlarmCenterHistory.vue` ← 新 447 行 — 状态 tab(resolved/closed/ignored) + 时间范围 chips(默 7d) + 设备 SN 搜索 + xlsx 导出 (fetch blob)
+- `views/AlarmCenterDetail.vue` ← 新 645 行 — 路由 `/alarm-center/detail/:id`; 2 列 (主 2fr + 边栏 1fr), 时间线合成 (告警触发 + handle_logs asc), 相关告警, 状态机操作面板 (ACTION_DEFS allowFrom 守护)
+- `views/AlarmCenterAnalytics.vue` ← 新 205 行 — S3 骨架: 周期 chips(disabled) + MTTA/MTTR/处理率/忽略率 4 KPI(--) + 趋势/切片/绩效 placeholder; 接口待 S3 实装
+- `views/AlarmCenterPlaceholder.vue` ← **删除** (老 v0.5 占位卡)
+
+**跨页复用**:
+- `components/AlarmFilterBar.vue` ← 新 166 行 — 跨 overview/realtime/history 复用; 接 `statusOpts` prop 自定义状态项 (history 用终态 3 选)
+- `composables/useAlarmSSE.js` ← 新 74 行 — `useAlarmSSE(projectIdRef, onChange)`, Authorization Bearer 注入, 自动重连指数退避
+
+**顶级菜单 leaf 页 (从 MyProject.vue 拆出)**:
+- `views/ProjectOverview.vue` ← 新 253 行 — 项目总览, 统计卡 + 项目信息 + 最近告警
+- `views/SystemTopology.vue` ← 新 181 行 — 系统拓扑视图
+- `views/PersonnelLocations.vue` ← 新 36 行 — MapView 全屏嵌入
+
+**路由 + 布局**:
+- `router/index.js` ← `/alarm-center` 改嵌套 children (overview/realtime/history/detail/analytics 5 子) + redirect 到 overview
+- `layouts/MainLayout.vue` ← 顶级菜单 +91 行/-0 行, alarm-center 提到顶级, 4 leaf 页加菜单项
+
+### 关键技术决策
+
+- **api.get response shape**: 直接返回 parsed JSON (非 axios `{data:...}` 形); 之前误用 `res.data` 导致 Overview 全 "加载中…", 4 处全部改成 `res`
+- **echarts 树摇**: `use([CanvasRenderer, LineChart, PieChart, GridComponent, TooltipComponent, LegendComponent])`, vue-echarts 注册
+- **lucide-vue-next Map icon 遮蔽**: Detail 页里 `import { Map }` 跟 globalThis.Map 冲突, 用了 `new globalThis.Map()` (沿用 [[feedback_lucide_map_shadow]])
+- **NfBreadcrumb prop**: `label` 不是 `text` (有过踩坑)
+- **PageLayout 三槽位**: #top / default / #bottom — 分页吸底必走 #bottom slot (沿用 [[ui_table_pagination_sticky]])
+- **Detail 操作面板 ACTION_DEFS**:
+  ```
+  acknowledge: triggered → acknowledged
+  start:       acknowledged → processing
+  resolve:     {triggered,acknowledged,processing} → resolved
+  close:       resolved → closed
+  ignore:      {triggered,acknowledged,processing} → ignored (reason 必填)
+  ```
+- **Analytics 占位**: 浅条纹背景 + 92% 白色覆盖, 右上 S3 pill, 各区块列出预期 endpoint, S3 实装时一目了然
+
+### Seed 测试数据 (一次性, 不入仓库)
+
+执行 `/tmp/seed_alarms_v0_6_demo.sql` 灌测试数据 14 条新 + 修孤儿 #9, 覆盖 5 态 + ignored, 4 严重度, 15min→5d 时间跨度, 8 条 handle_logs 撑 Detail 时间线。
+- 备份: pg dump 在 `backups/B6_pre_deploy_20260522_143024/` (B.6 部署前)
+- 验证: `SELECT status,count(*)` 返回 6 triggered / 2 ack / 2 proc / 3 resolved / 1 closed / 1 ignored
+
+### 部署
+
+- `docker compose -f docker-compose.bundle.yml build app` ✅
+- `docker compose -f docker-compose.bundle.yml up -d app` ✅
+- bundle hash: `index-CVv8CrZC.js` (curl :5003 验证)
+
+### S1.B 完成度对照
+
+| 子任务 | 状态 | 备注 |
+|---|---|---|
+| B.1 ORM 10 字段 | ✅ | 早晨 852cd9d |
+| B.2 alarm_handle_logs 模型 | ✅ | 早晨 852cd9d |
+| B.3 5 transition API | ✅ | routes/alarms.py:806-834 |
+| B.4 GET /handle_logs | ✅ | routes/alarms.py:837 |
+| B.5 system_ids[] 多选 | ✅ | routes/alarms.py:145-158 |
+| B.6 grep 'pending' | ✅ | 全清 |
+| B.7 UPDATE pending→triggered | ✅ | 1 行影响 |
+| B.8 重建 unique index | ✅ | WHERE status='triggered' |
+| B.9 UPDATE 反推 closed | ⏭️ | 跳过 (无历史数据需迁移) |
+| B.10-17 前端 5 view + 复用 + router | ✅ | 8d1761c |
+| B.18 build + deploy + smoke | ✅ | |
+| B.19 用户截图验证 | ✅ | |
+| B.20 Analytics 数据层 | ⏳ | S3, 仅落骨架 |
+
+### 关联
+
+- v0.6 plan: `~/.claude/plans/2026-05-22-alarm-center-v0_6.md`
+- v0.6 memory: [[project_alarm_center_design_v0_6_signed]]
+- 上游 commit: `852cd9d` (S1.B 后端 + 顶级菜单壳)
+- 下一步: 通知中心 S2 / 告警码字典翻译 [[project_alarm_code_dict_translation_todo]]
+- 字典翻译 B1.5 后议, 高优待开
+
