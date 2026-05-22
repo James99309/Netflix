@@ -11,11 +11,16 @@
   <PageLayout>
     <template #top>
       <div class="detail-head">
-        <NfBreadcrumb :items="[
-          { label: 'NetFlex', to: '/' },
-          { label: '告警中心', to: '/alarm-center' },
-          { label: '告警详情' },
-        ]" />
+        <div class="head-left">
+          <button class="btn-back" @click="goBack" :title="`返回 ${backTarget.path}`">
+            <ArrowLeft :size="14" /> {{ backTarget.label }}
+          </button>
+          <NfBreadcrumb :items="[
+            { label: 'NetFlex', to: '/' },
+            { label: '告警中心', to: '/alarm-center' },
+            { label: '告警详情' },
+          ]" />
+        </div>
         <div class="head-actions">
           <button class="btn-ghost" @click="loadAll" :disabled="loading">
             <RefreshCw :size="13" :class="{ spinning: loading }" /> 刷新
@@ -193,15 +198,13 @@
           </template>
         </div>
 
-        <!-- 快捷跳转 -->
-        <div class="card">
+        <!-- 快捷跳转 (跨模块) -->
+        <div class="card" v-if="alarm.device_id">
           <div class="card-head"><Compass :size="14" /> 快捷跳转</div>
           <div class="link-list">
-            <a v-if="alarm.device_id" @click="goDevice(alarm.device_id)" class="quick-link">
+            <a @click="goDevice(alarm.device_id)" class="quick-link">
               <Cpu :size="14" /> 查看设备 {{ alarm.device_name || `#${alarm.device_id}` }}
             </a>
-            <a @click="goRealtime" class="quick-link"><Activity :size="14" /> 返回实时告警</a>
-            <a @click="goHistory" class="quick-link"><History :size="14" /> 历史告警</a>
           </div>
         </div>
       </div>
@@ -219,7 +222,7 @@ import PageLayout from '../components/PageLayout.vue'
 import NfBreadcrumb from '../components/NfBreadcrumb.vue'
 import {
   RefreshCw, Info, Clock, Link as LinkIcon, Settings, Compass,
-  Cpu, Activity, History,
+  Cpu, ArrowLeft,
   Check, Play, CheckCircle2, XCircle, Ban,
 } from 'lucide-vue-next'
 
@@ -404,16 +407,40 @@ function fmtFull(iso) {
 }
 
 function goDevice(id) { router.push(`/devices?focus=${id}`) }
-function goRealtime() { router.push('/alarm-center/realtime') }
-function goHistory() { router.push('/alarm-center/history') }
 function goRelated(id) {
   if (!id || id === alarm.value?.id) return
   router.push(`/alarm-center/detail/${id}`)
 }
 
+// ─── back nav (智能识别来源, 退化到实时告警) ─────────
+const backTarget = ref({ label: '返回实时告警', path: '/alarm-center/realtime', canBack: false })
+function resolveBackTarget() {
+  let back = ''
+  try { back = window.history.state?.back || '' } catch (_) { back = '' }
+  if (typeof back !== 'string') back = ''
+  if (back.startsWith('/alarm-center/history')) {
+    backTarget.value = { label: '返回历史告警', path: '/alarm-center/history', canBack: true }
+  } else if (back.startsWith('/alarm-center/realtime')) {
+    backTarget.value = { label: '返回实时告警', path: '/alarm-center/realtime', canBack: true }
+  } else if (back.startsWith('/alarm-center/overview')) {
+    backTarget.value = { label: '返回告警总览', path: '/alarm-center/overview', canBack: true }
+  } else if (back.startsWith('/alarm-center/detail/')) {
+    backTarget.value = { label: '返回上一告警', path: '/alarm-center/realtime', canBack: true }
+  } else if (back) {
+    backTarget.value = { label: '返回', path: back, canBack: true }
+  } else {
+    backTarget.value = { label: '返回实时告警', path: '/alarm-center/realtime', canBack: false }
+  }
+}
+function goBack() {
+  if (backTarget.value.canBack) router.back()
+  else router.push(backTarget.value.path)
+}
+
 // ─── lifecycle ─────────
 watch(alarmId, (v) => { if (v) loadAll() })
 onMounted(() => {
+  resolveBackTarget()
   if (!systems.value || systems.value.length === 0) projectStore.fetchSystems?.()
   loadAll()
 })
@@ -423,6 +450,7 @@ onMounted(() => {
 .detail-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
+.head-left { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
 .head-actions { display: inline-flex; gap: 8px; }
 .btn-ghost {
   display: inline-flex; align-items: center; gap: 4px;
@@ -432,6 +460,17 @@ onMounted(() => {
 }
 .btn-ghost:hover:not(:disabled) { background: var(--bg-2, #f3f4f6); }
 .btn-ghost:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-back {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12.5px; padding: 5px 12px;
+  border: 1px solid var(--primary, #2563eb);
+  background: var(--primary-bg, #eef4ff);
+  border-radius: 4px; cursor: pointer;
+  color: var(--primary, #2563eb); font-weight: 500;
+  transition: background .12s ease, color .12s ease;
+}
+.btn-back:hover { background: var(--primary, #2563eb); color: var(--white); }
+.btn-back:active { transform: translateY(1px); }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
