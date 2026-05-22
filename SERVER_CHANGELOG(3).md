@@ -3001,3 +3001,101 @@ dv=18 V_GJZT_WDGJ -> ('environment', '温度告警', '38')
 - 字典翻译 [[project_alarm_code_dict_translation_todo]] — 标准化层做完, 翻译入口已落 (字典 tab + 平台标准码抽屉), TODO 可关
 - B.20 Analytics 数据层 — S3 排期, 此次落地的 alarms.standard_code 列已为切片预备好
 
+
+## 2026-05-23 — 健康度规则参与算分的告警类型 走标准码字典 (方案 B)
+
+### 背景
+
+P1 增强落地后, 告警规则模板的 codes-for-version / _resolve_alarm_metadata / drivers.groups 三端口
+已切到alarm_codes 单一源头模式. 但 health 模块第 4 个端口 `applicable_alarm_codes` 漏改:
+当前 category 解析 fallback L1=template_items → L2=dac.category → L3='fault'.
+
+dac.category 在 Plan A 落地后实际是 NULL (字典是单一源头, dac 不再填), 所以所有未被 template_items
+覆写的告警全部命中 L3='fault'. 用户在健康度规则编辑器里看到:
+
+  环境 (environment) ← 空, 温度告警没出现
+  故障 (fault)       ← 温度告警 V_GJZT_WDGJ 误归这里
+
+用户提诉求: 先判断当前项目各系统中有哪些正在加载运行的驱动, 然后将这些驱动在告警规则-驱动告警码字典
+
+## 2026-05-23 — 健康度规则"参与算分的告警类型" 走标准码字典 (方案 B)
+
+### 背景
+
+P1 增强落地后, 告警规则模板的 codes-for-version / _resolve_alarm_metadata / drivers.groups 三端口
+已切到"alarm_codes 单一源头"模式. 但 health 模块第 4 个端口 `applicable_alarm_codes` 漏改:
+当前 category 解析 fallback L1=template_items → L2=dac.category → L3='fault'.
+
+dac.category 在 Plan A 落地后实际是 NULL (字典是单一源头, dac 不再填), 所以所有未被 template_items
+覆写的告警全部命中 L3='fault'. 用户在健康度规则编辑器里看到:
+
+  环境 (environment) ← 空, 温度告警没出现
+  故障 (fault)       ← 温度告警 V_GJZT_WDGJ 误归这里
+
+用户提诉求: "先判断当前项目各系统中有哪些正在加载运行的驱动, 然后将这些驱动在告警规则-驱动告警码字典
+中被定义的内容关联过来, 自动按照分类维度划分".
+
+### 方案 B (用户裁决)
+
+- 严格按"字典里被定义" = 已映射 standard_code 的驱动码才算告警源
+- 未映射的不展示 → 强迫运维去字典页补映射, 避免误归类
+- category 走 `dac.standard_code → alarm_codes.category` (跟 P1 三端口对齐)
+- L1 template_items.category 保留作"项目级覆写"
+
+### 实现
+
+#### 后端 app/routes/health.py applicable_alarm_codes()
+
+- driver_alarm_codes 查询加 `DriverAlarmCode.standard_code.isnot(None)` 过滤
+- 加载 `std_map = {ac.code: ac for ac in AlarmCode.query.all()}`
+- category 解析简化为 2 层:
+  - L1: template_items[(vid, code)].category (项目级覆写, 最高优先级)
+  - L2: alarm_codes.category via dac.standard_code (字典权威)
+- 返回 JSON 每条加 `standard_code` + `standard_code_name` 字段
+- source 标签新增 `standard_code` (绿色), 移除 `driver_default` / `default` 路径
+
+#### 前端 frontend/src/views/HealthRules.vue
+
+- sourceLabel map 加 `standard_code: '字典'`
+- CSS `.src-standard_code` (绿色背景, 跟"已映射" tag 色调一致)
+- 区块 hint 改写: 数据源 = 当前项目内 active 驱动已映射到平台标准码的告警 (未映射的请去
+  告警规则 → 驱动告警码字典 补)
+
+### 验证
+
+项目 1 → 默认系统, active driver_targets:
+- sa=6, dt=6, vid=17, V1.0.2 (和源模拟近远端机驱动)
+- sa=6, dt=7, vid=18, V1.0.3 (udp_channel_machine 信道机)
+
+容器内 SQL 实测 applicable_alarm_codes 输出:
+
+```
+=== fault (0) ===          ← 之前温度告警误归在这, 现在清空 ✅
+=== performance (5) ===
+  MNB_GJZT_YDSXALC → 31/上行ALC告警
+  MNB_GJZT_YDXXALC → 32/下行ALC告警
+  MNB_GJZT_YDXXSCQGL → 35/欠功率告警
+  MNB_GJZT_YDZB → 5/驻波告警
+  V_GJZT_ZBGJ → 5/驻波告警
+=== connectivity (4) ===
+  MNB_GJZT_JDFWG / YDFWG → 16/发无光
+  MNB_GJZT_JDSWG / YDSWG → 12/收无光
+=== environment (1) ===
+  V_GJZT_WDGJ[温度告警] → 38/温度过高告警  ✅
+```
+
+未映射的驱动私码不再展示 (强迫运维去字典页补).
+
+### 部署
+
+- `docker compose -f docker-compose.bundle.yml build app` (含 frontend 多阶段)
+  - 新 image: `sha256:858d31417bd6`
+  - 新 bundle: `index-Bkh2_ksC.js` + `index-bGW5XL7u.css`
+- `docker compose -f docker-compose.bundle.yml up -d app` ✅
+- :5003 已拉到新 hash, Last-Modified 16:27:20
+
+### 关联
+
+- 上游 c3fe56d feat: 告警码标准化映射 方案 A (P1 三端口)
+- 健康度规则模块 G-029 (2026-05-20 落地) 第二轮迭代
+- TODO 闭环: 健康度规则现已正确按字典维度归类, 跨驱动告警归一在标准码层级

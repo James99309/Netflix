@@ -155,7 +155,7 @@
 
         <h3 class="sec-title">
           参与算分的告警类型
-          <span class="sec-hint">勾选哪些告警代码计入算分; 全不勾 = 全部告警都算 (默认). 数据源 = 当前项目内 active 驱动的告警字典 (动态)</span>
+          <span class="sec-hint">勾选哪些告警代码计入算分; 全不勾 = 全部告警都算 (默认). 数据源 = 当前项目内 active 驱动已映射到平台标准码的告警 (未映射的请去 告警规则 → 驱动告警码字典 补)</span>
         </h3>
         <div v-if="alarmCodesLoading" class="hint">加载告警字典中...</div>
         <div v-else-if="!editing?.id" class="hint">先保存规则后才能配置白名单</div>
@@ -654,7 +654,7 @@ function categorySelectedCount(cat) {
 }
 
 function sourceLabel(source) {
-  return { template: '模板', driver_default: '驱动默认', default: '默认' }[source] || ''
+  return { template: '模板', standard_code: '字典', driver_default: '驱动默认', default: '默认' }[source] || ''
 }
 function sourceClass(source) {
   return 'src-' + (source || 'default')
@@ -1254,6 +1254,7 @@ onMounted(() => {
   margin-left: 4px; font-weight: 500;
 }
 .src-template { background: var(--accent-bg); color: var(--accent); }
+.src-standard_code { background: rgba(16,185,129,0.12); color: #10b981; }
 .src-driver_default { background: rgba(245,158,11,0.12); color: #92400e; }
 .src-default { background: var(--surface); color: var(--text-3); }
 </style>

@@ -207,19 +207,22 @@ def applicable_alarm_codes(rid: int):
       - global: 当前项目 (?project_id=N) 内所有 active 网关 versions 并集
       - product_type: scope_id=product_type_id → 其 driver_version_id
 
-    Category 解析 3 层 fallback:
-      L1: 该 scope 关联 system 的 alarm_template_id → alarm_rule_template_items.category
-      L2: driver_alarm_codes.category (驱动出厂默认 / admin 在模板编辑器打的)
-      L3: 'fault'
+    方案 B (2026-05-23): "驱动告警码字典中被定义的内容" = 已映射 standard_code 的驱动码.
+    未映射 = 字典里没定义 = 不算告警源, 不展示, 强迫运维去字典页补.
+
+    Category 解析:
+      L1: 该 scope 关联 system 的 alarm_template_id → alarm_rule_template_items.category (项目级覆写)
+      L2: alarm_codes.category via dac.standard_code (平台标准码字典权威 — 跟 P1 三端口对齐)
 
     Response: {"groups": {fault:[...], performance:[...], connectivity:[...], environment:[...]}}
-    每条: {driver_version_id, version, code, name, source: template|driver_default|default}
+    每条: {driver_version_id, version, code, name, standard_code, standard_code_name,
+           source: template|standard_code}
     """
     from sqlalchemy import text
     from app.models.driver import DriverTarget, DriverVersion, DriverAlarmCode
     from app.models.org import System
     from app.models.device import ProductType
-    from app.models.alarm import AlarmRuleTemplateItem
+    from app.models.alarm import AlarmRuleTemplateItem, AlarmCode
 
     rule = db.session.get(HealthRuleSet, rid)
     if rule is None or not rule.is_active:
@@ -320,27 +323,31 @@ def applicable_alarm_codes(rid: int):
             if key not in item_cat_by_key:
                 item_cat_by_key[key] = it.category or 'fault'
 
-    # 3) 拉 driver_alarm_codes + version, 解析 effective category
+    # 3) 拉 driver_alarm_codes + version, 仅取已映射 standard_code 的条目 (方案 B)
     rows = (
         db.session.query(DriverAlarmCode, DriverVersion)
         .join(DriverVersion, DriverVersion.id == DriverAlarmCode.driver_version_id)
         .filter(DriverAlarmCode.driver_version_id.in_(list(version_ids)),
+                DriverAlarmCode.standard_code.isnot(None),
                 DriverVersion.deleted_at.is_(None))
         .order_by(DriverVersion.id, DriverAlarmCode.code)
         .all()
     )
+    # 标准码字典: code → AlarmCode (单一源头, 跟 codes-for-version / _resolve_alarm_metadata / groups 对齐)
+    std_map = {ac.code: ac for ac in AlarmCode.query.all()}
+
     groups = {'fault': [], 'performance': [], 'connectivity': [], 'environment': []}
     for dac, ver in rows:
+        std = std_map.get(dac.standard_code)
+        if not std:
+            continue  # standard_code 指向不存在的 alarm_codes (脏数据), 跳
         key = (dac.driver_version_id, dac.code)
         if key in item_cat_by_key:
             cat = item_cat_by_key[key]
             source = 'template'
-        elif dac.category:
-            cat = dac.category
-            source = 'driver_default'
         else:
-            cat = 'fault'
-            source = 'default'
+            cat = std.category or 'fault'
+            source = 'standard_code'
         if cat not in groups:
             cat = 'fault'
         groups[cat].append({
@@ -348,6 +355,8 @@ def applicable_alarm_codes(rid: int):
             'version': ver.version,
             'code': dac.code,
             'name': dac.name,
+            'standard_code': dac.standard_code,
+            'standard_code_name': std.name,
             'source': source,
         })
     return jsonify({
