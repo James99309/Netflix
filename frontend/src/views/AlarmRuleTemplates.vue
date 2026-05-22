@@ -32,10 +32,15 @@
       <button :class="['g031-tab', { active: topTab === 'noise' }]" @click="topTab = 'noise'">
         降噪规则
       </button>
+      <button :class="['g031-tab', { active: topTab === 'driver_dict' }]" @click="topTab = 'driver_dict'">
+        驱动告警码字典
+      </button>
     </div>
 
     <!-- G-031: 降噪规则 Tab 内容 -->
     <AlarmNoiseRules v-if="topTab === 'noise'" />
+    <!-- 标准化映射 (2026-05-22): 驱动告警码字典 + admin 维护平台标准码 -->
+    <DriverAlarmCodeDict v-if="topTab === 'driver_dict'" />
 
     <div v-show="topTab === 'templates'" class="layout">
       <!-- 左: 模板列表 -->
@@ -497,6 +502,7 @@ import NfSelect from '../components/NfSelect.vue'
 import NfConfirm from '../components/NfConfirm.vue'
 import NfToast from '../components/NfToast.vue'
 import AlarmNoiseRules from './AlarmNoiseRules.vue'  // G-031 (2026-05-20)
+import DriverAlarmCodeDict from '../components/alarm/DriverAlarmCodeDict.vue'  // 标准化映射 (2026-05-22)
 
 const auth = useAuthStore()
 

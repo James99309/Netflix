@@ -390,15 +390,27 @@ def codes_for_version(tid, vid):
     event_item_by_code = {it.alarm_code: it for it in items if (it.trigger_type or 'event') == 'event'}
     param_items_list = [it for it in items if it.trigger_type == 'parameter']
 
+    # 标准化映射 (2026-05-22): 已映射的驱动码, default 取 alarm_codes (平台标准码) 的 level/category,
+    # 让 "源头从告警规则归一到平台标准码"; 未映射仍走 driver_alarm_codes 自带值
+    from app.models.alarm import AlarmCode
+    std_codes_used = {dac.standard_code for dac in dac_rows if dac.standard_code}
+    std_codes_map = {}
+    if std_codes_used:
+        for ac in AlarmCode.query.filter(AlarmCode.code.in_(std_codes_used)).all():
+            std_codes_map[ac.code] = ac
+
     # event_codes
     event_out = []
     for dac in dac_rows:
         it = event_item_by_code.get(dac.code)
+        std = std_codes_map.get(dac.standard_code) if dac.standard_code else None
         event_out.append({
             'code': dac.code,
             'name': dac.name,
-            'level_default': dac.level,
-            'category_default': dac.category,
+            'level_default': (std.level if std else None) or dac.level,
+            'category_default': (std.category if std else None) or dac.category,
+            'standard_code': dac.standard_code,
+            'standard_code_name': std.name if std else None,
             'description': dac.description,
             'item': it.to_dict() if it else None,
         })

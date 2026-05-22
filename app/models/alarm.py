@@ -49,6 +49,9 @@ class Alarm(db.Model):
         db.ForeignKey('driver_versions.id', ondelete='SET NULL'),
         nullable=True,
     )
+    # 标准化映射 (2026-05-22): 入库时由 _resolve_alarm_metadata 落地, 跨驱动统计切片用.
+    # NULL = 未映射, Analytics 归"未分类".
+    standard_code = db.Column(db.String(20), nullable=True, index=True)
 
     location_desc = db.Column(db.String(200))
     area_id = db.Column(db.Integer, db.ForeignKey('areas.id', ondelete='SET NULL'))
@@ -104,6 +107,7 @@ class Alarm(db.Model):
             'alarm_type': self.alarm_type,
             'alarm_name': self.alarm_name,
             'category': self.category or 'fault',
+            'standard_code': self.standard_code,
             'driver_version_id': self.driver_version_id,
             'alarm_times': self.alarm_times,
             'status': self.status,

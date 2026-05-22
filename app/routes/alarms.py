@@ -74,15 +74,33 @@ def _resolve_driver_version_id_for_device(device_id):
 
 
 def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None):
-    """解析 alarm 入库时 (category, alarm_name).
+    """解析 alarm 入库时 (category, alarm_name, standard_code).
 
     优先级 (G-028 修订 — template_item 按 driver_version_id 颗粒度):
       1. AlarmRuleTemplateItem (device → system.alarm_template_id → driver_version_id+alarm_code → event)
-      2. driver_alarm_codes (按驱动版本独立字典, admin 在字典 UI 给该 alarm_code 打的 category)
+      2. driver_alarm_codes (按驱动版本独立字典)
       3. AlarmCode 全局字典 (跨驱动通用 fallback)
-      4. 默认: category='fault', name=alarm_type 原码
+      4. 默认: category='fault', name=alarm_type 原码, standard_code=None
+
+    standard_code (2026-05-22): 跨驱动统计切片用. 1/2 路径走 driver_alarm_codes.standard_code,
+    3 路径用 alarm_codes.code 本身, 4 路径为 None.
+
+    category 同源 (2026-05-22): 已映射 standard_code 时, 优先取 alarm_codes (平台标准码) 的 category,
+    让 "源头从告警规则归一到平台标准码" — 跟 codes-for-version 端点的 level_default 同语义.
     """
     from app.models.driver import DriverAlarmCode
+    from app.models.alarm import AlarmCode
+    dac = None
+    if driver_version_id:
+        dac = DriverAlarmCode.query.filter_by(
+            driver_version_id=driver_version_id, code=alarm_type,
+        ).first()
+
+    # 已映射时反查 alarm_codes (平台标准码) 作为优先类别源
+    std_ac = None
+    if dac and dac.standard_code:
+        std_ac = AlarmCode.query.filter_by(code=dac.standard_code).first()
+
     dev = Device.query.get(device_id) if device_id else None
     if dev and dev.system_id and driver_version_id:
         sys = System.query.get(dev.system_id)
@@ -97,20 +115,17 @@ def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None)
                 return (
                     it.category or 'fault',
                     code.name if code else alarm_type,
+                    dac.standard_code if dac else None,
                 )
-    # G-027: 驱动版本字典 (按 driver_version_id+code 反查 driver_alarm_codes)
-    if driver_version_id:
-        dac = DriverAlarmCode.query.filter_by(
-            driver_version_id=driver_version_id, code=alarm_type,
-        ).first()
-        if dac:
-            return (
-                dac.category or (code.category if code else None) or 'fault',
-                dac.name or (code.name if code else alarm_type),
-            )
+    if dac:
+        return (
+            (std_ac.category if std_ac else None) or dac.category or (code.category if code else None) or 'fault',
+            dac.name or (code.name if code else alarm_type),
+            dac.standard_code,
+        )
     if code:
-        return (code.category or 'fault', code.name)
-    return ('fault', alarm_type)
+        return (code.category or 'fault', code.name, code.code)
+    return ('fault', alarm_type, None)
 
 
 # ── Alarm list / detail / stats ──────────────────────────────────────
@@ -573,7 +588,7 @@ def batch_report_alarms():
             # G-027: 入库时填 category (3 层 fallback: template → driver_alarm_codes → 全局字典 → fault)
             #         + driver_version_id (device → product_type 反查)
             driver_version_id = _resolve_driver_version_id_for_device(device_id)
-            alarm_category, alarm_name = _resolve_alarm_metadata(
+            alarm_category, alarm_name, alarm_std_code = _resolve_alarm_metadata(
                 device_id, alarm_type, code, driver_version_id,
             )
 
@@ -595,6 +610,7 @@ def batch_report_alarms():
                 status='triggered',
                 category=alarm_category,
                 driver_version_id=driver_version_id,
+                standard_code=alarm_std_code,
             )
             _snapshot_location(alarm, device_id)
             db.session.add(alarm)

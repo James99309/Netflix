@@ -707,6 +707,18 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] G-027: alarms.driver_version_id added')
 
+    # 标准化映射 (2026-05-22): alarms.standard_code 跨驱动统计切片用
+    if 'standard_code' not in alarm_cols:
+        db.session.execute(text(
+            'ALTER TABLE alarms ADD COLUMN standard_code VARCHAR(20)'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS idx_alarms_std_code '
+            'ON alarms(standard_code) WHERE standard_code IS NOT NULL'
+        ))
+        db.session.commit()
+        print('[migrate] alarms.standard_code added')
+
     # Work order system
     from app.models.workorder import (
         WorkOrder, WorkOrderAlarmItem, WorkOrderMaintenanceItem, WorkOrderHistory,
@@ -894,6 +906,18 @@ def _auto_migrate():
         ))
         db.session.commit()
         print('[migrate] G-027: driver_alarm_codes.category added')
+
+    # 标准化映射 (2026-05-22): driver_alarm_codes.standard_code 指向 alarm_codes.code (软引用)
+    if 'standard_code' not in dac_cols:
+        db.session.execute(text(
+            'ALTER TABLE driver_alarm_codes ADD COLUMN standard_code VARCHAR(20)'
+        ))
+        db.session.execute(text(
+            'CREATE INDEX IF NOT EXISTS idx_dac_std_code '
+            'ON driver_alarm_codes(standard_code) WHERE standard_code IS NOT NULL'
+        ))
+        db.session.commit()
+        print('[migrate] driver_alarm_codes.standard_code added')
 
     # G-011 配对码: 短码 → 边缘首次接入
     from app.models.pairing_code import PairingCode

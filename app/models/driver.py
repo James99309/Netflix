@@ -118,6 +118,9 @@ class DriverAlarmCode(db.Model):
     # G-027 (2026-05-19): 业务类别 (fault/performance/connectivity/environment).
     # admin 在字典管理 UI 按驱动版本独立标; alarms 入库时 fallback 优先级 = template > 此 > 全局字典.
     category = db.Column(db.String(16), nullable=True)
+    # 标准化映射 (2026-05-22): 指向 alarm_codes.code (软引用), 跨驱动统一切片用.
+    # NULL = 未映射, Analytics 归"未分类".
+    standard_code = db.Column(db.String(20), nullable=True, index=True)
 
     __table_args__ = (
         db.UniqueConstraint('driver_version_id', 'code', name='uq_driver_alarm_code_version'),
@@ -132,6 +135,7 @@ class DriverAlarmCode(db.Model):
             'level': self.level,
             'description': self.description,
             'category': self.category,
+            'standard_code': self.standard_code,
         }
 
 

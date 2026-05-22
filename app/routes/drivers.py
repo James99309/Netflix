@@ -1554,3 +1554,99 @@ def report_status():
     tgt.port_conflict_with = data.get('port_conflict_with')
     db.session.commit()
     return jsonify({'ok': True, 'target_id': tgt.id})
+
+
+# ── 驱动告警码字典 (2026-05-22) ─────────────────────────────────
+# 按 device_type → driver_version 两级分组返回所有活驱动的告警码,
+# 配合前端 AlarmRuleTemplates.vue "驱动告警码字典" tab.
+
+@bp.route('/api/driver_alarm_codes/groups', methods=['GET'])
+@role_required('admin', 'super_admin')
+def driver_alarm_codes_groups():
+    """按 device_type → version 两级分组返回所有活驱动的告警码."""
+    rows = db.session.query(
+        DriverType.id, DriverType.name, DriverType.slug,
+        Driver.id, Driver.name,
+        DriverVersion.id, DriverVersion.version,
+    ).join(Driver, Driver.type_id == DriverType.id) \
+     .join(DriverVersion, DriverVersion.driver_id == Driver.id) \
+     .filter(
+        DriverType.deleted_at.is_(None),
+        Driver.deleted_at.is_(None),
+        DriverVersion.deleted_at.is_(None),
+     ).order_by(DriverType.sort_order, DriverType.id, Driver.id, DriverVersion.id).all()
+
+    # 标准化映射 (2026-05-22): 已映射 standard_code 的驱动码, level/category 优先取
+    # alarm_codes (平台标准码), 让 "源头从告警规则归一到平台标准码".
+    from app.models.alarm import AlarmCode
+    std_map = {ac.code: ac for ac in AlarmCode.query.all()}
+
+    type_index = {}
+    for tid, tname, tslug, did, dname, vid, ver in rows:
+        bucket = type_index.setdefault(tid, {
+            'device_type_id': tid,
+            'device_type': tname,
+            'device_type_slug': tslug,
+            'versions': [],
+            '_seen_versions': set(),
+        })
+        if vid in bucket['_seen_versions']:
+            continue
+        bucket['_seen_versions'].add(vid)
+        codes = []
+        for dac in (DriverAlarmCode.query.filter_by(driver_version_id=vid)
+                    .order_by(DriverAlarmCode.code).all()):
+            d = dac.to_dict()
+            std = std_map.get(dac.standard_code) if dac.standard_code else None
+            if std:
+                d['level'] = std.level or d.get('level')
+                d['category'] = std.category or d.get('category')
+                d['standard_code_name'] = std.name
+            codes.append(d)
+        bucket['versions'].append({
+            'id': vid,
+            'driver_id': did,
+            'driver_name': dname,
+            'version': ver,
+            'codes': codes,
+        })
+
+    out = []
+    for tid in sorted(type_index.keys()):
+        b = type_index[tid]
+        b.pop('_seen_versions', None)
+        out.append(b)
+    return jsonify(out)
+
+
+@bp.route('/api/driver_alarm_codes/<int:dac_id>', methods=['PATCH'])
+@role_required('admin', 'super_admin')
+def patch_driver_alarm_code(dac_id):
+    """更新 driver_alarm_codes 单行 (standard_code 主用, name/level/category 兼容)."""
+    from app.models.alarm import AlarmCode
+    dac = DriverAlarmCode.query.get(dac_id)
+    if not dac:
+        return jsonify({'error': 'not_found'}), 404
+    data = request.get_json(silent=True) or {}
+
+    if 'standard_code' in data:
+        sc = data['standard_code']
+        if sc in (None, ''):
+            dac.standard_code = None
+        else:
+            sc = str(sc).strip()
+            if not AlarmCode.query.filter_by(code=sc).first():
+                return jsonify({'error': 'invalid_standard_code',
+                                'message': f'平台标准码 {sc} 不存在'}), 400
+            dac.standard_code = sc
+    if 'name' in data and data['name']:
+        dac.name = str(data['name']).strip()[:128]
+    if 'level' in data:
+        lv = data['level']
+        dac.level = str(lv).strip()[:16] if lv else None
+    if 'category' in data:
+        cat = data['category']
+        dac.category = str(cat).strip()[:16] if cat else None
+
+    db.session.commit()
+    return jsonify(dac.to_dict())

@@ -2876,3 +2876,128 @@ frontend layer 全 cached, build 耗时 ~10s. 启动日志 [migrate] 系列正�
 - 下一步: 通知中心 S2 / 告警码字典翻译 [[project_alarm_code_dict_translation_todo]]
 - 字典翻译 B1.5 后议, 高优待开
 
+---
+
+## 2026-05-22 (P.M.) — 告警码标准化映射 方案 A 完整落地 (S1.1 / S2 / S3 / S4 / S5 / P1)
+
+### 背景
+
+`alarms.alarm_type` 存的是**驱动私码** (dv2/14/18 `V_GJZT_WDGJ`、dv14/15 `MNB_GJZT_*`), 同语义"温度告警"跨驱动散成 N 列, 30 条平台标准码 (alarm_codes) 形同虚设。
+方案 A: 加 `standard_code VARCHAR(20)` 列 (软引用 alarm_codes.code), 不动 alarm_type。
+v0.6 交付后用户当天反馈, 同一窗口落完整链路 + 用户 P1 增强 (alarm_codes 当 level/category 源头 + 数字序排列)。
+
+### S1.1 — 数据治理 (清孤儿)
+
+```bash
+docker exec netflex-db pg_dump -U netflex -t driver_alarm_codes netflex \
+  > /root/Netflex_claude/backups/dac_pre_clean_20260522.sql
+```
+```sql
+DELETE FROM driver_alarm_codes
+WHERE driver_version_id IN (SELECT id FROM driver_versions WHERE deleted_at IS NOT NULL);
+-- 65 rows deleted, 剩 30 条挂活 dv (2/14/15/16/17/18)
+```
+
+### S2 — Schema + ORM + bootstrap 守护
+
+DDL (`docker exec netflex-db psql -U netflex -d netflex -c ...`):
+```sql
+ALTER TABLE driver_alarm_codes ADD COLUMN standard_code VARCHAR(20) NULL;
+CREATE INDEX idx_dac_std_code ON driver_alarm_codes(standard_code);
+ALTER TABLE alarms ADD COLUMN standard_code VARCHAR(20) NULL;
+CREATE INDEX idx_alarms_std_code ON alarms(standard_code);
+```
+
+ORM:
+- `app/models/driver.py` DriverAlarmCode 加字段 + to_dict
+- `app/models/alarm.py` Alarm 加字段 + to_dict
+
+Bootstrap 守护 (per [[migration_ordering_trap]]):
+- `app/__init__.py` 新增 `_ensure_standard_code_columns(engine)`, 在 `db.create_all()` 前 inspect + ALTER, 幂等
+
+### S3 — 后端 API
+
+**新增 `app/routes/alarm_codes.py`** (blueprint):
+- `GET /api/alarm_codes` — 30 条标准码 + mapped_count (软引用 driver_alarm_codes.standard_code 计数)
+- `POST /api/alarm_codes` — admin 新建
+- `PATCH /api/alarm_codes/<id>` — 编辑, code 变更时手工级联更新 driver_alarm_codes + alarms 引用
+- `DELETE /api/alarm_codes/<id>` — mapped_count>0 返 409 守护
+
+**`app/routes/drivers.py`** 新增:
+- `GET /api/driver_alarm_codes/groups` — 按 device_type → version 两级分组返回 (WHERE dv.deleted_at IS NULL)
+- `PATCH /api/driver_alarm_codes/<id>` — 改 standard_code (允许 null 清除), 校验存在性
+
+**`app/routes/alarms.py`** 改:
+- `_resolve_alarm_metadata` 签名变更 `(device_id, alarm_type, code, driver_version_id=None)`, 返回 3 元组 `(category, name, standard_code)`
+- 4 路径解析: template_items → dac → alarm_codes 自匹配 → ('fault', alarm_type, None)
+- batch 入库 (`/api/alarms`) 把 standard_code 写入 Alarm.standard_code
+
+**`app/routes/__init__.py`** 注册 alarm_codes_bp。
+
+### S4 — 前端 UI
+
+- `frontend/src/views/AlarmRuleTemplates.vue` 加第 3 个 topTab "驱动告警码字典"
+- 新建 `frontend/src/components/alarm/DriverAlarmCodeDict.vue` (两级 tabs + standard_code inline 下拉, 未映射黄底警示, 分页走 NfPagination)
+- 新建 `frontend/src/components/alarm/AlarmStandardCodesDrawer.vue` (admin CRUD, Teleport-to-body + slide, 409 防删 → toast)
+
+**vite alias 坑**: `vite.config.js` 没配 `@/`, 改 import 用相对路径 (`../components/...`, `../../api`)。
+
+### S5 — 验证
+
+- **S5.1** Seed 3 条 V_GJZT_WDGJ → '38' (dv 2/14/18, 注意: plan 原写的 dv17 没温度码, dv14 是 V_ 前缀不是 MNB_, 已纠正)
+- **S5.2** 容器内 Python 直跑 `_resolve_alarm_metadata`, 返回 `('environment', '温度告警', '38')` ✅
+- **S5.3** 历史回填 alarms.standard_code: UPDATE 1 (via dac) + UPDATE 14 (alarm_codes 自匹配) = 15 行
+- **S5.4** 用户截图验收: 字典页 + 等级/类别列填充正常 ✅
+
+### P1 用户当天增强 (alarm_codes 当 level/category 源头 + 数字序)
+
+> "平台标准码中存在级别和类别了, 没有自动同步到告警规则; 平台标准码的排序按照编号大小依次排序"
+
+**alarm_codes 当 level/category 单一源头** (跨 3 处端点同步):
+
+1. `app/routes/alarm_rule_templates.py` codes-for-version: 已映射 dac 的 `level_default`/`category_default` 取 alarm_codes (via standard_code), fallback dac, payload 加 `standard_code` + `standard_code_name`
+2. `app/routes/alarms.py` `_resolve_alarm_metadata` path 2: `(std_ac.category if std_ac else None) or dac.category or ...`
+3. `app/routes/drivers.py` groups 端点: 已映射 dac 的 level/category 用 alarm_codes overlay, payload 加 `standard_code_name`
+
+**alarm_codes GET 按 code 数字升序**:
+```python
+def _sort_key(ac):
+    try: return (0, int(ac.code))
+    except (TypeError, ValueError): return (1, ac.code or '')
+```
+表现: `1, 2, 3, 4, 5, 7, 8, 10, 11, 12, ...` (不再字符串序 `1, 10, 11, 12, 2, ...`)
+
+**前端 categoryLabel** (`DriverAlarmCodeDict.vue`): `fault→故障 / performance→性能 / connectivity→连通 / environment→环境`, 跟 levelLabel 对齐。
+
+### 验证 (容器内 Python 直跑)
+
+```
+dv=18 V_GJZT_WDGJ -> ('environment', '温度告警', '38')
+  dac.category    = None (driver 私码没填)
+  alarm_codes.38  = high / environment
+  返回 'environment' ← 平台标准码源头 ✅
+
+30/30 dac 全映射 (S5.1 + 用户 UI 补)
+  dv=18 V_GJZT_ZBGJ  -> performance ← std 5 驻波告警
+  dv=15 MNB_GJZT_J*  -> connectivity ← std 12/16 收/发无光
+  ...
+```
+
+### 部署
+
+- `docker compose -f docker-compose.bundle.yml build app` (含 frontend 多阶段, image sha: `7d932af01ba6` 终态)
+- `docker compose -f docker-compose.bundle.yml up -d app` ✅
+- bundle: `AlarmRuleTemplates-DH5_6ZPa.js` + categoryLabel map 已 grep 验证入 dist
+
+### 关联
+
+- plan: `~/.claude/plans/cuddly-pondering-pebble.md`
+- 上游 v0.6: `260544c` (上一条 changelog)
+- 下一步: S1.2 alarm_codes 重名合并 (用户自维护, 不入此 plan)
+
+### 风险闭环
+
+- S1.2 — 用户决策"自维护字典", 不再统一合并, 27 条字典维持现状
+- 字典翻译 [[project_alarm_code_dict_translation_todo]] — 标准化层做完, 翻译入口已落 (字典 tab + 平台标准码抽屉), TODO 可关
+- B.20 Analytics 数据层 — S3 排期, 此次落地的 alarms.standard_code 列已为切片预备好
+
