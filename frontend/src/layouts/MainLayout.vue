@@ -325,6 +325,7 @@ const menuSections = computed(() => {
         { path: '/trajectory', label: '历史轨迹', icon: Route },
         { groupLabel: '规则' },
         { path: '/health-rules', label: '健康度规则', icon: SlidersHorizontal },
+        { path: '/alarm-rule-templates', label: '告警规则', icon: SlidersHorizontal },
         { groupLabel: '安全与审计' },
         { path: '/users', label: '账户管理', icon: UserCog },
         { path: '/roles', label: '角色与权限', icon: ShieldCheck },

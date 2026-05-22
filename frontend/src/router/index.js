@@ -51,6 +51,7 @@ const routes = [
       { path: 'patrol-exceptions', name: 'PatrolExceptions', component: () => import('../views/PatrolExceptions.vue'), meta: { title: '巡更异常' } },
       { path: 'work-orders', name: 'WorkOrders', component: () => import('../views/WorkOrders.vue'), meta: { title: '服务工单' } },
       { path: 'health-rules', name: 'HealthRules', component: () => import('../views/HealthRules.vue'), meta: { title: '健康度规则', role: 'admin' } },
+      { path: 'alarm-rule-templates', name: 'AlarmRuleTemplates', component: () => import('../views/AlarmRuleTemplates.vue'), meta: { title: '告警规则', role: 'admin' } },
       { path: 'call-recordings', name: 'CallRecordings', component: () => import('../views/CallRecordings.vue'), meta: { title: '通话录音' } },
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
       // 2026-05-22 原 /my-project/:tab 聚合页拆为 4 个独立一级菜单
