@@ -71,6 +71,18 @@ const routes = [
           { path: 'analytics',  name: 'AlarmCenterAnalytics',  component: () => import('../views/AlarmCenterAnalytics.vue'), meta: { title: '告警分析' } },
         ],
       },
+      // S1-3: 设备中心模块 (设备视角的概览/列表/实时看板)
+      {
+        path: 'device-center',
+        component: () => import('../views/DeviceCenter.vue'),
+        meta: { title: '设备中心' },
+        children: [
+          { path: '', redirect: '/device-center/overview' },
+          { path: 'overview',  name: 'DeviceCenterOverview',  component: () => import('../views/DeviceCenterOverview.vue'),  meta: { title: '设备概览' } },
+          { path: 'list',      name: 'DeviceCenterList',      component: () => import('../views/DeviceCenterList.vue'),      meta: { title: '设备列表' } },
+          { path: 'dashboard', name: 'DeviceCenterDashboard', component: () => import('../views/DeviceCenterDashboard.vue'), meta: { title: '实时看板' } },
+        ],
+      },
       // 老 /my-project/:tab 兼容: 重定向到对应顶级路由
       { path: 'my-project', redirect: '/project-overview' },
       { path: 'my-project/overview', redirect: '/project-overview' },

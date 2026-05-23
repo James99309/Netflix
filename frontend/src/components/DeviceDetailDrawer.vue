@@ -352,7 +352,7 @@
                         <div class="param-cell mono code">{{ p.param_code }}</div>
                         <div class="param-cell value" :title="p.value_updated_at ? `更新于 ${formatISO(p.value_updated_at)}` : '未上报'">
                           <!-- RW: 按 valType 切控件 -->
-                          <template v-if="p.power_rw === 'RW'">
+                          <template v-if="p.power_rw === 'RW' && !readonly">
                             <!-- valType=2 开关 (0/1) -->
                             <label v-if="p.val_type === '2'" class="param-switch">
                               <input type="checkbox"
@@ -547,7 +547,7 @@
 
         <footer class="drawer-footer">
           <button class="btn-secondary" @click="handleClose">关闭</button>
-          <button class="btn-primary" @click="handleEdit" v-if="device">
+          <button class="btn-primary" @click="handleEdit" v-if="device && !readonly">
             <Edit2 :size="14" />
             编辑信息
           </button>
@@ -586,6 +586,7 @@ const props = defineProps({
   systems: { type: Array, default: () => [] },
   gateways: { type: Array, default: () => [] },  // Sprint 0 R2
   productTypes: { type: Array, default: () => [] },
+  readonly: { type: Boolean, default: false },  // S2-1: 设备中心列表只读模式
 })
 
 // 当前设备绑定的产品型号 (用于派生规格/描述)

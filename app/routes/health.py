@@ -702,6 +702,10 @@ def overview_top_alarms(project_id):
     )
     if area_id is not None:
         q = q.filter(Device.area_id == area_id)
+    # S1-2: system_id filter for device-center overview drill-down
+    system_id = request.args.get("system_id", type=int)
+    if system_id is not None:
+        q = q.filter(Device.system_id == system_id)
     if hours > 0:
         from datetime import datetime, timedelta
         from_ts = datetime.utcnow() - timedelta(hours=hours)

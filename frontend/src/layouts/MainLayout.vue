@@ -165,6 +165,7 @@ import {
   HardDrive, Server, ShieldCheck, Network,
   MonitorPlay,  // Sprint 2: 大屏入口图标
   BarChart3,    // v0.6 告警中心: 告警分析
+  Activity, Gauge, List,   // S1-3 设备中心
 } from 'lucide-vue-next'
 
 const router = useRouter()
@@ -290,6 +291,14 @@ const menuSections = computed(() => {
             { path: '/alarm-center/realtime',  label: '实时告警', icon: Bell },
             { path: '/alarm-center/history',   label: '历史告警', icon: History },
             { path: '/alarm-center/analytics', label: '告警分析', icon: BarChart3 },
+          ],
+        },
+        {
+          path: '/device-center', label: '设备中心', icon: Activity,
+          children: [
+            { path: '/device-center/overview',  label: '设备概览', icon: LayoutDashboard },
+            { path: '/device-center/list',      label: '设备列表', icon: List },
+            { path: '/device-center/dashboard', label: '实时看板', icon: Gauge },
           ],
         },
       ],

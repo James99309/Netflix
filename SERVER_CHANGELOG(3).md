@@ -3099,3 +3099,106 @@ dac.category 在 Plan A 落地后实际是 NULL (字典是单一源头, dac 不�
 - 上游 c3fe56d feat: 告警码标准化映射 方案 A (P1 三端口)
 - 健康度规则模块 G-029 (2026-05-20 落地) 第二轮迭代
 - TODO 闭环: 健康度规则现已正确按字典维度归类, 跨驱动告警归一在标准码层级
+
+
+## 2026-05-23 — 设备中心模块上线 (S1~S6 全 sprint 一次性落地)
+
+### 背景
+
+「我的项目」分类新增第 5 个一级菜单「设备中心」, 用户视角的设备查看 / 实时监控.
+范围 = 管理员在「系统管理-设备管理」配置的项目设备 (Device.project_id 限定).
+
+spec: `docs/superpowers/specs/2026-05-23-device-center-design.md` (10 项决策签字)
+plan: `docs/superpowers/plans/2026-05-23-device-center.md` (21 task / 6 sprint)
+
+### 模块结构
+
+```
+/device-center                  ← 壳 (DeviceCenter.vue)
+  /device-center/overview       ← 设备概览
+  /device-center/list           ← 设备列表 (含位置弹窗 + 详情抽屉 readonly)
+  /device-center/dashboard      ← 实时看板 (多 Tab + 1Hz SSE + 放大下钻)
+```
+
+### Sprint 切片落地
+
+**S1 概览页 + stats API**
+- 新增 `app/routes/device_stats.py` 5 endpoint
+- `app/routes/health.py:overview_top_alarms` 加 `system_id` 过滤
+- 前端 `DeviceCenter.vue` 壳 + `DeviceCenterOverview.vue` + `SystemSegmented.vue`
+- 后端 GROUP BY 聚合 (无 N+1), hours clamp ≤168, apply_project_scope 一致
+- smoke 6/6 通过
+
+**S2 列表页 + 抽屉抽取**
+- `DeviceDetailDrawer.vue` 加 `readonly` prop
+- `DeviceLocationDialog.vue` 复用项目历史版 (室内/室外/无位置三态)
+- `DeviceCenterList.vue` 复用 /api/devices, NfPagination 吸底, 在线优先排序
+
+**S3 看板骨架 + 持久化**
+- 新表 `user_dashboards` + `user_dashboard_cards` (ON DELETE CASCADE), 索引到位
+- `app/routes/dashboards.py` 9 endpoint, 跨用户 403, 单看板上限 16
+- `useDashboardStore.js` + `DashboardTabs.vue` + `TelemetryCard.vue` + `AddDevicesDrawer.vue`
+- 卡片网格 N<=4 时 N 列均分, >4 固定 4 列
+- smoke 7/7 通过
+
+**S4 SSE 实时流**
+- `telemetry_store.py` 加 `latest_batch(subs)` + `meta` 参数
+- 新增 `telemetry_broadcaster.py` 1Hz daemon 线程
+- 新增 `telemetry_stream.py` SSE endpoint (token 走 query)
+- 帧格式: `event: tick` + `{ts, values:[{d,m,v,color,stale}]}`
+- `useTelemetryStream.js` composable: subs watch + 重连 + visibility 30s 自动断
+- `TelemetryCard.vue` 从轮询切到 prop tick, stale 折线淡色
+- smoke broadcaster 3/3 + stream 4/4 通过
+
+**S5 放大态 + 下钻**
+- `TelemetryCardExpanded.vue` 居中 Modal, 时间预设 + 自定义 datetime range (上限 30d)
+- 拖选 zoom + 面包屑下钻栈
+- 4 值同显 + 阈值 markLine
+- 后端 history 增加 `from`/`to` ISO 参数
+
+**S6 列表批量加入看板**
+- `BatchAddToDashboardDialog.vue` 选目标 / 新建 + 上限校验
+
+### Bug 修复 (用户反馈)
+
+1. Overview 整页超出 viewport → pg-scroll overflow:hidden + grid 等分剩余高度
+2. 列表排序: 在线优先 (online > fault > offline, 同状态 zh locale 名称排序)
+3. 信道机告警 → 时间窗 7d + 新「按设备类型告警分布」横向柱状 (含 0 告警类型)
+4. 看板卡片下拉全相同 → `_metrics_for_device` 放宽过滤: `data_class='telemetry' OR (power_rw='R' AND param_type='1')`
+5. 近端/远端混在一起 → 按 product_type 启发式过滤 param_code 拼音前缀 `_jd`/`_yd`
+6. Mock 数值不像物理量 → `_generate_point` 加 meta 参数, 按 unit/param_name 分类
+7. dBm 负值曲线"反向"填充 → `areaStyle.origin: 'start'`
+8. 放大态无法选任意时间段 → 加 datetime range picker + 后端 from/to 支持
+
+### Follow-up (代码内已标注)
+
+- 近端/远端筛选靠拼音命名约定 — 后续驱动 XML 加 `applicable_product_types` 字段做严格映射
+- Mock 数值分类靠 unit 关键字 — 真实 TimescaleStore 接入后该层不再生效
+- NfConfirm 替换 prompt/confirm (DashboardTabs/DeviceLocationDialog) — ui_confirm_dialog_todo
+- alert 替换 NfToast — ui_confirm_dialog_todo
+- 概览 online-trend 一期占位 — 等 health snapshot 接入改真实分桶
+- 卡片 stale 角标 mock 永远 False — 等真实 store hold 逻辑激活
+
+### 关键决策 (来自 spec)
+
+| 决策点 | 选择 |
+|--------|------|
+| 实时推送机制 | SSE (单向 + 复用 alarm hub 模式) |
+| 看板存储维度 | per-user (本地单项目) |
+| 看板套数 | 多套 + Tab |
+| 添加设备 UX | 右侧抽屉 (左系统树 + 右多选表) |
+| 时间下钻 | 拖选 + 面包屑 |
+| 1Hz 数据 | 驱动原生频率 + 后端 hold 补 1Hz |
+| 显示模式 | 小卡下拉切换, 放大态四值同显 |
+
+### 部署
+
+- 全部改动: host 代码已在仓 + 容器 r/w 层已 docker cp + gunicorn HUP / vite build + dist docker cp
+- **未 rebuild image** — `docker compose down` 后所有改动会丢, 需 `make build` 把改动 bake 进新 image
+
+### 关联
+
+- spec: `docs/superpowers/specs/2026-05-23-device-center-design.md`
+- plan: `docs/superpowers/plans/2026-05-23-device-center.md`
+- 上游 v0.6 告警中心交付 (3f0e5f9, 复用 telemetry / health 模块)
+- 后续真实数据: telemetry_store factory 切 TimescaleStore

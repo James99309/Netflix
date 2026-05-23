@@ -96,18 +96,49 @@ def _device_or_404(device_id):
 
 
 def _metrics_for_device(dev):
-    """返回 list[dict]: 优先按"设备所属网关 active 版本"取字典 (is_health_metric OR is_common_metric), 缺失则 fallback。"""
+    """返回 list[dict]: 优先按驱动版本取真实监控参数, 缺失则 fallback.
+
+    监控参数判定规则 (S3 user feedback 2026-05-23 放宽 + 按设备类别细化):
+      优先级 1: data_class = 'telemetry' (新驱动 XML 显式标记)
+      优先级 2: power_rw = 'R' AND param_type = '1' (只读且非告警使能位)
+                — 排除 param_type='2' (告警使能开关) 和 RW 设置项
+
+    设备类别细化 (S3 user feedback v2 2026-05-23):
+      同一 DriverVersion (如光端机驱动 v=15) 同时绑近端机+远端机 ProductType,
+      24 个 param 中近端/远端混在一起. 按 device 的 product_type.product_type
+      过滤 param_code 拼音前缀:
+        - 近端机: 含 '_jd' 或 'jd_' (拼音 JinDuan)
+        - 远端机: 含 '_yd' 或 'yd_' (拼音 YuanDuan)
+      其他类别 (信道机/对讲机等) 通常驱动独享, 不做前缀过滤.
+
+      Heuristic 注意: 此前缀约定来自当前驱动开发者. 后续若新驱动用不同命名,
+      需要驱动 XML 加 applicable_product_types 字段或人工配置映射. 标 follow-up.
+    """
     from app.services.driver_resolver import resolve_active_driver_version
     version, _, _ = resolve_active_driver_version(dev)
     if version:
+        from sqlalchemy import and_, or_
+        is_telemetry = or_(
+            DriverParam.data_class == 'telemetry',
+            and_(DriverParam.power_rw == 'R', DriverParam.param_type == '1'),
+        )
         params = (DriverParam.query
                   .filter(DriverParam.driver_version_id == version.id)
-                  .filter((DriverParam.is_health_metric.is_(True))
-                          | (DriverParam.is_common_metric.is_(True)))
+                  .filter(is_telemetry)
                   .order_by(DriverParam.is_common_metric.desc(),
                             DriverParam.is_health_metric.desc(),
                             DriverParam.id.asc())
                   .all())
+        # 按设备类别筛 (近端机/远端机)
+        pt = ProductType.query.get(dev.device_type_id) if dev.device_type_id else None
+        pt_cat = (pt.product_type if pt else '') or ''
+        CATEGORY_PATTERNS = {
+            '近端机': ('_jd', 'jd_'),
+            '远端机': ('_yd', 'yd_'),
+        }
+        if pt_cat in CATEGORY_PATTERNS:
+            keys = CATEGORY_PATTERNS[pt_cat]
+            params = [p for p in params if any(k in (p.param_code or '').lower() for k in keys)]
         if params:
             return [p.to_dict() for p in params]
     # fallback by product_type name
@@ -159,7 +190,7 @@ def latest(device_id):
     out = {}
     latest_ts = None
     for m in metrics:
-        pt = store.latest(dev.id, m['param_code'])
+        pt = store.latest(dev.id, m['param_code'], meta=m)
         if pt is None:
             continue
         ts, v = pt
@@ -185,30 +216,57 @@ def latest(device_id):
 @bp.route('/api/devices/<int:device_id>/telemetry/history', methods=['GET'])
 @login_required
 def history(device_id):
-    """?metric=X&hours=24&agg=raw|1m|1h"""
+    """?metric=X&hours=24&agg=raw|1m|1h
+
+    或 ?metric=X&from=<ISO>&to=<ISO>&agg=...   (S5 user feedback 2026-05-23: 支持任意时间段)
+    from/to 优先, 缺则用 hours+now 切片. 最大跨度 30d.
+    """
     dev, err = _device_or_404(device_id)
     if err: return err
     metric = request.args.get('metric', '').strip()
     if not metric:
         return jsonify({'error': 'metric required'}), 400
-    try:
-        hours = int(request.args.get('hours', 24))
-    except (TypeError, ValueError):
-        hours = 24
-    hours = max(1, min(hours, 24 * 30))
-    agg = request.args.get('agg', '1m')
-    if agg not in ('raw', '1m', '1h'):
-        agg = '1m'
 
     all_metrics = _metrics_for_device(dev)
     m = next((x for x in all_metrics if x['param_code'] == metric), None)
     if m is None:
         return jsonify({'error': f'metric {metric} not defined for device'}), 404
 
+    # 解析 from/to (优先) 或 hours
+    from_arg = request.args.get('from', '').strip()
+    to_arg = request.args.get('to', '').strip()
     now = datetime.utcnow().replace(second=0, microsecond=0)
-    from_ts = now - timedelta(hours=hours)
+    from_ts = None
+    to_ts = None
+    if from_arg and to_arg:
+        try:
+            # 支持 'Z' 后缀和无后缀两种 ISO 格式
+            from_ts = datetime.fromisoformat(from_arg.replace('Z', '+00:00')).replace(tzinfo=None)
+            to_ts = datetime.fromisoformat(to_arg.replace('Z', '+00:00')).replace(tzinfo=None)
+        except ValueError:
+            return jsonify({'error': 'invalid from/to (ISO-8601 expected)'}), 400
+        if to_ts <= from_ts:
+            return jsonify({'error': 'to must be after from'}), 400
+        # 上限 30d
+        if (to_ts - from_ts).total_seconds() > 30 * 24 * 3600:
+            return jsonify({'error': 'range too large (max 30d)'}), 400
+    else:
+        try:
+            hours = int(request.args.get('hours', 24))
+        except (TypeError, ValueError):
+            hours = 24
+        hours = max(1, min(hours, 24 * 30))
+        to_ts = now
+        from_ts = now - timedelta(hours=hours)
+
+    agg = request.args.get('agg', '').strip()
+    if agg not in ('raw', '1m', '1h'):
+        # 按区间长度自适应: <=6h 用 1m, 否则 1h
+        span_h = (to_ts - from_ts).total_seconds() / 3600
+        agg = '1m' if span_h <= 6 else '1h'
+
     store = get_telemetry_store()
-    pts = store.query(dev.id, metric, from_ts, now, agg=agg)
+    pts = store.query(dev.id, metric, from_ts, to_ts, agg=agg, meta=m)
     series = [[ts.isoformat() + 'Z', v] for (ts, v) in pts]
     return jsonify({
         'device_id': dev.id,
@@ -216,7 +274,8 @@ def history(device_id):
         'param_name': m['param_name'],
         'unit': m['unit'],
         'agg': agg,
-        'hours': hours,
+        'from': from_ts.isoformat() + 'Z',
+        'to': to_ts.isoformat() + 'Z',
         'thresholds': m['health_default_thresholds'],
         'series': series,
         'count': len(series),

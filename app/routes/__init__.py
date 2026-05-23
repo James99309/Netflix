@@ -74,3 +74,9 @@ def register_blueprints(app):
     app.register_blueprint(alarm_noise_bp)  # G-031 降噪
     app.register_blueprint(channel_machine_health_bp)  # Sprint F2 (2026-05-21)
     app.register_blueprint(alarm_codes_bp)  # 标准化映射 (2026-05-22)
+    from app.routes.device_stats import bp as device_stats_bp
+    app.register_blueprint(device_stats_bp)  # S1-1 设备中心统计 (2026-05-23)
+    from app.routes.dashboards import bp as dashboards_bp
+    app.register_blueprint(dashboards_bp)  # S3-2 用户看板 CRUD (2026-05-23)
+    from app.routes.telemetry_stream import bp as telemetry_stream_bp
+    app.register_blueprint(telemetry_stream_bp)  # S4-2 1Hz SSE 推送 (2026-05-23)

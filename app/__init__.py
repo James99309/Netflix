@@ -2142,6 +2142,41 @@ def _auto_migrate():
         db.session.commit()
         print('[migrate] G-031 A.2: alarm_events hypertable created (+index)')
 
+    # Sprint S3-1 (2026-05-23): 用户看板 + 卡片
+    from app.models.user_dashboard import UserDashboard, UserDashboardCard  # noqa: F401
+    db.session.execute(text("""
+        CREATE TABLE IF NOT EXISTS user_dashboards (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name VARCHAR(64) NOT NULL,
+            tab_order INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT NOW(),
+            updated_at TIMESTAMP DEFAULT NOW()
+        );
+    """))
+    db.session.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_user_dashboards_user_id ON user_dashboards(user_id);
+    """))
+    db.session.execute(text("""
+        CREATE TABLE IF NOT EXISTS user_dashboard_cards (
+            id SERIAL PRIMARY KEY,
+            dashboard_id INTEGER NOT NULL REFERENCES user_dashboards(id) ON DELETE CASCADE,
+            device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+            metric VARCHAR(64) NOT NULL,
+            display_mode VARCHAR(16) NOT NULL DEFAULT 'current',
+            card_order INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT NOW()
+        );
+    """))
+    db.session.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_user_dashboard_cards_dashboard_id ON user_dashboard_cards(dashboard_id);
+    """))
+    db.session.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_user_dashboard_cards_device_id ON user_dashboard_cards(device_id);
+    """))
+    db.session.commit()
+    print('[migrate] Sprint S3-1: user_dashboards + user_dashboard_cards tables ready')
+
 
 # ──────────────────────────────────────────────────────────────────────────
 # G-027 (2026-05-19): 健康度调度器装载
