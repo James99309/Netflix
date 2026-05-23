@@ -209,13 +209,155 @@ class MockTelemetryStore(TelemetryStore):
         return results
 
 
+class TimescaleStore(TelemetryStore):
+    """真实数据 store — PostgreSQL/TimescaleDB.
+
+    数据源:
+      - latest / latest_batch: device_param_values (当前值表, UNIQUE on device_id+param_code,
+        驱动 upsert 写入). value 是 VARCHAR(255), 尝试 float() 转换, 失败返回 None.
+      - query (history): device_telemetry_ts (TimescaleDB hypertable,
+        ts/device_id/metric/value(NUMERIC)). 由 upsert endpoint 同时写入.
+        agg=raw 直查; agg=1m/1h 用 time_bucket AVG 聚合.
+
+    stale 判定: age > 60s 视为 stale (驱动上报频率通常 5~30s, 60s 内是新鲜)
+    """
+
+    STALE_THRESHOLD_MS = 60_000   # >60s 视为 stale
+
+    def latest(self, device_id: int, metric: str, meta: Optional[dict] = None) -> Optional[Tuple[datetime, float]]:
+        from app.extensions import db
+        from sqlalchemy import text
+        try:
+            row = db.session.execute(text(
+                "SELECT value, updated_at FROM device_param_values "
+                "WHERE device_id = :did AND param_code = :code LIMIT 1"
+            ), {'did': device_id, 'code': metric}).first()
+            if not row:
+                return None
+            raw_v, ts = row
+            if raw_v is None:
+                return None
+            try:
+                v = float(raw_v)
+            except (TypeError, ValueError):
+                return None
+            return (ts or datetime.utcnow(), v)
+        except Exception:
+            return None
+
+    def latest_batch(self, subs: list) -> list:
+        """一次 SELECT 取多对 (device_id, param_code) latest 值."""
+        from app.extensions import db
+        from sqlalchemy import text
+        now_ms = int(time.time() * 1000)
+        if not subs:
+            return []
+        # 用 VALUES table 做批量过滤 (PG-only); 退化为 OR 链
+        # 简化: 收集 unique device_ids + filter param_codes 后内存匹配
+        device_ids = list({s[0] for s in subs})
+        param_codes = list({s[1] for s in subs})
+        if not device_ids or not param_codes:
+            return []
+        try:
+            rows = db.session.execute(text(
+                "SELECT device_id, param_code, value, updated_at "
+                "FROM device_param_values "
+                "WHERE device_id = ANY(:devs) AND param_code = ANY(:codes)"
+            ), {'devs': device_ids, 'codes': param_codes}).fetchall()
+        except Exception:
+            rows = []
+        # build lookup: (d, m) -> (value, ts)
+        lookup = {}
+        for r in rows:
+            d, m, raw_v, ts = r
+            lookup[(d, m)] = (raw_v, ts)
+        out = []
+        for item in subs:
+            d, m = item[0], item[1]
+            entry = lookup.get((d, m))
+            if entry is None:
+                out.append({'d': d, 'm': m, 'v': None, 'ts': None, 'age_ms': None, 'stale': True})
+                continue
+            raw_v, ts = entry
+            try:
+                v = float(raw_v) if raw_v is not None else None
+            except (TypeError, ValueError):
+                v = None
+            if v is None or ts is None:
+                out.append({'d': d, 'm': m, 'v': v, 'ts': None, 'age_ms': None, 'stale': v is None})
+                continue
+            ts_ms = int(ts.timestamp() * 1000)
+            age_ms = max(0, now_ms - ts_ms)
+            out.append({
+                'd': d, 'm': m, 'v': v,
+                'ts': ts_ms, 'age_ms': age_ms,
+                'stale': age_ms > self.STALE_THRESHOLD_MS,
+            })
+        return out
+
+    def query(
+        self,
+        device_id: int,
+        metric: str,
+        from_ts: datetime,
+        to_ts: datetime,
+        agg: str = 'raw',
+        meta: Optional[dict] = None,
+    ) -> List[Tuple[datetime, float]]:
+        from app.extensions import db
+        from sqlalchemy import text
+        if from_ts > to_ts:
+            return []
+        try:
+            if agg in ('1m', '1h'):
+                # 用 date_trunc (标准 PG, 不依赖 timescaledb extension);
+                # 1m → minute 桶, 1h → hour 桶. 生产/smoke 都跑得通.
+                unit = 'minute' if agg == '1m' else 'hour'
+                sql = (
+                    f"SELECT date_trunc('{unit}', ts) AS b, AVG(value)::float AS v "
+                    "FROM device_telemetry_ts "
+                    "WHERE device_id = :did AND metric = :code "
+                    "  AND ts >= :f AND ts <= :t "
+                    "GROUP BY b ORDER BY b"
+                )
+                rows = db.session.execute(text(sql), {
+                    'did': device_id, 'code': metric,
+                    'f': from_ts, 't': to_ts,
+                }).fetchall()
+            else:
+                sql = (
+                    "SELECT ts, value::float "
+                    "FROM device_telemetry_ts "
+                    "WHERE device_id = :did AND metric = :code "
+                    "  AND ts >= :f AND ts <= :t "
+                    "ORDER BY ts"
+                )
+                rows = db.session.execute(text(sql), {
+                    'did': device_id, 'code': metric, 'f': from_ts, 't': to_ts,
+                }).fetchall()
+            return [(r[0], r[1]) for r in rows if r[1] is not None]
+        except Exception:
+            return []
+
+
 # ── service factory ──────────────────────────────────────────
-# 后期切 TimescaleStore 只换这里的实现, 调用方无感.
+# 默认走 TimescaleStore (真实数据); env TELEMETRY_STORE=mock 时切回 MockTelemetryStore.
 _store_singleton: Optional[TelemetryStore] = None
 
 
 def get_telemetry_store() -> TelemetryStore:
     global _store_singleton
     if _store_singleton is None:
-        _store_singleton = MockTelemetryStore()
+        import os
+        mode = (os.getenv('TELEMETRY_STORE') or 'timescale').strip().lower()
+        if mode == 'mock':
+            _store_singleton = MockTelemetryStore()
+        else:
+            _store_singleton = TimescaleStore()
     return _store_singleton
+
+
+def reset_store_singleton():
+    """测试用 — 重置单例 (允许 smoke 切换 store 实现)."""
+    global _store_singleton
+    _store_singleton = None

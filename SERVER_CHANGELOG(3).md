@@ -3202,3 +3202,69 @@ plan: `docs/superpowers/plans/2026-05-23-device-center.md` (21 task / 6 sprint)
 - plan: `docs/superpowers/plans/2026-05-23-device-center.md`
 - 上游 v0.6 告警中心交付 (3f0e5f9, 复用 telemetry / health 模块)
 - 后续真实数据: telemetry_store factory 切 TimescaleStore
+
+
+## 2026-05-23 (P.M.) — 真实驱动 telemetry 数据接入 (TimescaleStore 落地)
+
+### 背景
+
+设备中心 S1~S6 全模块以 MockTelemetryStore 一期交付, 看板/详情/历史均是 mock 数据.
+本次接入真实驱动数据, 把 mock 切到 TimescaleStore.
+
+### 现状摸底
+
+- `device_telemetry_ts` TimescaleDB hypertable 早在 Sprint 1 已建好 (schema ts/device_id/metric/value), 但 **0 行写入** — 历史没人写
+- `device_param_values` 当前值表正常工作 (54 行/4 设备, 边缘 POST /api/devices/by-code/<code>/params 持续 upsert)
+- 真实数据流: 驱动 → 边缘 → 上云 upsert 当前值表, **完全没进时序**
+
+### 改动
+
+**1) `app/services/telemetry_store.py`** 新加 `TimescaleStore(TelemetryStore)` 类:
+- `latest(d, m)`: SELECT value, updated_at FROM device_param_values, try float
+- `latest_batch(subs)`: 单 SELECT WHERE device_id=ANY + param_code=ANY, stale 判定 (>60s)
+- `query(d, m, from, to, agg)`: raw 直查 device_telemetry_ts, 1m/1h 用 `date_trunc` (PG 标准, 不依赖 timescaledb extension, smoke 也跑得通)
+
+**2) factory 切换** — `get_telemetry_store()` 默认走 `TimescaleStore`;
+   `TELEMETRY_STORE=mock` env 切回 `MockTelemetryStore` (dev/test 兜底).
+   新加 `reset_store_singleton()` 给 smoke 用.
+
+**3) `app/routes/devices.py:upsert_device_params_by_code`** upsert 时同步入时序:
+- 每个 param 后 try float(value); 成功就 collect 到 ts_rows
+- 主 commit 后, 独立 INSERT INTO device_telemetry_ts ON CONFLICT DO NOTHING
+- 失败不影响主路径 (try/except 包裹)
+- 响应增加 `ts_rows` 字段返回入库数量
+
+**4) smoke** `scripts/smoke_telemetry_timescale.py` 9/9 通过
+
+### 决策
+
+- **非数值参数**: try float 失败就跳过时序入库 (但 device_param_values 仍记当前值). 字符串/枚举不计入时序.
+- **历史灌入**: 不灌. 现有 54 行 device_param_values 不补到时序, 从现在开始累积. 避免假数据.
+- **stale 阈值**: 60s. 驱动上报通常 5~30s, 超 60s 视为"数据延迟" (TelemetryCard 角标激活).
+- **time_bucket vs date_trunc**: 改用 `date_trunc` 标准 PG 函数, smoke 兼容, 生产仍 hypertable 加速.
+
+### 验证 (HUP 后 ~90 秒)
+
+```
+rows | dev_cnt | metric_cnt |         min         |         max
+  90 |       3 |         33 | 2026-05-23 14:01:35 | 2026-05-23 14:03:12
+```
+
+真实驱动每 ~30s 一轮上报, 1 轮 33 个数值参数 (信道机/远端机 等).
+看板/列表卡片现在显示真实数值; 历史从 14:01:35 累积.
+
+### Mock 副作用
+
+- MockTelemetryStore 保留 (env var 兜底); `_generate_point` 按 unit 分类 heuristic 不再生效
+- 卡片 stale 角标真实激活: 驱动停上报 >60s 时显示 ⚠
+
+### Follow-up
+
+- 字符串值 enum mapping (如 normal=0/warn=1) 暂不实现
+- 时序数据 retention policy 后续按数据量评估; 当前全保留
+- TimescaleStore.query 大区间 raw 数万点 → 依赖 history endpoint agg 自适应 (≤6h raw/1m, >6h 1h)
+
+### 关联
+
+- spec/plan: docs/superpowers/{specs,plans}/2026-05-23-device-center-*.md
+- 上游设备中心 commit: 26be46a (S1~S6 全模块)

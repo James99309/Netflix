@@ -1314,6 +1314,8 @@ def upsert_device_params_by_code(code):
                         'fallback_ip': body.get('device_ip')}), 404
 
     upserted = 0
+    ts_rows = []  # 2026-05-23: 数值型参数同步入 device_telemetry_ts (TimescaleStore 时序数据源)
+    now_ts = datetime.utcnow().replace(microsecond=0)
     for item in params:
         if not isinstance(item, dict):
             continue
@@ -1332,8 +1334,34 @@ def upsert_device_params_by_code(code):
         if 'unit' in item:
             pv.unit = item.get('unit') or pv.unit
         upserted += 1
+        # 同步入时序: 仅数值参数 (try float). 失败 = 字符串/枚举, 跳过.
+        if pv.value is not None:
+            try:
+                num_v = float(pv.value)
+                ts_rows.append({'ts': now_ts, 'did': d.id, 'code': code_v, 'v': num_v})
+            except (TypeError, ValueError):
+                pass
     db.session.commit()
-    return jsonify({'upserted': upserted})
+
+    # 时序入库 — 独立提交防影响主 upsert 成功路径
+    if ts_rows:
+        from sqlalchemy import text
+        try:
+            # ON CONFLICT DO NOTHING — 同一秒内重复上报取第一个 (避免 PK 冲突)
+            db.session.execute(text(
+                "INSERT INTO device_telemetry_ts (ts, device_id, metric, value) "
+                "VALUES (:ts, :did, :code, :v) "
+                "ON CONFLICT (ts, device_id, metric) DO NOTHING"
+            ), ts_rows)
+            db.session.commit()
+        except Exception as _e:
+            db.session.rollback()
+            import logging
+            logging.getLogger(__name__).warning(
+                'device_telemetry_ts insert failed for device %s: %s', d.id, _e
+            )
+
+    return jsonify({'upserted': upserted, 'ts_rows': len(ts_rows)})
 
 
 # Aggregate driver + params (defs + current values) + alarm types for a device.
