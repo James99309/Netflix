@@ -96,114 +96,79 @@ def _device_or_404(device_id):
 
 
 def _metrics_for_device(dev):
-    """返回 list[dict]: 该设备**实际上报的数值参数** (设备中心遥测语义).
+    """返回 list[dict]: 与设备详情抽屉「实时遥测」分组完全对齐.
 
-    2026-05-23 (P.M.) user feedback v3 改造:
-      之前从 driver_params 字典出发, 即使该设备没真实上报过, 下拉也会显示理论字典项 → 卡片选了不显示数据.
-      改为从 device_param_values 实际上报数据出发, JOIN driver_params 拿 metadata.
+    2026-05-23 (P.M.) v4 改造 — 用户反馈"详情抽屉已经能正确分组, 看板下拉直接复用同样逻辑":
+      1. resolve_active_driver_version(dev) 拿当前网关 active 装载的驱动版本
+         (不是 product_type.driver_version_id, 因为可能不同)
+      2. 取 DriverParam WHERE driver_version_id = active.id AND data_class = 'telemetry'
+      3. 按 device.device_type 用 param_code 命名 hint (_JD/_YD/_XD/_DJ/_ZNZC) 过滤
+         (一致于 device_driver_info G-024 FixE 用 XML devType 过滤的效果, 但不用解析 XML)
+         - 含本类型 hint  → 保留
+         - 含其他类型 hint → 排除 (跨 devType 共享驱动时, 别人的参数不进来)
+         - 无任何 hint    → 通用保留 (适用于全设备如信道机 V_ZBB)
+      4. 该 dv 没标 data_class (老驱动) → fallback heuristic: R+1 + 排除配置回读关键字
+      5. 设备无 active 驱动 → fallback _FALLBACK_BY_TYPE
 
-      规则:
-        - 主源: device_param_values WHERE device_id = ? (该设备真实上报过的所有 param)
-        - 数值过滤: value 必须能 try float (字符串/枚举如 工作状态='normal' 跳过, 不进时序也不进卡片下拉)
-        - JOIN driver_params (按驱动 active version) 取 param_name / unit / health_default_thresholds
-        - 排除告警使能位 (driver_params.param_type='2')
-        - 自然解决了"近端机/远端机字典混合"的问题: 该设备只上报自己的参数
-
-      fallback: 若设备从未上报过任何参数 (device_param_values 空), 走原 driver_params 字典路径 (兼容老 mock 数据测试).
+      驱动开发者更新 XML 加 dataClass='telemetry' 后, 看板下拉自动同步, 不依赖代码改动.
     """
-    from sqlalchemy import text
-    from app.extensions import db
+    from sqlalchemy import and_
     from app.services.driver_resolver import resolve_active_driver_version
 
-    version, _, _ = resolve_active_driver_version(dev)
-    dv_id = version.id if version else None
+    # Step 1: 拿当前 active 驱动版本
+    version, _src, _tgt = resolve_active_driver_version(dev)
 
-    # 主源: 真实上报的数值参数 ∩ 驱动字典定义的"实时遥测"
-    # 过滤规则 (双轨, 自适应驱动版本):
-    #  - 优先: data_class='telemetry' 严格判定 (driver XML 显式标注的, 如 dv=13/14/17/18)
-    #         项目内 DeviceDetailDrawer 的"设备参数 → 实时遥测"分组也是基于这个字段
-    #  - Fallback: 该驱动版本 data_class 整体未填 (老驱动如 dv=1-12/15/16) 时, 用 heuristic:
-    #              INNER JOIN + power_rw='R' + param_type='1' + param_name 不含
-    #              (类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)
-    #  这样新驱动严格、老驱动兜底, 驱动开发者只要在 XML 标 dataClass='telemetry'
-    #  就立刻替代 heuristic — 与详情抽屉的分组保持一致.
-    sql = (
-        "WITH dv_typed AS ("
-        "  SELECT EXISTS ("
-        "    SELECT 1 FROM driver_params "
-        "    WHERE driver_version_id = :dv_id AND data_class IS NOT NULL"
-        "  ) AS has_typed"
-        ") "
-        "SELECT pv.param_code, "
-        "       dp.param_name, "
-        "       COALESCE(NULLIF(pv.unit, ''), dp.unit, '') AS unit, "
-        "       dp.health_default_thresholds, "
-        "       dp.is_health_metric, "
-        "       dp.is_common_metric, "
-        "       dp.val_type, "
-        "       dp.data_class "
-        "FROM device_param_values pv "
-        "INNER JOIN driver_params dp "
-        "       ON dp.driver_version_id = :dv_id "
-        "      AND dp.param_code = pv.param_code "
-        "CROSS JOIN dv_typed t "
-        "WHERE pv.device_id = :did "
-        "  AND pv.value IS NOT NULL "
-        "  AND pv.value ~ '^-?[0-9]+(\\.[0-9]+)?$' "
-        "  AND ("
-        "    (t.has_typed AND dp.data_class = 'telemetry') "
-        "    OR (NOT t.has_typed "
-        "        AND dp.power_rw = 'R' "
-        "        AND dp.param_type = '1' "
-        "        AND COALESCE(dp.param_name, '') !~ '(类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)') "
-        "  ) "
-        "ORDER BY dp.id"
-    )
-    try:
-        rows = db.session.execute(text(sql), {'dv_id': dv_id, 'did': dev.id}).fetchall()
-    except Exception:
-        rows = []
-    if rows:
-        return [{
-            'param_code': r[0],
-            'param_name': r[1] or r[0],
-            'unit': r[2] or '',
-            'val_type': r[6],
-            'val_scope': None,
-            'def_value': None,
-            'power_rw': 'R',
-            'param_type': '1',
-            'is_health_metric': bool(r[4]) if r[4] is not None else False,
-            'is_common_metric': bool(r[5]) if r[5] is not None else False,
-            'health_default_thresholds': r[3],
-            'data_class': 'telemetry',
-        } for r in rows]
+    if not version:
+        # 无 active 驱动 → 走 _FALLBACK_BY_TYPE (按 product_type 名找通用 metric 集)
+        if dev.device_type_id:
+            pt = ProductType.query.get(dev.device_type_id)
+            if pt:
+                fb = _FALLBACK_BY_TYPE.get(pt.product_type)
+                if fb:
+                    return [_fb_dict(t) for t in fb]
+        return [_fb_dict(t) for t in _FALLBACK_BY_TYPE['__default__']]
 
-    # fallback: 设备从未上报 → 走 driver_params 字典 (兼容老 mock 路径)
-    if version:
-        from sqlalchemy import and_, or_
-        is_telemetry = or_(
-            DriverParam.data_class == 'telemetry',
-            and_(DriverParam.power_rw == 'R', DriverParam.param_type == '1'),
-        )
+    # Step 2: 优先 data_class='telemetry'
+    params = (DriverParam.query
+              .filter_by(driver_version_id=version.id, data_class='telemetry')
+              .order_by(DriverParam.id)
+              .all())
+
+    # Step 2b fallback: 该 dv 没标 data_class (老驱动) → heuristic R+1+关键字排除
+    if not params:
         params = (DriverParam.query
                   .filter(DriverParam.driver_version_id == version.id)
-                  .filter(is_telemetry)
-                  .order_by(DriverParam.is_common_metric.desc(),
-                            DriverParam.is_health_metric.desc(),
-                            DriverParam.id.asc())
+                  .filter(DriverParam.power_rw == 'R')
+                  .filter(DriverParam.param_type == '1')
+                  .order_by(DriverParam.id)
                   .all())
-        pt = ProductType.query.get(dev.device_type_id) if dev.device_type_id else None
-        pt_cat = (pt.product_type if pt else '') or ''
-        CATEGORY_PATTERNS = {
-            '近端机': ('_jd', 'jd_'),
-            '远端机': ('_yd', 'yd_'),
-        }
-        if pt_cat in CATEGORY_PATTERNS:
-            keys = CATEGORY_PATTERNS[pt_cat]
-            params = [p for p in params if any(k in (p.param_code or '').lower() for k in keys)]
-        if params:
-            return [p.to_dict() for p in params]
+        EXCLUDE_KEYS = ('类型', '门限', '告警', '使能', '色码', '带宽', '亚音', '协议', '频率', '频段')
+        params = [p for p in params
+                  if not any(k in (p.param_name or '') for k in EXCLUDE_KEYS)]
+
+    # Step 3: 按设备类别 hint 过滤跨 devType 参数
+    # (一致于 device_driver_info G-024 FixE 的 XML devType 过滤; 这里用命名 hint 等效)
+    HINT_BY_TYPE = {
+        '近端机': '_JD',
+        '远端机': '_YD',
+        '信道机': '_XD',
+        '对讲机': '_DJ',
+        '智能座充': '_ZNZC',
+    }
+    target_hint = HINT_BY_TYPE.get(dev.device_type)
+    if target_hint:
+        other_hints = {h for k, h in HINT_BY_TYPE.items() if h != target_hint}
+        def _belongs(p):
+            code_upper = (p.param_code or '').upper()
+            if target_hint in code_upper:
+                return True  # 含本类 hint
+            if any(h in code_upper for h in other_hints):
+                return False  # 含其他类 hint → 别人的参数, 排除
+            return True   # 无 hint = 通用, 保留 (如信道机 V_ZBB)
+        params = [p for p in params if _belongs(p)]
+
+    if params:
+        return [p.to_dict() for p in params]
     # fallback by product_type name
     if dev.device_type_id:
         pt = ProductType.query.get(dev.device_type_id)
