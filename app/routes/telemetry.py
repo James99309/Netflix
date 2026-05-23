@@ -118,22 +118,34 @@ def _metrics_for_device(dev):
     version, _, _ = resolve_active_driver_version(dev)
     dv_id = version.id if version else None
 
-    # 主源: 真实上报的数值参数, LEFT JOIN driver_params 拿 metadata
+    # 主源: 真实上报的数值参数 ∩ 驱动字典定义的"实时遥测"
+    # 过滤规则:
+    #  1. INNER JOIN driver_params (字典必须有, 排除野生告警状态参数如 V_GJZT_*)
+    #  2. power_rw='R' (只读 = 遥测; RW = 配置/门限设置, 排除)
+    #  3. param_type='1' (数据类; param_type='2' 是告警使能开关, 排除)
+    #  4. 数值格式 (排除字符串 enum 值)
+    #  5. param_name heuristic 排除 (排除"配置回读"项: 类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)
+    #     当前驱动字典缺少 "is_telemetry" flag, 靠中文 param_name 关键字启发式判定.
+    #     follow-up: 等 driver XML 加 data_class='telemetry' 字段后改用严格判定.
     sql = (
         "SELECT pv.param_code, "
-        "       COALESCE(NULLIF(pv.param_name, ''), dp.param_name, pv.param_code) AS param_name, "
+        "       dp.param_name, "
         "       COALESCE(NULLIF(pv.unit, ''), dp.unit, '') AS unit, "
         "       dp.health_default_thresholds, "
         "       dp.is_health_metric, "
         "       dp.is_common_metric, "
         "       dp.val_type "
         "FROM device_param_values pv "
-        "LEFT JOIN driver_params dp ON dp.driver_version_id = :dv_id AND dp.param_code = pv.param_code "
+        "INNER JOIN driver_params dp "
+        "       ON dp.driver_version_id = :dv_id "
+        "      AND dp.param_code = pv.param_code "
+        "      AND dp.power_rw = 'R' "
+        "      AND dp.param_type = '1' "
         "WHERE pv.device_id = :did "
         "  AND pv.value IS NOT NULL "
-        "  AND pv.value ~ '^-?[0-9]+(\\.[0-9]+)?$' "   # 仅数值
-        "  AND (dp.param_type IS NULL OR dp.param_type != '2') "  # 排除告警使能位
-        "ORDER BY pv.param_code"
+        "  AND pv.value ~ '^-?[0-9]+(\\.[0-9]+)?$' "
+        "  AND COALESCE(dp.param_name, '') !~ '(类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)' "
+        "ORDER BY dp.id"
     )
     try:
         rows = db.session.execute(text(sql), {'dv_id': dv_id, 'did': dev.id}).fetchall()
