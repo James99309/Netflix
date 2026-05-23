@@ -119,32 +119,44 @@ def _metrics_for_device(dev):
     dv_id = version.id if version else None
 
     # 主源: 真实上报的数值参数 ∩ 驱动字典定义的"实时遥测"
-    # 过滤规则:
-    #  1. INNER JOIN driver_params (字典必须有, 排除野生告警状态参数如 V_GJZT_*)
-    #  2. power_rw='R' (只读 = 遥测; RW = 配置/门限设置, 排除)
-    #  3. param_type='1' (数据类; param_type='2' 是告警使能开关, 排除)
-    #  4. 数值格式 (排除字符串 enum 值)
-    #  5. param_name heuristic 排除 (排除"配置回读"项: 类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)
-    #     当前驱动字典缺少 "is_telemetry" flag, 靠中文 param_name 关键字启发式判定.
-    #     follow-up: 等 driver XML 加 data_class='telemetry' 字段后改用严格判定.
+    # 过滤规则 (双轨, 自适应驱动版本):
+    #  - 优先: data_class='telemetry' 严格判定 (driver XML 显式标注的, 如 dv=13/14/17/18)
+    #         项目内 DeviceDetailDrawer 的"设备参数 → 实时遥测"分组也是基于这个字段
+    #  - Fallback: 该驱动版本 data_class 整体未填 (老驱动如 dv=1-12/15/16) 时, 用 heuristic:
+    #              INNER JOIN + power_rw='R' + param_type='1' + param_name 不含
+    #              (类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)
+    #  这样新驱动严格、老驱动兜底, 驱动开发者只要在 XML 标 dataClass='telemetry'
+    #  就立刻替代 heuristic — 与详情抽屉的分组保持一致.
     sql = (
+        "WITH dv_typed AS ("
+        "  SELECT EXISTS ("
+        "    SELECT 1 FROM driver_params "
+        "    WHERE driver_version_id = :dv_id AND data_class IS NOT NULL"
+        "  ) AS has_typed"
+        ") "
         "SELECT pv.param_code, "
         "       dp.param_name, "
         "       COALESCE(NULLIF(pv.unit, ''), dp.unit, '') AS unit, "
         "       dp.health_default_thresholds, "
         "       dp.is_health_metric, "
         "       dp.is_common_metric, "
-        "       dp.val_type "
+        "       dp.val_type, "
+        "       dp.data_class "
         "FROM device_param_values pv "
         "INNER JOIN driver_params dp "
         "       ON dp.driver_version_id = :dv_id "
         "      AND dp.param_code = pv.param_code "
-        "      AND dp.power_rw = 'R' "
-        "      AND dp.param_type = '1' "
+        "CROSS JOIN dv_typed t "
         "WHERE pv.device_id = :did "
         "  AND pv.value IS NOT NULL "
         "  AND pv.value ~ '^-?[0-9]+(\\.[0-9]+)?$' "
-        "  AND COALESCE(dp.param_name, '') !~ '(类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)' "
+        "  AND ("
+        "    (t.has_typed AND dp.data_class = 'telemetry') "
+        "    OR (NOT t.has_typed "
+        "        AND dp.power_rw = 'R' "
+        "        AND dp.param_type = '1' "
+        "        AND COALESCE(dp.param_name, '') !~ '(类型|门限|告警|使能|色码|带宽|亚音|协议|频率|频段)') "
+        "  ) "
         "ORDER BY dp.id"
     )
     try:
