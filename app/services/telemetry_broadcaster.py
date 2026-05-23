@@ -63,6 +63,7 @@ class _Broadcaster:
         self._conns: list = []
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
+        self._app = None  # Flask app 引用, stream() 入口注入, _loop 用于 push app_context
 
     def _ensure_thread(self):
         if self._thread and self._thread.is_alive():
@@ -83,39 +84,53 @@ class _Broadcaster:
                 self._conns = conns
             if not conns:
                 continue
-            for c in conns:
-                if not c.alive:
-                    continue
-                try:
-                    subs_with_meta = [
-                        (d, m, c.metas_by_key.get((d, m)))
-                        for (d, m) in c.subs
-                    ]
-                    items = store.latest_batch(subs_with_meta)
-                    # 着色
-                    enriched = []
-                    for it in items:
-                        meta = c.metas_by_key.get((it['d'], it['m'])) or {}
-                        thresholds = meta.get('health_default_thresholds')
-                        enriched.append({
-                            'd': it['d'],
-                            'm': it['m'],
-                            'v': it['v'],
-                            'color': _color_for(it['v'], thresholds),
-                            'stale': it.get('stale', False),
-                        })
-                    frame = json.dumps({
-                        'ts': int(time.time() * 1000),
-                        'values': enriched,
-                    })
+            # FIX (2026-05-23 P.M.): daemon 线程必须 push app_context, 否则 db.session 操作
+            # 拿不到 engine, latest_batch 内的 SELECT 抛 RuntimeError 被吞掉 → 返回空 lookup → v=None
+            if self._app is None:
+                continue   # 还没第一个 stream() 注入 app, 跳过
+            with self._app.app_context():
+                for c in conns:
+                    if not c.alive:
+                        continue
                     try:
-                        c.q.put_nowait('event: tick\ndata: ' + frame + '\n\n')
-                    except queue.Full:
-                        pass    # 客户端跟不上 — 丢这一帧
-                except Exception:
-                    c.alive = False
+                        subs_with_meta = [
+                            (d, m, c.metas_by_key.get((d, m)))
+                            for (d, m) in c.subs
+                        ]
+                        items = store.latest_batch(subs_with_meta)
+                        # 着色
+                        enriched = []
+                        for it in items:
+                            meta = c.metas_by_key.get((it['d'], it['m'])) or {}
+                            thresholds = meta.get('health_default_thresholds')
+                            enriched.append({
+                                'd': it['d'],
+                                'm': it['m'],
+                                'v': it['v'],
+                                'color': _color_for(it['v'], thresholds),
+                                'stale': it.get('stale', False),
+                            })
+                        frame = json.dumps({
+                            'ts': int(time.time() * 1000),
+                            'values': enriched,
+                        })
+                        try:
+                            c.q.put_nowait('event: tick\ndata: ' + frame + '\n\n')
+                        except queue.Full:
+                            pass    # 客户端跟不上 — 丢这一帧
+                    except Exception as e:
+                        import logging
+                        logging.getLogger(__name__).warning('broadcaster tick error for conn: %s', e)
+                        c.alive = False
 
     def stream(self, subs, metas_by_key) -> Iterator[str]:
+        # 第一次连接时拿当前 app 实例存起来, daemon 线程用它 push context
+        if self._app is None:
+            try:
+                from flask import current_app
+                self._app = current_app._get_current_object()
+            except Exception:
+                pass
         conn = _Connection(subs, metas_by_key)
         with self._lock:
             self._conns.append(conn)

@@ -96,26 +96,66 @@ def _device_or_404(device_id):
 
 
 def _metrics_for_device(dev):
-    """返回 list[dict]: 优先按驱动版本取真实监控参数, 缺失则 fallback.
+    """返回 list[dict]: 该设备**实际上报的数值参数** (设备中心遥测语义).
 
-    监控参数判定规则 (S3 user feedback 2026-05-23 放宽 + 按设备类别细化):
-      优先级 1: data_class = 'telemetry' (新驱动 XML 显式标记)
-      优先级 2: power_rw = 'R' AND param_type = '1' (只读且非告警使能位)
-                — 排除 param_type='2' (告警使能开关) 和 RW 设置项
+    2026-05-23 (P.M.) user feedback v3 改造:
+      之前从 driver_params 字典出发, 即使该设备没真实上报过, 下拉也会显示理论字典项 → 卡片选了不显示数据.
+      改为从 device_param_values 实际上报数据出发, JOIN driver_params 拿 metadata.
 
-    设备类别细化 (S3 user feedback v2 2026-05-23):
-      同一 DriverVersion (如光端机驱动 v=15) 同时绑近端机+远端机 ProductType,
-      24 个 param 中近端/远端混在一起. 按 device 的 product_type.product_type
-      过滤 param_code 拼音前缀:
-        - 近端机: 含 '_jd' 或 'jd_' (拼音 JinDuan)
-        - 远端机: 含 '_yd' 或 'yd_' (拼音 YuanDuan)
-      其他类别 (信道机/对讲机等) 通常驱动独享, 不做前缀过滤.
+      规则:
+        - 主源: device_param_values WHERE device_id = ? (该设备真实上报过的所有 param)
+        - 数值过滤: value 必须能 try float (字符串/枚举如 工作状态='normal' 跳过, 不进时序也不进卡片下拉)
+        - JOIN driver_params (按驱动 active version) 取 param_name / unit / health_default_thresholds
+        - 排除告警使能位 (driver_params.param_type='2')
+        - 自然解决了"近端机/远端机字典混合"的问题: 该设备只上报自己的参数
 
-      Heuristic 注意: 此前缀约定来自当前驱动开发者. 后续若新驱动用不同命名,
-      需要驱动 XML 加 applicable_product_types 字段或人工配置映射. 标 follow-up.
+      fallback: 若设备从未上报过任何参数 (device_param_values 空), 走原 driver_params 字典路径 (兼容老 mock 数据测试).
     """
+    from sqlalchemy import text
+    from app.extensions import db
     from app.services.driver_resolver import resolve_active_driver_version
+
     version, _, _ = resolve_active_driver_version(dev)
+    dv_id = version.id if version else None
+
+    # 主源: 真实上报的数值参数, LEFT JOIN driver_params 拿 metadata
+    sql = (
+        "SELECT pv.param_code, "
+        "       COALESCE(NULLIF(pv.param_name, ''), dp.param_name, pv.param_code) AS param_name, "
+        "       COALESCE(NULLIF(pv.unit, ''), dp.unit, '') AS unit, "
+        "       dp.health_default_thresholds, "
+        "       dp.is_health_metric, "
+        "       dp.is_common_metric, "
+        "       dp.val_type "
+        "FROM device_param_values pv "
+        "LEFT JOIN driver_params dp ON dp.driver_version_id = :dv_id AND dp.param_code = pv.param_code "
+        "WHERE pv.device_id = :did "
+        "  AND pv.value IS NOT NULL "
+        "  AND pv.value ~ '^-?[0-9]+(\\.[0-9]+)?$' "   # 仅数值
+        "  AND (dp.param_type IS NULL OR dp.param_type != '2') "  # 排除告警使能位
+        "ORDER BY pv.param_code"
+    )
+    try:
+        rows = db.session.execute(text(sql), {'dv_id': dv_id, 'did': dev.id}).fetchall()
+    except Exception:
+        rows = []
+    if rows:
+        return [{
+            'param_code': r[0],
+            'param_name': r[1] or r[0],
+            'unit': r[2] or '',
+            'val_type': r[6],
+            'val_scope': None,
+            'def_value': None,
+            'power_rw': 'R',
+            'param_type': '1',
+            'is_health_metric': bool(r[4]) if r[4] is not None else False,
+            'is_common_metric': bool(r[5]) if r[5] is not None else False,
+            'health_default_thresholds': r[3],
+            'data_class': 'telemetry',
+        } for r in rows]
+
+    # fallback: 设备从未上报 → 走 driver_params 字典 (兼容老 mock 路径)
     if version:
         from sqlalchemy import and_, or_
         is_telemetry = or_(
@@ -129,7 +169,6 @@ def _metrics_for_device(dev):
                             DriverParam.is_health_metric.desc(),
                             DriverParam.id.asc())
                   .all())
-        # 按设备类别筛 (近端机/远端机)
         pt = ProductType.query.get(dev.device_type_id) if dev.device_type_id else None
         pt_cat = (pt.product_type if pt else '') or ''
         CATEGORY_PATTERNS = {
