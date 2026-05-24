@@ -446,6 +446,9 @@ def device_alarm_summary(did):
             'code': code,
             'name': (dict_entry.name if dict_entry and dict_entry.name else code),
             'level': (dict_entry.level if dict_entry else None),
+            # 2026-05-24: 抽屉告警 tab v2 - 未触发项展开后显示驱动定义说明
+            'description': (dict_entry.description if dict_entry else None),
+            'driver_version_id': driver_version_id,
             'current_status': cur_status,
             'current_alarm_id': cur_alarm_id,
             'total_times': sum(a.alarm_times for a in instances),
@@ -480,6 +483,13 @@ def device_alarm_summary(did):
         -(datetime.fromisoformat(c['last_seen']).timestamp() if c['last_seen'] else 0),
     ))
 
+    # 2026-05-24: 近 24h 累计触发次数 (顶部 stats 卡 2 用, 不受 since 参数影响)
+    since_24h = now.replace(tzinfo=None) - timedelta(hours=24)
+    last_24h_times = sum(
+        a.alarm_times for a in alarms_all
+        if (a.handled_at is None) or (a.handled_at >= since_24h)
+    )
+
     return jsonify({
         'device_id': did,
         'since': since_dt.isoformat() if since_dt else None,
@@ -489,6 +499,7 @@ def device_alarm_summary(did):
             'in_range_total_times': stats_in_range_total_times,
             'in_range_event_count': stats_in_range_event_count,
             'distinct_codes_ever': stats_distinct_codes_ever,
+            'last_24h_times': last_24h_times,
         },
         'codes': codes_out,
     })

@@ -3268,3 +3268,61 @@ rows | dev_cnt | metric_cnt |         min         |         max
 
 - spec/plan: docs/superpowers/{specs,plans}/2026-05-23-device-center-*.md
 - 上游设备中心 commit: 26be46a (S1~S6 全模块)
+
+
+## 2026-05-24 — 设备详情抽屉「告警」tab v2 重设计 + 设备列表 tabs 重构
+
+### Part A — 设备列表 (DeviceCenterList) tabs 重构 (前次工作收尾)
+
+- 列表顶部按设备类别分 Tab (信道机/近端机/远端机/天线/信标/分路器/双工器/合路器/对讲机...)
+  来源 = productTypes distinct product_type, 顺序对齐 Devices.vue STAT_TYPE_ORDER
+- 首个 Tab「全部」count = allDevices.length
+- 取消顶部全局 SystemSegmented + 复选 + 批量加入看板入口
+- 每 Tab 独立筛选: 搜索(名称/IP/型号) + 系统 + 状态 + 区域楼层二级联动
+- 区域楼层二级: 区域下拉 + 楼层下拉 (选区域后楼层下拉缩小到本区域内, 切区域清空已选楼层)
+- 表格列重构 (10 列): 序号 / 名称 / 设备ID / IP / 系统 / 状态 / 位置(区域-楼层) / 描述 / 最近通讯 / 操作
+- 设备ID 用 talkie_id(对讲机) / repeater_id(信道机) 用户设定 ID, 其他类型显示 —
+- 表格白色背景, hover 淡灰
+
+### Part B — 设备详情抽屉「告警」tab v2 (G-031.2 重设计)
+
+用户反馈 8 点疑问 (没显示告警类型/triggered 英文/活跃缺视觉指示/表现不易理解/
+大量告警一字排开/期望按告警项聚合/alarm_events hypertable 必要性/跨抽屉复用影响)
+驱动 UI 表达重设计.
+
+**后端** app/routes/alarms.py:device_alarm_summary
+- 新增 stats.last_24h_times (近 24h 累计触发次数, 顶部 stats 卡 2 用)
+- 新增 codes[].description / codes[].driver_version_id 透传 (未触发项展开后驱动定义说明)
+
+**前端** frontend/src/components/DeviceDetailDrawer.vue 告警 tab 完全重写
+- 顶部 stats 精简 2 卡: 当前活跃 (活跃>0 红卡 / =0 绿卡 「全部正常」) + 近 24h 触发次数
+- 告警项列表 (一起列出全部 codes, 含从未触发)
+- 排序 (前端 sortedAlarmCodes): triggered>acknowledged>processing > recovered > never, 同组 last_seen DESC
+- 状态词汇中文化: triggered→触发中 / acknowledged→已确认 / processing→处理中 / recovered→已恢复 / never→未触发
+- code fallback: 未知告警 #N
+- 手风琴展开 (toggleExpanded 复用; 多项可同时展开)
+  - 已触发: 当前状态卡 + 历史统计卡 (累计持续/平均间隔, 前端 cumulativeDuration/averageInterval/_formatMs) + 最近记录表
+  - 未触发: 「该告警项暂未触发过」+ 驱动定义说明 (description/level/dv_id)
+- 行内时间窗 segmented [近 7d|30d|全部], 默认 30d, 每行独立 (perRowRange Map)
+- 4 种状态色卡 (红 #fef2f2 / 橙 #fff7ed / 灰 #f9fafb / 透明) + 左侧色条
+
+### 共享
+
+DeviceDetailDrawer.vue 同时用于 /devices (admin) + /device-center/list (user readonly).
+告警 tab 不涉及编辑, 改一处两边生效.
+
+### alarm_events hypertable 决策
+
+保留 (flapping 检测 + 聚合统计, 不冗余). 仅后端使用, UI 不直接暴露事件流.
+当前 UI 暴露的是 instances 聚合数据 (alarms 表), 而非 raw events.
+
+### smoke
+
+scripts/smoke_alarm_summary_v2.py 3/3 通过 (stats.last_24h_times + description + driver_version_id)
+
+### 关联
+
+- spec: docs/superpowers/specs/2026-05-24-device-alarm-tab-redesign.md
+- plan: docs/superpowers/plans/2026-05-24-device-alarm-tab-redesign.md
+- 上游 G-031.2 (5/21) 管理员视角告警全景 endpoint
+- 上游 b63491a..79f8932 设备中心列表 / 实时遥测真实数据接入
