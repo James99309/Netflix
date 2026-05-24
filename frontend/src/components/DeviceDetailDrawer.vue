@@ -413,27 +413,9 @@
               </div>
             </template>
 
-            <!-- ==================== Tab 4: 告警 v2 (2026-05-24 重设计) ==================== -->
+            <!-- ==================== Tab 4: 告警 v2 (2026-05-24 重设计, v2 修订版) ==================== -->
             <template #alarms>
               <div class="tab-scroll alarm-tab-v2">
-                <!-- 段 1: 顶部 stats (精简 2 卡) -->
-                <section class="detail-section">
-                  <div class="alarm-stats-v2">
-                    <div class="stat-card-v2"
-                         :class="alarmActiveCount > 0 ? 'stat-card-active' : 'stat-card-clean'">
-                      <div class="stat-v2-num">{{ alarmActiveCount }}</div>
-                      <div class="stat-v2-lbl">
-                        {{ alarmActiveCount > 0 ? '当前活跃告警项' : '全部正常' }}
-                      </div>
-                    </div>
-                    <div class="stat-card-v2 stat-card-mute">
-                      <div class="stat-v2-num">{{ alarmSummary?.stats?.last_24h_times ?? 0 }}</div>
-                      <div class="stat-v2-lbl">近 24h 触发次数</div>
-                    </div>
-                  </div>
-                </section>
-
-                <!-- 段 2: 告警项列表 (按 alarm_code 行式聚合) -->
                 <section class="detail-section">
                   <h4 class="section-title">告警项 ({{ sortedAlarmCodes.length }})</h4>
 
@@ -445,135 +427,184 @@
                   </div>
 
                   <div v-else class="alarm-row-list">
-                    <div v-for="c in sortedAlarmCodes" :key="c.code"
-                         class="alarm-row" :class="'alarm-row-' + c.current_status">
-                      <div class="alarm-row-head" @click="toggleExpanded(c.code)">
-                        <span class="ar-dot" :class="'dot-v2-' + c.current_status"></span>
-                        <span class="ar-name">{{ alarmCodeName(c) }}</span>
-                        <span class="ar-tag" :class="'tag-v2-' + c.current_status">
-                          {{ ALARM_CODE_STATUS_LABELS[c.current_status] || c.current_status }}
+                    <div v-for="c in sortedAlarmCodes" :key="c.code" class="alarm-row-v2">
+                      <div class="alarm-row-head"
+                           :class="'alarm-row-' + c.current_status"
+                           @click="toggleExpanded(c.code)">
+                        <span class="alarm-dot"
+                              :class="isActiveStatus(c.current_status) ? 'dot-red' : 'dot-green'"></span>
+                        <span class="alarm-row-name">{{ alarmCodeName(c) }}</span>
+                        <span class="alarm-status-label"
+                              :class="isActiveStatus(c.current_status) ? 'label-red' : 'label-gray'">
+                          {{ statusLabelV2(c.current_status) }}
                         </span>
-                        <span class="ar-spacer"></span>
+                        <span class="alarm-row-code">{{ c.code }}</span>
+                        <span class="alarm-row-spacer"></span>
                         <span class="ar-caret">{{ expandedCodes.has(c.code) ? '▼' : '▶' }}</span>
-                      </div>
-                      <div class="alarm-row-meta">
-                        <span class="ar-code mono">{{ c.code }}</span>
-                        <template v-if="c.current_status !== 'never'">
-                          <span class="ar-sep">·</span>
-                          <span>触发 <b>{{ c.total_times }}</b> 次</span>
-                          <span class="ar-sep">·</span>
-                          <span v-if="c.current_status === 'recovered'">
-                            最近 {{ formatRelativeShort(c.last_seen) }} 恢复
-                          </span>
-                          <span v-else>
-                            持续 {{ formatDuration(c.first_occurred, null) }}
-                          </span>
-                        </template>
-                        <span v-else class="ar-muted">—</span>
                       </div>
 
                       <div v-if="expandedCodes.has(c.code)" class="alarm-row-body">
-                        <!-- 未触发项 - 仅显示驱动定义 -->
-                        <div v-if="c.current_status === 'never'" class="alarm-never-card">
-                          <div class="never-title">该告警项暂未触发过</div>
-                          <div class="never-meta" v-if="c.description">
-                            <b>驱动定义:</b> {{ c.description }}
-                          </div>
-                          <div class="never-meta" v-if="c.level">
-                            <b>等级:</b> {{ c.level }}
-                          </div>
-                          <div class="never-meta" v-if="c.driver_version_id">
-                            <b>驱动版本:</b> dv={{ c.driver_version_id }}
-                          </div>
-                        </div>
-
-                        <!-- 触发过项 - 2 卡 + 历史表 -->
-                        <template v-else>
-                          <div class="alarm-info-grid">
-                            <div class="info-card">
-                              <div class="info-card-title">当前状态</div>
-                              <div class="info-row">
-                                <span class="info-lbl">状态</span>
-                                <span class="info-val" :class="'val-v2-' + c.current_status">
-                                  {{ ALARM_CODE_STATUS_LABELS[c.current_status] }}
-                                </span>
-                              </div>
-                              <div class="info-row">
-                                <span class="info-lbl">首次触发</span>
-                                <span class="info-val mono">{{ formatISO(c.first_occurred) }}</span>
-                              </div>
-                              <div class="info-row" v-if="c.current_status === 'recovered'">
-                                <span class="info-lbl">上次恢复</span>
-                                <span class="info-val mono">{{ formatISO(c.last_seen) }}</span>
-                              </div>
-                              <div class="info-row" v-else>
-                                <span class="info-lbl">持续</span>
-                                <span class="info-val">{{ formatDuration(c.first_occurred, null) }}</span>
-                              </div>
-                              <div class="info-row" v-if="c.current_alarm_id">
-                                <span class="info-lbl">当前告警 ID</span>
-                                <span class="info-val mono">#{{ c.current_alarm_id }}</span>
-                              </div>
+                        <!-- 未触发 / 已恢复 - 仅显示当前状态 + (可选) 驱动定义 -->
+                        <template v-if="!isActiveStatus(c.current_status)">
+                          <div class="alarm-info-block alarm-info-block-quiet">
+                            <div class="alarm-info-cell alarm-info-cell-inline">
+                              <span class="alarm-info-label">当前状态</span>
+                              <span class="alarm-info-value">{{ statusLabelV2(c.current_status) }}</span>
                             </div>
-
-                            <div class="info-card">
-                              <div class="info-card-title">历史统计</div>
-                              <div class="info-row">
-                                <span class="info-lbl">触发次数</span>
-                                <span class="info-val">{{ c.total_times }} 次</span>
-                              </div>
-                              <div class="info-row">
-                                <span class="info-lbl">累计持续</span>
-                                <span class="info-val">{{ cumulativeDuration(c.instances) }}</span>
-                              </div>
-                              <div class="info-row">
-                                <span class="info-lbl">平均间隔</span>
-                                <span class="info-val">{{ averageInterval(c.instances) }}</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div class="alarm-hist-block">
-                            <div class="hist-header">
-                              <span class="hist-title">最近记录</span>
-                              <div class="hist-range">
-                                <button v-for="r in HIST_RANGES_V2" :key="r.key"
-                                        class="hist-range-btn"
-                                        :class="{ active: rangeOfCode(c.code) === r.key }"
-                                        @click.stop="setRangeForCode(c.code, r.key)">
-                                  {{ r.label }}
-                                </button>
-                              </div>
-                            </div>
-                            <div class="hist-tbl-wrap">
-                              <table class="hist-tbl">
-                                <thead>
-                                  <tr>
-                                    <th>起</th><th>止</th><th>持续</th><th>触发次</th><th>状态</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  <tr v-for="(inst, i) in filteredInstances(c, rangeOfCode(c.code))"
-                                      :key="inst.alarm_id || i"
-                                      :class="inst.status === 'triggered' ? 'row-ongoing' : ''">
-                                    <td class="mono">{{ formatISO(inst.start) }}</td>
-                                    <td class="mono">{{ inst.end ? formatISO(inst.end) : '进行中' }}</td>
-                                    <td>{{ formatDuration(inst.start, inst.end) }}</td>
-                                    <td><b>{{ inst.alarm_times }}</b></td>
-                                    <td>
-                                      <span class="status-pill" :class="'pill-v2-' + inst.status">
-                                        {{ ALARM_CODE_STATUS_LABELS[inst.status] || inst.status }}
-                                      </span>
-                                    </td>
-                                  </tr>
-                                  <tr v-if="!filteredInstances(c, rangeOfCode(c.code)).length">
-                                    <td colspan="5" class="hist-empty">该时间窗内无记录</td>
-                                  </tr>
-                                </tbody>
-                              </table>
+                            <div class="alarm-info-cell alarm-info-cell-inline" v-if="c.description">
+                              <span class="alarm-info-label">驱动定义</span>
+                              <span class="alarm-info-value alarm-desc">{{ c.description }}</span>
                             </div>
                           </div>
                         </template>
+
+                        <!-- 触发中 - 当前事件信息块 (含事件ID + 两按钮) -->
+                        <template v-else>
+                          <div class="alarm-info-block">
+                            <div class="alarm-info-grid-2col">
+                              <div class="alarm-info-cell">
+                                <span class="alarm-info-label">当前状态</span>
+                                <span class="alarm-info-value status-active">{{ statusLabelV2(c.current_status) }}</span>
+                              </div>
+                              <div class="alarm-info-cell">
+                                <span class="alarm-info-label">触发时间</span>
+                                <span class="alarm-info-value mono">{{ formatDateTime(c.first_occurred) }}</span>
+                              </div>
+                              <div class="alarm-info-cell">
+                                <span class="alarm-info-label">持续时间</span>
+                                <span class="alarm-info-value">{{ _formatMs(Date.now() - new Date(c.first_occurred).getTime()) }}</span>
+                              </div>
+                              <div class="alarm-info-cell">
+                                <span class="alarm-info-label">累计触发次数</span>
+                                <span class="alarm-info-value"><b>{{ c.total_times }}</b> 次</span>
+                              </div>
+                            </div>
+                            <div class="alarm-event-row" v-if="c.current_alarm_id">
+                              <span class="alarm-info-label">当前事件</span>
+                              <span class="alarm-event-id">#{{ c.current_alarm_id }}</span>
+                              <button class="alarm-icon-btn"
+                                      @click.stop="toggleTimeline(c.current_alarm_id)"
+                                      :title="expandedTimelines.has(c.current_alarm_id) ? '收起流程时间线' : '查看流程时间线'">
+                                <FileClock :size="13" />
+                              </button>
+                              <button class="alarm-icon-btn"
+                                      @click.stop="goAlarmDetail(c.current_alarm_id)"
+                                      title="打开告警详情">
+                                <ExternalLink :size="13" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <!-- 活跃面板下方的行内时间线 (针对 current_alarm_id) -->
+                          <div class="alarm-timeline"
+                               v-if="c.current_alarm_id && expandedTimelines.has(c.current_alarm_id)">
+                            <div class="alarm-timeline-title">流程时间线</div>
+                            <div class="alarm-timeline-list">
+                              <div v-for="n in flowTimelineNodes(activeInstance(c))"
+                                   :key="n.key"
+                                   class="alarm-timeline-node"
+                                   :class="[n.done ? 'node-done' : 'node-pending', `node-${n.color}`]">
+                                <span class="node-dot"></span>
+                                <div class="node-content">
+                                  <div class="node-head">
+                                    <span class="node-label">{{ n.label }}</span>
+                                    <span class="node-time">{{ n.at ? formatDateTime(n.at) : '—' }}</span>
+                                  </div>
+                                  <div class="node-extra" v-if="n.extra">{{ n.extra }}</div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </template>
+
+                        <!-- 最近告警记录表 (活跃 + 正常都显示, 正常态可能为空) -->
+                        <div class="alarm-hist-block">
+                          <div class="hist-header">
+                            <span class="hist-title">最近告警记录</span>
+                            <div class="hist-range">
+                              <button v-for="r in HIST_RANGES_V2" :key="r.key"
+                                      class="hist-range-btn"
+                                      :class="{ active: rangeOfCode(c.code) === r.key }"
+                                      @click.stop="setRangeForCode(c.code, r.key)">
+                                {{ r.label }}
+                              </button>
+                            </div>
+                          </div>
+                          <div class="hist-tbl-wrap">
+                            <table class="hist-tbl">
+                              <colgroup>
+                                <col style="width: 64px" />
+                                <col />
+                                <col style="width: 64px" />
+                                <col style="width: 72px" />
+                                <col style="width: 72px" />
+                              </colgroup>
+                              <thead>
+                                <tr>
+                                  <th>事件ID</th>
+                                  <th>触发时间</th>
+                                  <th>持续</th>
+                                  <th>流程</th>
+                                  <th class="th-actions">操作</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <template v-for="(inst, i) in filteredInstances(c, rangeOfCode(c.code))"
+                                          :key="inst.alarm_id || i">
+                                  <tr :class="isActiveStatus(inst.status) ? 'row-ongoing' : ''">
+                                    <td><span class="alarm-event-id">#{{ inst.alarm_id }}</span></td>
+                                    <td class="mono">{{ formatDateTime(inst.start) }}</td>
+                                    <td>{{ _formatMs(instanceDurationMs(inst)) }}</td>
+                                    <td>
+                                      <span class="status-pill" :class="'pill-v2-' + inst.status">
+                                        {{ statusLabelV2(inst.status) }}
+                                      </span>
+                                    </td>
+                                    <td class="td-actions">
+                                      <button class="alarm-icon-btn"
+                                              @click.stop="toggleTimeline(inst.alarm_id)"
+                                              title="流程时间线">
+                                        <FileClock :size="11" />
+                                      </button>
+                                      <button class="alarm-icon-btn"
+                                              @click.stop="goAlarmDetail(inst.alarm_id)"
+                                              title="告警详情">
+                                        <ExternalLink :size="11" />
+                                      </button>
+                                    </td>
+                                  </tr>
+                                  <tr v-if="expandedTimelines.has(inst.alarm_id)" class="alarm-timeline-row">
+                                    <td :colspan="5">
+                                      <div class="alarm-timeline alarm-timeline-inline">
+                                        <div class="alarm-timeline-title">流程时间线</div>
+                                        <div class="alarm-timeline-list">
+                                          <div v-for="n in flowTimelineNodes(inst)"
+                                               :key="n.key"
+                                               class="alarm-timeline-node"
+                                               :class="[n.done ? 'node-done' : 'node-pending', `node-${n.color}`]">
+                                            <span class="node-dot"></span>
+                                            <div class="node-content">
+                                              <div class="node-head">
+                                                <span class="node-label">{{ n.label }}</span>
+                                                <span class="node-time">{{ n.at ? formatDateTime(n.at) : '—' }}</span>
+                                              </div>
+                                              <div class="node-extra" v-if="n.extra">{{ n.extra }}</div>
+                                            </div>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                </template>
+                                <tr v-if="!filteredInstances(c, rangeOfCode(c.code)).length">
+                                  <td colspan="5" class="hist-empty">
+                                    该告警项在{{ HIST_RANGES_V2.find(r => r.key === rangeOfCode(c.code))?.label }}内无记录
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -597,9 +628,12 @@
 
 <script setup>
 import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue'
-import { X, Edit2, RefreshCw, Loader2, Clock, Check, AlertTriangle, AlertOctagon } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
+import { X, Edit2, RefreshCw, Loader2, Clock, Check, AlertTriangle, AlertOctagon, FileClock, ExternalLink } from 'lucide-vue-next'
 import { api } from '../api'
 import NfTabs from './NfTabs.vue'
+
+const router = useRouter()
 
 const STATUS_LABELS = { online: '在线', offline: '离线', alert: '告警' }
 const ALARM_HIST_STATUS = { pending: '待处理', processing: '处理中', handled: '已处理' }
@@ -628,7 +662,6 @@ const ALARM_CODE_STATUS_LABELS = {
 const HIST_RANGES_V2 = [
   { key: '7d',  label: '近 7d',  hours: 24 * 7 },
   { key: '30d', label: '近 30d', hours: 24 * 30 },
-  { key: 'all', label: '全部',   hours: null },
 ]
 const _ALARM_STATUS_RANK_V2 = { triggered: 0, acknowledged: 1, processing: 2, recovered: 3, never: 4 }
 
@@ -660,7 +693,7 @@ const alarmRange = ref('all')
 // === 告警 tab v2 helper (2026-05-24) ===
 // 每行独立的时间窗 state (Map<code, range_key>)
 const perRowRange = ref(new Map())
-function rangeOfCode(code) { return perRowRange.value.get(code) || '30d' }
+function rangeOfCode(code) { return perRowRange.value.get(code) || '7d' }
 function setRangeForCode(code, key) {
   const m = new Map(perRowRange.value)
   m.set(code, key)
@@ -668,7 +701,133 @@ function setRangeForCode(code, key) {
 }
 
 function alarmCodeName(c) {
-  return c.name || `未知告警 #${c.code}`
+  return c.name || `未命名告警 #${c.code}`
+}
+
+// v2 (2026-05-24 修订): 状态判断 + 中文化标签
+function isActiveStatus(s) {
+  return s === 'triggered' || s === 'acknowledged' || s === 'processing'
+}
+function statusLabelV2(s) {
+  return {
+    triggered: '触发中',
+    acknowledged: '已确认',
+    processing: '处理中',
+    recovered: '已恢复',
+    resolved: '已解决',
+    closed: '已关闭',
+    ignored: '已忽略',
+    never: '正常',
+  }[s] || s
+}
+
+// v2: 行内时间线展开状态 (per alarm_id)
+const expandedTimelines = ref(new Set())
+function toggleTimeline(alarmId) {
+  if (!alarmId) return
+  const s = new Set(expandedTimelines.value)
+  if (s.has(alarmId)) s.delete(alarmId)
+  else s.add(alarmId)
+  expandedTimelines.value = s
+}
+function goAlarmDetail(alarmId) {
+  if (!alarmId) return
+  router.push(`/alarm-center/detail/${alarmId}`)
+}
+
+// v2: 时间线节点 helper - 按 Alarm 5 态状态机字段映射
+function flowTimelineNodes(inst) {
+  if (!inst) return []
+  const nodes = []
+  // 1) 触发
+  nodes.push({
+    key: 'triggered',
+    label: '触发',
+    at: inst.start,
+    extra: `累计 ${inst.alarm_times || 1} 次`,
+    done: true,
+    color: 'red',
+  })
+  // 2) 已确认 / 处理中
+  if (inst.handled_at) {
+    const isProcessing = inst.status === 'processing'
+    nodes.push({
+      key: isProcessing ? 'processing' : 'acknowledged',
+      label: isProcessing ? '处理中' : '已确认',
+      at: inst.handled_at,
+      extra: inst.handled_by_name ? `by ${inst.handled_by_name}` : '',
+      done: true,
+      color: 'orange',
+    })
+  } else {
+    nodes.push({
+      key: 'acknowledged', label: '已确认', at: null,
+      extra: '(待操作)', done: false, color: 'gray',
+    })
+  }
+  // 3) 设备恢复
+  if (inst.recovered_at) {
+    nodes.push({
+      key: 'recovered',
+      label: '设备恢复',
+      at: inst.recovered_at,
+      extra: inst.recovery_source ? `源: ${inst.recovery_source}` : '',
+      done: true,
+      color: 'green',
+    })
+  } else {
+    nodes.push({
+      key: 'recovered', label: '设备恢复', at: null,
+      extra: '', done: false, color: 'gray',
+    })
+  }
+  // 4) 已忽略 (特殊路径) 或 已关闭
+  if (inst.status === 'ignored') {
+    nodes.push({
+      key: 'ignored',
+      label: '已忽略',
+      at: inst.updated_at,
+      extra: inst.ignore_reason || '',
+      done: true,
+      color: 'gray',
+    })
+  } else if (inst.closed_at) {
+    nodes.push({
+      key: 'closed',
+      label: '已关闭',
+      at: inst.closed_at,
+      extra: inst.closed_by_name ? `by ${inst.closed_by_name}` : (inst.handle_note || ''),
+      done: true,
+      color: 'gray',
+    })
+  } else {
+    nodes.push({
+      key: 'closed', label: '已关闭', at: null,
+      extra: '', done: false, color: 'gray',
+    })
+  }
+  return nodes
+}
+
+function activeInstance(c) {
+  if (!c || !c.instances) return null
+  return c.instances.find(i => i.alarm_id === c.current_alarm_id) || c.instances[0] || null
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return '—'
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function instanceDurationMs(inst) {
+  if (!inst || !inst.start) return 0
+  const start = new Date(inst.start).getTime()
+  const endIso = inst.recovered_at || inst.closed_at
+  const end = endIso ? new Date(endIso).getTime() : Date.now()
+  return end - start
 }
 
 const sortedAlarmCodes = computed(() => {
@@ -684,40 +843,16 @@ const sortedAlarmCodes = computed(() => {
   return arr
 })
 
-const alarmActiveCount = computed(() => alarmSummary.value?.stats?.active || 0)
-
 function filteredInstances(c, rangeKey) {
   const insts = c.instances || []
   const range = HIST_RANGES_V2.find(r => r.key === rangeKey)
   if (!range || range.hours == null) return insts
   const since = Date.now() - range.hours * 3600 * 1000
   return insts.filter(inst => {
-    const ref = inst.end ? new Date(inst.end).getTime() : new Date(inst.start).getTime()
+    const refIso = inst.recovered_at || inst.closed_at || inst.start
+    const ref = new Date(refIso).getTime()
     return ref >= since
   })
-}
-
-function cumulativeDuration(instances) {
-  if (!instances || !instances.length) return '—'
-  let ms = 0
-  const now = Date.now()
-  for (const inst of instances) {
-    const s = new Date(inst.start).getTime()
-    const e = inst.end ? new Date(inst.end).getTime() : now
-    if (e > s) ms += (e - s)
-  }
-  return _formatMs(ms)
-}
-
-function averageInterval(instances) {
-  if (!instances || instances.length < 2) return '—'
-  const sorted = [...instances].sort((a, b) =>
-    new Date(a.start).getTime() - new Date(b.start).getTime()
-  )
-  const first = new Date(sorted[0].start).getTime()
-  const last = new Date(sorted[sorted.length - 1].start).getTime()
-  const ms = (last - first) / (sorted.length - 1)
-  return _formatMs(ms)
 }
 
 function _formatMs(ms) {
@@ -1818,143 +1953,297 @@ onBeforeUnmount(clearAllPolls)
 .inst-row.inst-head { background: var(--surface-2); font-weight: 600; color: var(--text-2); }
 .inst-row-pending { background: rgba(239, 68, 68, 0.04); }
 
-/* ==================== 告警 tab v2 (2026-05-24) ==================== */
+/* ==================== 告警 tab v2 (2026-05-24 修订版 + 排版优化 r3) ==================== */
 .alarm-tab-v2 { padding: 4px 0; }
 
-.alarm-stats-v2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+.alarm-row-list {
+  display: flex; flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  /* 不再用整体大卡, 每行自己是卡 */
 }
-.stat-card-v2 {
-  background: var(--card-bg, #fff);
+
+.alarm-row-v2 {
+  background: #fff;
   border: 1px solid var(--border, #e5e7eb);
   border-radius: 8px;
-  padding: 14px 18px;
-  text-align: left;
+  overflow: hidden;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: box-shadow 120ms;
 }
-.stat-card-v2.stat-card-active {
-  background: #fef2f2;
-  border-color: #fecaca;
-}
-.stat-card-v2.stat-card-active .stat-v2-num { color: #ef4444; }
-.stat-card-v2.stat-card-clean {
-  background: #f0fdf4;
-  border-color: #bbf7d0;
-}
-.stat-card-v2.stat-card-clean .stat-v2-num { color: #10b981; }
-.stat-card-v2.stat-card-mute { background: var(--surface, #f9fafb); }
-.stat-v2-num { font-size: 24px; font-weight: 700; line-height: 1.2; color: var(--text, #111827); }
-.stat-v2-lbl { font-size: 12px; color: var(--text-3, #6b7280); margin-top: 4px; }
-
-.alarm-row-list { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
-
-.alarm-row {
-  background: var(--card-bg, #fff);
-  border: 1px solid var(--border, #e5e7eb);
-  border-radius: 8px;
-  padding: 10px 12px 10px 14px;
-  border-left: 4px solid transparent;
-}
-.alarm-row-triggered    { background: #fef2f2; border-left-color: #ef4444; }
-.alarm-row-acknowledged { background: #fff7ed; border-left-color: #f59e0b; }
-.alarm-row-processing   { background: #fff7ed; border-left-color: #f59e0b; }
-.alarm-row-recovered    { background: #f9fafb; border-left-color: #9ca3af; }
-.alarm-row-never        { background: transparent; }
+.alarm-row-v2:hover { box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06); }
 
 .alarm-row-head {
-  display: flex; align-items: center; gap: 8px;
-  cursor: pointer; user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  cursor: pointer;
+  user-select: none;
+  background: #fff;
+  transition: background 120ms;
 }
-.ar-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-.dot-v2-triggered    { background: #ef4444; }
-.dot-v2-acknowledged { background: #f59e0b; }
-.dot-v2-processing   { background: #f59e0b; }
-.dot-v2-recovered    { background: #9ca3af; }
-.dot-v2-never        { background: transparent; border: 1px solid #d1d5db; }
-.ar-name { font-size: 14px; font-weight: 600; color: var(--text, #111827); }
-.ar-tag { font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 500; }
-.tag-v2-triggered    { background: #fee2e2; color: #b91c1c; }
-.tag-v2-acknowledged { background: #fed7aa; color: #9a3412; }
-.tag-v2-processing   { background: #fed7aa; color: #9a3412; }
-.tag-v2-recovered    { background: #e5e7eb; color: #4b5563; }
-.tag-v2-never        { background: #f3f4f6; color: #9ca3af; }
-.ar-spacer { flex: 1; }
-.ar-caret { color: var(--text-3, #9ca3af); font-size: 10px; }
+.alarm-row-head:hover { background: #fafafa; }
 
-.alarm-row-meta {
-  margin-top: 4px;
-  margin-left: 18px;
-  font-size: 12px; color: var(--text-3, #6b7280);
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+.alarm-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
-.ar-code { font-family: var(--font-num, ui-monospace, monospace); color: var(--text-3, #6b7280); }
-.ar-sep { color: var(--text-3, #d1d5db); }
-.ar-muted { color: #d1d5db; }
-.alarm-row-meta b { color: var(--text, #111827); font-weight: 600; }
+.alarm-dot.dot-red {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15);
+}
+.alarm-dot.dot-green { background: #22c55e; }
+
+.alarm-row-name {
+  font-size: 13px; font-weight: 500;
+  color: var(--text, #111827);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+.alarm-row-code {
+  font-size: 11px;
+  color: var(--text-3, #9ca3af);
+  font-family: var(--font-num, ui-monospace, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.alarm-row-spacer { flex: 1; }
+
+.alarm-status-label {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.alarm-status-label.label-red { color: #b91c1c; background: #fee2e2; }
+.alarm-status-label.label-gray { color: #6b7280; background: #f3f4f6; }
+.ar-caret { color: var(--text-3, #9ca3af); font-size: 10px; flex-shrink: 0; }
 
 .alarm-row-body {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--border, #e5e7eb);
+  padding: 12px 16px 16px;
+  background: #fff;
+  border-top: 1px solid var(--border-light, #f3f4f6);
 }
 
-.alarm-never-card {
-  background: var(--surface, #f9fafb);
-  border-radius: 6px;
-  padding: 14px 18px;
-  font-size: 13px;
-}
-.alarm-never-card .never-title { color: var(--text, #111827); font-weight: 600; margin-bottom: 8px; }
-.alarm-never-card .never-meta { color: var(--text-3, #6b7280); margin-top: 4px; }
-.alarm-never-card .never-meta b { color: var(--text, #111827); }
-
-.alarm-info-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+.alarm-info-block {
   margin-bottom: 12px;
 }
-.info-card {
-  background: var(--card-bg, #fff);
-  border: 1px solid var(--border, #e5e7eb);
+.alarm-info-block-quiet {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--surface, #f9fafb);
   border-radius: 6px;
-  padding: 10px 14px;
+  border: 1px solid var(--border-light, #f3f4f6);
 }
-.info-card-title { font-size: 12px; color: var(--text-3, #6b7280); margin-bottom: 6px; }
-.info-row { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; font-size: 13px; }
-.info-lbl { color: var(--text-3, #6b7280); }
-.info-val { color: var(--text, #111827); }
-.info-val.val-v2-triggered    { color: #ef4444; font-weight: 600; }
-.info-val.val-v2-acknowledged { color: #f59e0b; font-weight: 600; }
-.info-val.val-v2-processing   { color: #f59e0b; font-weight: 600; }
-.info-val.val-v2-recovered    { color: #4b5563; }
-.info-val.mono { font-family: var(--font-num, ui-monospace, monospace); font-size: 12px; }
 
-.alarm-hist-block { margin-top: 8px; }
+.alarm-info-grid-2col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 18px;
+  padding: 12px 14px;
+  background: var(--surface, #f9fafb);
+  border-radius: 6px;
+  border: 1px solid var(--border-light, #f3f4f6);
+}
+.alarm-info-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.alarm-info-cell-inline {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 10px;
+}
+.alarm-info-cell-inline .alarm-info-label { width: auto; flex-shrink: 0; }
+
+.alarm-info-label {
+  font-size: 11px;
+  color: var(--text-3, #6b7280);
+  line-height: 1.3;
+}
+.alarm-info-value {
+  font-size: 13px;
+  color: var(--text, #111827);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.alarm-info-value.mono { font-family: var(--font-num, ui-monospace, monospace); font-size: 12px; }
+.alarm-info-value b { font-weight: 600; }
+.alarm-info-value.alarm-desc {
+  color: var(--text-2, #4b5563);
+  font-size: 12px;
+  white-space: normal;
+}
+.alarm-info-value.status-active { color: #b91c1c; font-weight: 500; }
+
+.alarm-event-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-top: 8px;
+  background: var(--surface, #f9fafb);
+  border-radius: 6px;
+  border: 1px solid var(--border-light, #f3f4f6);
+}
+.alarm-event-row .alarm-info-label { font-size: 11px; }
+
+.alarm-event-id {
+  font-family: var(--font-num, ui-monospace, monospace);
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.alarm-icon-btn {
+  background: #fff;
+  border: 1px solid var(--border, #e5e7eb);
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--text-3, #6b7280);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  vertical-align: middle;
+}
+.alarm-icon-btn + .alarm-icon-btn { margin-left: 4px; }
+.alarm-icon-btn:hover {
+  background: var(--surface, #f3f4f6);
+  border-color: #d1d5db;
+  color: var(--text, #374151);
+}
+
+/* 时间线 */
+.alarm-timeline {
+  background: var(--surface, #f9fafb);
+  border: 1px solid var(--border-light, #f3f4f6);
+  border-radius: 6px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.alarm-timeline-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2, #374151);
+  margin-bottom: 12px;
+}
+.alarm-timeline-list { display: flex; flex-direction: column; gap: 14px; }
+.alarm-timeline-node {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  position: relative;
+  padding-left: 4px;
+}
+.alarm-timeline-node::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 18px;
+  bottom: -22px;
+  width: 2px;
+  background: #e5e7eb;
+}
+.alarm-timeline-node:last-child::before { display: none; }
+.alarm-timeline-node.node-pending::before { background: #f3f4f6; }
+
+.node-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 4px;
+  z-index: 1;
+  border: 2px solid #fff;
+  box-sizing: content-box;
+}
+.node-done.node-red .node-dot { background: #ef4444; }
+.node-done.node-orange .node-dot { background: #f97316; }
+.node-done.node-green .node-dot { background: #22c55e; }
+.node-done.node-gray .node-dot { background: #6b7280; }
+.node-pending .node-dot {
+  background: #fff;
+  border: 2px solid #d1d5db;
+}
+
+.node-content { flex: 1; min-width: 0; }
+.node-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.node-label { font-weight: 500; color: var(--text, #111827); font-size: 13px; }
+.node-pending .node-label { color: var(--text-3, #9ca3af); }
+.node-time {
+  font-size: 12px; color: var(--text-3, #6b7280);
+  font-family: var(--font-num, ui-monospace, monospace);
+}
+.node-extra { font-size: 12px; color: var(--text-3, #6b7280); margin-top: 4px; }
+
+.alarm-timeline-row td {
+  padding: 0 !important;
+  background: var(--surface, #fafbfc);
+  border-top: 0 !important;
+}
+.alarm-timeline-row .alarm-timeline-inline {
+  margin: 8px;
+  border-radius: 4px;
+}
+
+/* 最近记录表 */
+.alarm-hist-block { margin-top: 0; }
 .hist-header {
   display: flex; align-items: center; justify-content: space-between;
   margin-bottom: 6px;
 }
-.hist-title { font-size: 13px; font-weight: 600; color: var(--text, #111827); }
+.hist-title { font-size: 12px; font-weight: 600; color: var(--text-2, #4b5563); }
 .hist-range { display: flex; gap: 4px; }
 .hist-range-btn {
-  padding: 3px 10px; border: 1px solid var(--border, #d1d5db);
-  background: var(--card-bg, #fff); color: var(--text, #111827);
+  padding: 2px 8px; border: 1px solid var(--border, #d1d5db);
+  background: #fff; color: var(--text-2, #4b5563);
   border-radius: 3px; font-size: 11px; cursor: pointer;
+  line-height: 1.4;
 }
 .hist-range-btn:hover:not(.active) { background: var(--surface, #f9fafb); }
 .hist-range-btn.active { background: var(--primary, #3b82f6); color: #fff; border-color: var(--primary, #3b82f6); }
 
-.hist-tbl-wrap { max-height: 240px; overflow: auto; border: 1px solid var(--border, #e5e7eb); border-radius: 4px; }
-.hist-tbl { width: 100%; border-collapse: collapse; font-size: 12px; background: #fff; }
+.hist-tbl-wrap {
+  max-height: 280px; overflow: auto;
+  border: 1px solid var(--border, #e5e7eb); border-radius: 4px;
+  background: #fff;
+}
+.hist-tbl { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; background: #fff; }
 .hist-tbl thead { position: sticky; top: 0; background: var(--surface, #f9fafb); z-index: 1; }
-.hist-tbl th, .hist-tbl td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border-light, #f3f4f6); }
+.hist-tbl th, .hist-tbl td {
+  padding: 5px 8px; text-align: left;
+  border-bottom: 1px solid var(--border-light, #f3f4f6);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .hist-tbl th { font-weight: 600; color: var(--text-3, #6b7280); font-size: 11px; }
-.hist-tbl td.mono { font-family: var(--font-num, ui-monospace, monospace); }
-.hist-tbl tr.row-ongoing { background: #fef2f2; }
-.hist-tbl tr.row-ongoing td { color: #b91c1c; font-weight: 500; }
-.hist-empty { text-align: center; color: var(--text-3, #9ca3af); padding: 24px 0 !important; }
+.hist-tbl td.mono { font-family: var(--font-num, ui-monospace, monospace); font-size: 11px; }
+.hist-tbl tr.row-ongoing td { color: #b91c1c; }
+.hist-tbl .th-actions, .hist-tbl .td-actions {
+  text-align: right; white-space: nowrap;
+}
+.hist-tbl .td-actions .alarm-icon-btn { padding: 1px 4px; }
+.hist-empty { text-align: center; color: var(--text-3, #9ca3af); padding: 20px 0 !important; white-space: normal !important; }
+
 .status-pill {
   display: inline-block; padding: 1px 8px; border-radius: 10px;
   font-size: 10px; font-weight: 500;
@@ -1962,8 +2251,10 @@ onBeforeUnmount(clearAllPolls)
 .pill-v2-triggered    { background: #fee2e2; color: #b91c1c; }
 .pill-v2-acknowledged { background: #fed7aa; color: #9a3412; }
 .pill-v2-processing   { background: #fed7aa; color: #9a3412; }
-.pill-v2-recovered    { background: #e5e7eb; color: #4b5563; }
-.pill-v2-never        { background: #f3f4f6; color: #9ca3af; }
+.pill-v2-recovered    { background: #dcfce7; color: #166534; }
+.pill-v2-resolved     { background: #dcfce7; color: #166534; }
+.pill-v2-closed       { background: #e5e7eb; color: #4b5563; }
+.pill-v2-ignored      { background: #f3f4f6; color: #9ca3af; }
 .inst-status-pending { color: #dc2626; font-weight: 500; }
 .inst-status-processing { color: #d97706; font-weight: 500; }
 .inst-status-handled { color: var(--text-3); }

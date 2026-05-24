@@ -379,6 +379,20 @@ def device_alarm_summary(did):
     alarms_all = Alarm.query.filter_by(device_id=did)\
         .order_by(Alarm.created_at.desc()).all()
 
+    # 2.5) v2 (2026-05-24): 批量预加载 handled_by/closed_by 对应 User,
+    # 用于 instances[].handled_by_name / closed_by_name
+    user_ids = set()
+    for _a in alarms_all:
+        if _a.handled_by:
+            user_ids.add(_a.handled_by)
+        if _a.closed_by:
+            user_ids.add(_a.closed_by)
+    user_map = {}
+    if user_ids:
+        from app.models.user import User as _User
+        for u in _User.query.filter(_User.id.in_(user_ids)).all():
+            user_map[u.id] = u
+
     # 3) alarm_events 事件点 — 按 since 过滤
     events_q = AlarmEvent.query.filter(AlarmEvent.device_id == did)
     if since_dt is not None:
@@ -393,8 +407,10 @@ def device_alarm_summary(did):
     for e in events_all:
         by_code_events.setdefault(e.alarm_code, []).append(e)
 
-    # 5) 合并组装 — 以驱动字典为骨架, 加上字典外的"野"告警码 (驱动迭代过的历史码)
-    all_codes = set(code_dict_map.keys()) | set(by_code_instances.keys())
+    # 5) 合并组装 — v2 (2026-05-24): 严格锚到驱动字典, 字典外的"野"告警实例
+    #    不再混入设备视角 (历史 stray 数据如 driver_version_id=NULL 的旧告警通过
+    #    告警中心仍可见, 仅设备详情抽屉隐藏)
+    all_codes = set(code_dict_map.keys())
 
     stats_active = 0
     stats_in_range_total_times = 0
@@ -464,6 +480,21 @@ def device_alarm_summary(did):
                     'handled_by': a.handled_by,
                     'handled_at': a.handled_at.isoformat() if a.handled_at else None,
                     'updated_at': a.updated_at.isoformat() if a.updated_at else None,
+                    # v2 新增 8 字段 (2026-05-24 抽屉告警 tab 重设计)
+                    'handled_by_name': (
+                        (user_map[a.handled_by].realname or user_map[a.handled_by].account)
+                        if (a.handled_by and a.handled_by in user_map) else None
+                    ),
+                    'recovered_at': a.recovered_at.isoformat() if a.recovered_at else None,
+                    'recovery_source': a.recovery_source,
+                    'closed_at': a.closed_at.isoformat() if a.closed_at else None,
+                    'closed_by': a.closed_by,
+                    'closed_by_name': (
+                        (user_map[a.closed_by].realname or user_map[a.closed_by].account)
+                        if (a.closed_by and a.closed_by in user_map) else None
+                    ),
+                    'handle_note': a.handle_note,
+                    'ignore_reason': a.ignore_reason,
                 }
                 for a in instances_in_range
             ],

@@ -3326,3 +3326,95 @@ scripts/smoke_alarm_summary_v2.py 3/3 通过 (stats.last_24h_times + description
 - plan: docs/superpowers/plans/2026-05-24-device-alarm-tab-redesign.md
 - 上游 G-031.2 (5/21) 管理员视角告警全景 endpoint
 - 上游 b63491a..79f8932 设备中心列表 / 实时遥测真实数据接入
+
+
+
+## 2026-05-24 (晚) — 设备详情抽屉「告警」tab v2 重设计 (v2 修订版) + 排版优化
+
+### 背景
+
+5/24 上午刚交付的告警 tab v1 用户实际试用后给出 6 点反馈:
+1. 顶部 2 卡 stats (当前活跃 / 近 24h 触发次数) 信息密度太低, 删掉
+2. 行内时间窗 [7d|30d|全部] 三档冗余, 30d 已够大
+3. "持续 2d 5h" 紧凑摘要不直观, 缺乏事件 ID 锚点
+4. 缺少与告警中心的"事件 ID / 处理流程"联动
+5. 列表里出现驱动字典外的"野"告警码 ("2" / "10"), 用户认为"不应该出现"
+6. 状态指示不够直观, 要求红/绿圆点
+
+### Part A — 后端 alarm-summary scope 收紧 + instance 字段扩展
+
+**app/routes/alarms.py:device_alarm_summary**
+
+1. **scope 修复 (1 行)**: `all_codes = set(code_dict_map.keys())` (旧: 与 `by_code_instances.keys()` 并集),
+   字典外的"野"告警实例 (如 driver_version_id=NULL 的历史 stray) 不再混入设备视角.
+   告警中心仍可见, 仅设备详情抽屉隐藏. 不动 alarm 表数据.
+
+2. **批量预加载 user_map**: 一次性 `User.query.filter(User.id.in_({handled_by, closed_by ...}))`,
+   避免 N+1.
+
+3. **instances[] 新增 8 字段** (v0.6 5 态状态机数据透传):
+   - handled_by_name (join users.realname or .account)
+   - recovered_at / recovery_source
+   - closed_at / closed_by / closed_by_name
+   - handle_note / ignore_reason
+
+### Part B — 前端告警 tab 重设计
+
+**frontend/src/components/DeviceDetailDrawer.vue** 告警 tab 完全重写.
+
+**视觉/交互简化:**
+- 删除顶部 2 张 stats 卡 (`alarm-stats-v2`/`alarmActiveCount` 等全部移除)
+- 左侧 8px 红/绿圆点 (active = 红 + glow shadow / 正常 = 绿) 替代 4 种状态色卡背景
+- 中文化状态: triggered→触发中, recovered→已恢复, never→正常
+- 行内时间窗 segmented 删 'all' 档, 仅保留 [近 7d | 近 30d], 默认 7d
+- 删除"累计持续 / 平均间隔"卡 + 对应 cumulativeDuration/averageInterval helpers
+
+**新增展开面板 4 区块:**
+- 活跃面板 4 字段 2×2 网格 (当前状态 / 触发时间 / 持续时间 / 累计触发次数)
+- 事件ID 区: `#33` + [📋 FileClock 流程时间线] + [→ ExternalLink 打开告警详情]
+- 行内时间线 (默认收起, 点 📋 展开): 4 节点 (触发 / 已确认 / 设备恢复 / 已关闭),
+  实心彩色 = 已发生, 空心灰 = 未发生
+- 最近记录表 5 列: 事件ID / 触发时间 / 持续 / 流程 / 操作 (每行末尾 2 图标按钮独立展开 per-row 时间线)
+
+**时间线节点映射** (按 Alarm 5 态状态机字段):
+| 节点 | 出现条件 | 字段 |
+|-----|---------|------|
+| 触发 | 总是 | created_at + alarm_times |
+| 已确认 / 处理中 | handled_at 非空 | handled_at + handled_by_name |
+| 设备恢复 | recovered_at 非空 | recovered_at + recovery_source |
+| 已关闭 / 已忽略 | closed_at 或 status='ignored' | closed_at/_by_name + handle_note 或 ignore_reason |
+
+**跳转告警中心:**
+`router.push('/alarm-center/detail/' + alarmId)` (路由已存在 G-031.2)
+
+**排版优化 (用户反馈"撑满抽屉宽度不舒服"):**
+- 列表外层去掉整体大白卡, 每行改为独立白卡 (border + radius 8px + shadow + hover 阴影加深)
+- 行与行 gap 10px, 卡片"浮起来"感
+- 行高 padding 14px×16px (恢复原始舒适高度, 不再 squish 到 10px)
+- 展开 body 白底, 顶部分割线; 内部信息块淡灰背景 + 浅边框, 形成"白卡+灰块"视觉层级
+- 表格 table-layout: fixed + colgroup 固定列宽 (64/—/64/72/72)
+
+### 共享
+
+DeviceDetailDrawer.vue 仍同时服务 /devices (admin) + /device-center/list (user readonly),
+改一处两边生效. 告警 tab 不涉及编辑, readonly prop 不影响其行为.
+
+### smoke
+
+scripts/smoke_alarm_summary_v3.py 4/4 通过:
+1. codes 严格锚到字典 (野告警 X/Y 已过滤)
+2. instances[] 含 8 新字段
+3. handled_by_name / closed_by_name 正确 join users
+4. 字典外 instance 完全隔离
+
+### 部署
+
+热部署: docker cp app/routes/alarms.py + dist/ → docker kill --signal=HUP netflex-app.
+**需要 make deploy 全量 rebuild 才能永久化** (当前在 r-w 层, docker compose down 会丢).
+
+### 关联
+
+- spec: docs/plans/2026-05-24-device-alarm-tab-redesign-v2-spec.md
+- plan: docs/plans/2026-05-24-device-alarm-tab-v2-plan.md
+- 上游 v1 (5/24 上午) 936db94 feat(device-center): 设备列表 tabs 重构 + 详情抽屉告警 tab v2
+- 告警中心详情路由: /alarm-center/detail/:id (frontend/src/router/index.js:70)
