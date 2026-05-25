@@ -437,12 +437,14 @@
                 <NfSelect v-model="personnelForm.gender" :options="genderOptions" />
               </div>
               <div class="form-row">
-                <label>所属部门</label>
+                <label>所属部门 <span class="req">*</span></label>
                 <!-- 无论新建还是编辑都只读:
                      - 新建: 用户从树里某个部门进来的, 自动挂到该部门即可
-                     - 编辑: 迁部门请走 ⇄ 转移按钮 (带两步确认防误操作) -->
-                <div class="ctrl ctrl-input readonly-dept">
-                  {{ drawerDeptName || '未分配' }}
+                     - 编辑: 迁部门请走 ⇄ 转移按钮 (带两步确认防误操作)
+                     2026-05-25 部门必填: 必须在左侧树先选择一个部门再点新建人员 -->
+                <div class="ctrl ctrl-input readonly-dept"
+                     :class="{ 'input-error': !personnelDrawer.editing && !personnelForm.department_id }">
+                  {{ drawerDeptName || '未选择部门' }}
                   <span class="muted sm dept-hint">
                     {{ personnelDrawer.editing ? '改部门请用表格里的 ⇄ 转移' : '将挂到当前选中部门' }}
                   </span>
@@ -664,9 +666,10 @@ async function confirmDelete(url) {
       await loadTree()
       return
     }
-    if (status === 409 && data.reason === 'has_personnel' && data.options) {
+    if (status === 409) {
+      // has_children / has_personnel: dialog 保留显示错误, 不再带 detach 选项 (2026-05-25 部门必填)
       deleteDialog.message = data.error
-      deleteDialog.options = data.options
+      deleteDialog.options = data.options || null
       return
     }
     showToast(data.error || '删除失败', 'error')
@@ -863,6 +866,10 @@ function validateEmailStr(v) {
 
 async function savePersonnel() {
   if (!personnelForm.name.trim()) { personnelFormError.value = '姓名不能为空'; return }
+  // 2026-05-25 部门必填 (新建模式才校验; 编辑模式部门变更走 ⇄ 转移按钮)
+  if (!personnelDrawer.editing && !personnelForm.department_id) {
+    personnelFormError.value = '请先在左侧树中选择一个部门再新建人员'; return
+  }
   const phoneErr = validatePhoneStr(personnelForm.phone)
   if (phoneErr) { personnelFormError.value = phoneErr; return }
   const emailErr = validateEmailStr(personnelForm.email)
@@ -876,7 +883,7 @@ async function savePersonnel() {
     }
     // 编辑时不带 department_id, 避免误转移. 部门变更走专门的 ⇄ 转移按钮 (带确认)
     if (!personnelDrawer.editing) {
-      body.department_id = personnelForm.department_id || null
+      body.department_id = personnelForm.department_id
     }
     if (personnelDrawer.editing) {
       await api.put(`/api/personnel/${personnelDrawer.editing.id}`, body)

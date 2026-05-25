@@ -163,8 +163,9 @@ def update_department(did):
 def delete_department(did):
     """删除部门。
     - 存在子部门 → 拒绝 (需先处理子部门)
-    - 存在人员 → 拒绝 + 返回人员数量 + 建议的两个选项 (前端展示选择)
-    - 支持 query ?on_personnel=detach → 先把人员 department_id 置空再删
+    - 存在人员 → 拒绝 (必须先把人员迁移到其它部门)
+    2026-05-25: 由于 personnel.department_id 已强制必填 (组织构建唯一数据源),
+    detach 到"未分配"的选项已废弃, 用户必须手动迁移人员.
     """
     dep = _require_active(did)
     if not dep:
@@ -180,28 +181,16 @@ def delete_department(did):
             'children_count': child_cnt,
         }), 409
 
-    # 人员检查
+    # 人员检查 (NOT NULL → 必须先迁移, 不再支持 detach)
     p_cnt = Personnel.query.filter_by(department_id=did).filter(
         Personnel.deleted_at.is_(None)).count()
     if p_cnt > 0:
-        action = (request.args.get('on_personnel') or '').lower()
-        if action == 'detach':
-            # 人员 department_id 置空 (移到"未分配")
-            Personnel.query.filter_by(department_id=did).update({'department_id': None})
-        else:
-            return jsonify({
-                'error': f'部门下有 {p_cnt} 名人员, 无法直接删除',
-                'reason': 'has_personnel',
-                'personnel_count': p_cnt,
-                'options': [
-                    {'action': 'detach',
-                     'label': f'将 {p_cnt} 名人员解绑为"未分配"状态, 然后删除部门',
-                     'url': f'/api/departments/{did}?on_personnel=detach'},
-                    {'action': 'manual',
-                     'label': '取消, 手动把人员迁移到其它部门后再删除'},
-                ],
-            }), 409
+        return jsonify({
+            'error': f'部门下有 {p_cnt} 名人员, 请先用 ⇄ 转移把人员迁到其它部门后再删除',
+            'reason': 'has_personnel',
+            'personnel_count': p_cnt,
+        }), 409
 
     dep.deleted_at = db.func.now()
     db.session.commit()
-    return jsonify({'ok': True, 'detached_personnel': p_cnt if p_cnt > 0 else 0})
+    return jsonify({'ok': True})

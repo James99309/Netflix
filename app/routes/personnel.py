@@ -71,6 +71,19 @@ def _validate_indoor_floor(floor_id, indoor):
     return None
 
 
+# 2026-05-25 重构: 部门必填 + 与人员 project 一致 (组织构建唯一数据源)
+def _validate_department(department_id, project_id=None):
+    if department_id in (None, '', 0):
+        return ('department_id is required', 400)
+    from app.models.org import Department
+    dep = Department.query.filter_by(id=int(department_id)).filter(Department.deleted_at.is_(None)).first()
+    if not dep:
+        return (f'Department {department_id} not found', 404)
+    if project_id is not None and dep.project_id != project_id:
+        return ('Department does not belong to the same project as personnel', 400)
+    return None
+
+
 @bp.route('/api/personnel', methods=['GET'])
 def list_personnel():
     q = Personnel.query.filter(Personnel.deleted_at.is_(None))
@@ -110,6 +123,9 @@ def create_personnel():
     if not pid:
         anchor = Project.query.filter(Project.deleted_at.is_(None)).order_by(Project.id.asc()).first()
         pid = anchor.id if anchor else None
+    err = _validate_department(data.get('department_id'), project_id=pid)
+    if err:
+        return jsonify({'error': err[0]}), err[1]
 
     p = Personnel(
         name=data['name'],
@@ -149,6 +165,10 @@ def create_personnel():
 def update_personnel(pid):
     p = Personnel.query.filter_by(id=pid).filter(Personnel.deleted_at.is_(None)).first_or_404()
     data = request.get_json()
+    if 'department_id' in data:
+        err = _validate_department(data.get('department_id'), project_id=p.project_id)
+        if err:
+            return jsonify({'error': err[0]}), err[1]
     for key in (
         'name', 'nickname', 'avatar', 'department_id', 'title',
         'location_desc',

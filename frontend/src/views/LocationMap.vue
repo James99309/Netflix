@@ -1,0 +1,818 @@
+<!--
+  LocationMap.vue — 定位地图 (2026-05-24 重构: 原 PersonnelLocations + MapView 合并重写)
+  浅色 3D AMap + 区域 Polygon + 区域 marker 立体光晕 + 中键旋转 + 屏幕空间命中
+  双击 polygon 入室内楼层模式 (inline, 不跳转)
+  数据源: /api/areas?project_id=X (含 floors/bounds) + /api/overview/areas/X (含 alarm_severity)
+-->
+<template>
+  <PageLayout>
+    <template #top>
+      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '定位地图' }]" />
+      <div class="page-head">
+        <p class="tip">查看当前项目已配置的区域分布。双击区域可进入室内楼层平面图。</p>
+      </div>
+    </template>
+
+    <div class="map-wrap">
+      <div ref="mapEl" class="map-container"></div>
+
+      <!-- 室内态雾覆盖 (盖住外部地图) -->
+      <div ref="mapFogEl" class="map-fog" :class="{ visible: indoorMode }"></div>
+
+      <!-- 室内楼层边界 / 平面图 / 室内标记层 -->
+      <div ref="floorBoundaryEl" class="floor-boundary"
+           :class="{ visible: boundaryVisible, 'has-polygon': boundaryHasPolygon }"></div>
+      <div ref="floorPlanOverlayEl" class="floor-plan-overlay"
+           :class="{ visible: floorPlanVisible, 'has-polygon': floorPlanHasPolygon }"></div>
+      <div ref="indoorMarkerLayerEl" class="indoor-marker-layer"></div>
+
+      <!-- 室内指示器 + 退出按钮 -->
+      <div v-if="indoorMode" class="indoor-indicator">
+        <span class="indoor-name">{{ indoorBuildingName }}</span>
+        <span class="indoor-floor">{{ indoorFloorLabel }}</span>
+        <button class="exit-indoor-btn" @click="exitIndoorManual">退出室内</button>
+      </div>
+
+      <div v-if="mapLoading" class="map-state">加载中…</div>
+      <div v-else-if="!mapLoading && !areas.length" class="map-state">该项目暂无区域</div>
+    </div>
+  </PageLayout>
+</template>
+
+<script setup>
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { useRoute } from 'vue-router'
+import PageLayout from '../components/PageLayout.vue'
+import NfBreadcrumb from '../components/NfBreadcrumb.vue'
+import { api } from '../api'
+import { useProjectStore } from '../stores/project'
+
+const route = useRoute()
+const projectStore = useProjectStore()
+const projectId = computed(() =>
+  Number(route.query.project_id) || projectStore.currentProjectId || null
+)
+
+// ===== AMap state =====
+const mapEl = ref(null)
+const mapFogEl = ref(null)
+const floorBoundaryEl = ref(null)
+const floorPlanOverlayEl = ref(null)
+const indoorMarkerLayerEl = ref(null)
+let map = null
+const polygons = []
+const markers = []
+let hoveredPoly = null
+let mapHandlersInstalled = false
+
+// T4c v2: 区域基准层图纸叠加 (AMap.ImageLayer, 3D 透视自动)
+//   存放: { areaId → { layer: AMap.ImageLayer, imgUrl: blob URL } } 用于清理
+const groundImages = new globalThis.Map()
+
+// ===== Area data =====
+const areas = ref([])
+const _cachedAreas = ref([])  // 含 floors / bounds / layerTransform, 室内模式用
+const buildings = ref([])
+const mapLoading = ref(false)
+const selectedAreaId = ref(null)
+
+// ===== Indoor state =====
+const INDOOR_ZOOM = 19
+const indoorMode = ref(false)
+const floorPlanVisible = ref(false)
+const floorPlanHasPolygon = ref(false)
+const boundaryVisible = ref(false)
+const boundaryHasPolygon = ref(false)
+const indoorBuildingName = ref('')
+const indoorFloorLabel = ref('')
+let activeBuilding = null
+let _outdoorBldg = null
+let _savedPitch = null
+
+// ===== Severity color =====
+const SEVERITY_STYLE = {
+  critical: { fillColor: '#ef4444', strokeColor: '#dc2626', opacity: 0.45 },
+  high:     { fillColor: '#f59e0b', strokeColor: '#d97706', opacity: 0.40 },
+  medium:   { fillColor: '#eab308', strokeColor: '#ca8a04', opacity: 0.35 },
+  low:      { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.30 },
+  normal:   { fillColor: '#06b6d4', strokeColor: '#0891b2', opacity: 0.25 },
+}
+
+// ===== Area select / highlight =====
+function selectArea(a) {
+  if (!a || !a.id) return
+  if (selectedAreaId.value === a.id) {
+    clearAreaSelection()
+    return
+  }
+  selectedAreaId.value = a.id
+  _refreshAreaHighlight()
+}
+function clearAreaSelection() {
+  if (!selectedAreaId.value) return
+  selectedAreaId.value = null
+  _refreshAreaHighlight()
+}
+function _refreshAreaHighlight() {
+  for (const p of polygons) {
+    if (!p?._areaRef) continue
+    if (p._areaRef.id === selectedAreaId.value) {
+      try {
+        p.setOptions({
+          strokeColor: '#06b6d4',
+          strokeWeight: 5,
+          strokeOpacity: 1,
+          fillOpacity: Math.min(0.75, (p._origStyle.fillOpacity || 0.3) + 0.35),
+        })
+      } catch (_) {}
+    } else {
+      try { p.setOptions(p._origStyle) } catch (_) {}
+    }
+  }
+}
+
+// ===== Screen-space hit test =====
+function _projectPath(lnglatPath) {
+  if (!map || !window.AMap || !Array.isArray(lnglatPath)) return null
+  const out = []
+  for (const pt of lnglatPath) {
+    const lng = Array.isArray(pt) ? pt[0] : pt?.lng ?? pt?.[0]
+    const lat = Array.isArray(pt) ? pt[1] : pt?.lat ?? pt?.[1]
+    if (typeof lng !== 'number' || typeof lat !== 'number') return null
+    let pix
+    try { pix = map.lngLatToContainer(new window.AMap.LngLat(lng, lat)) } catch (_) { return null }
+    if (!pix || typeof pix.x !== 'number' || typeof pix.y !== 'number') return null
+    out.push({ x: pix.x, y: pix.y })
+  }
+  return out.length >= 3 ? out : null
+}
+function _pixInScreenPath(px, py, path) {
+  if (!Array.isArray(path) || path.length < 3) return false
+  let inside = false
+  const n = path.length
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = path[i].x, yi = path[i].y, xj = path[j].x, yj = path[j].y
+    const intersect = ((yi > py) !== (yj > py)) &&
+                      (px < ((xj - xi) * (py - yi)) / (yj - yi) + xi)
+    if (intersect) inside = !inside
+  }
+  return inside
+}
+function _findPolyAtPixel(px, py) {
+  const cache = new globalThis.Map()
+  for (const p of polygons) {
+    const lnglatPath = p?._areaRef?.boundary_polygon
+    if (!lnglatPath) continue
+    let screenPath = cache.get(p)
+    if (!screenPath) {
+      screenPath = _projectPath(lnglatPath)
+      if (screenPath) cache.set(p, screenPath)
+    }
+    if (screenPath && _pixInScreenPath(px, py, screenPath)) return p
+  }
+  return null
+}
+function _applyHoverStyle(poly) {
+  if (!poly || !poly._origStyle) return
+  if (selectedAreaId.value === poly._areaRef?.id) return
+  try {
+    poly.setOptions({
+      strokeColor: '#67e8f9',
+      strokeWeight: 4,
+      strokeOpacity: 1,
+      fillOpacity: Math.min(0.65, (poly._origStyle.fillOpacity || 0.3) + 0.2),
+    })
+  } catch (_) {}
+}
+function _restorePolyStyle(poly) {
+  if (!poly || !poly._origStyle) return
+  if (selectedAreaId.value === poly._areaRef?.id) return
+  try { poly.setOptions(poly._origStyle) } catch (_) {}
+}
+
+// ===== Middle-mouse rotate =====
+function _setupMiddleMouseRotate() {
+  if (!mapEl.value || !map) return
+  let dragging = false
+  let sX = 0, sY = 0, sRot = 0, sPitch = 50
+
+  mapEl.value.addEventListener('mousedown', (e) => {
+    if (e.button !== 1) return
+    e.preventDefault()
+    dragging = true
+    sX = e.clientX; sY = e.clientY
+    try { sRot = map.getRotation ? map.getRotation() : 0 } catch (_) { sRot = 0 }
+    try { sPitch = map.getPitch ? map.getPitch() : 50 } catch (_) { sPitch = 50 }
+  })
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return
+    e.preventDefault()
+    const dx = e.clientX - sX
+    const dy = e.clientY - sY
+    try { map.setRotation && map.setRotation(sRot - dx * 0.5) } catch (_) {}
+    try { map.setPitch && map.setPitch(Math.max(0, Math.min(83, sPitch - dy * 0.3))) } catch (_) {}
+  })
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 1) dragging = false
+  })
+  mapEl.value.addEventListener('contextmenu', (e) => e.preventDefault())
+}
+
+// ===== Map event handlers =====
+function _installMapHandlers() {
+  if (!map || mapHandlersInstalled) return
+  mapHandlersInstalled = true
+
+  map.on('mousemove', (e) => {
+    if (!mapEl.value) return
+    const px = e?.pixel?.x, py = e?.pixel?.y
+    if (px == null) return
+    const poly = _findPolyAtPixel(px, py)
+    if (poly === hoveredPoly) return
+    if (hoveredPoly) _restorePolyStyle(hoveredPoly)
+    if (poly) _applyHoverStyle(poly)
+    hoveredPoly = poly
+    mapEl.value.style.cursor = poly ? 'pointer' : ''
+  })
+
+  map.on('click', (e) => {
+    const px = e?.pixel?.x, py = e?.pixel?.y
+    if (px == null) return
+    const poly = _findPolyAtPixel(px, py)
+    if (!poly) return
+    const a = poly._areaRef
+    if (poly._clickTimer) clearTimeout(poly._clickTimer)
+    poly._clickTimer = setTimeout(() => {
+      poly._clickTimer = null
+      selectArea(a)
+    }, 250)
+  })
+
+  map.on('dblclick', (e) => {
+    const px = e?.pixel?.x, py = e?.pixel?.y
+    if (px == null) return
+    const poly = _findPolyAtPixel(px, py)
+    if (!poly) return
+    if (poly._clickTimer) { clearTimeout(poly._clickTimer); poly._clickTimer = null }
+    enterIndoorViaPolygon(poly._areaRef)
+  })
+
+  _setupMiddleMouseRotate()
+}
+
+// ===== AMap init =====
+function initMap() {
+  // NOTE (memory feedback_lucide_map_shadow): 不能 import { Map } from 'lucide-vue-next', 用 globalThis.Map
+  if (!mapEl.value || map) return
+  map = new window.AMap.Map(mapEl.value, {
+    viewMode: '3D',
+    pitch: 30,           // 5/24 调: 50→30, 让地平线推远, 天空带变窄 (AMap 3D 模式天空无法关闭)
+    pitchEnable: false,
+    rotateEnable: false,
+    dragEnable: true,
+    zoomEnable: true,
+    keyboardEnable: true,
+    doubleClickZoom: false,
+    zoom: 17,            // 5/24 调: 16→17, 拉近视角, 进一步压缩天空可见区
+    zooms: [15, 20],     // 5/24 加: 限制 zoom out, 防止 zoom 缩小后天空大面积暴露
+    center: [121.473701, 31.230416],
+    mapStyle: 'amap://styles/light',
+    skyColor: '#f0f4f8',  // 跟 .map-wrap 浅灰背景同色, 残余天空视觉融合
+  })
+  _installMapHandlers()
+
+  map.on('complete', () => {
+    map.on('mapmove', syncOverlays)
+    map.on('zoomchange', syncOverlays)
+    map.on('pitchchange', syncOverlays)
+    map.on('zoomend', checkIndoorState)
+    map.on('moveend', checkIndoorState)
+  })
+}
+
+async function initMapWhenReady() {
+  for (let i = 0; i < 50; i++) {
+    if (window.AMap && window.AMap.Map) break
+    await new Promise(r => setTimeout(r, 100))
+  }
+  if (!window.AMap || !window.AMap.Map) {
+    console.error('AMap SDK 加载失败')
+    return
+  }
+  initMap()
+  await loadAreas()
+  drawAreas(true)
+}
+
+// ===== T4c v4: 区域基准层图纸 (Canvas 按 boundary_polygon 裁切 + 旋转 → AMap.ImageLayer) =====
+async function clipImageByPolygon(srcUrl, imgW, imgH, polygonGeo, lt) {
+  const rotate = Number(lt?.rotate) || 0
+  const hasPoly = Array.isArray(polygonGeo) && polygonGeo.length >= 3
+  if (!hasPoly && !rotate) return srcUrl
+  const img = new Image()
+  await new Promise((res) => { img.onload = res; img.onerror = res; img.src = srcUrl })
+  const canvas = document.createElement('canvas')
+  canvas.width = imgW; canvas.height = imgH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return srcUrl
+  const swLng = lt.sw[0], swLat = lt.sw[1]
+  const neLng = lt.ne[0], neLat = lt.ne[1]
+  const dLng = (neLng - swLng) || 1
+  const dLat = (neLat - swLat) || 1
+
+  if (hasPoly) {
+    ctx.beginPath()
+    polygonGeo.forEach((pt, i) => {
+      const lng = Array.isArray(pt) ? pt[0] : pt.lng
+      const lat = Array.isArray(pt) ? pt[1] : pt.lat
+      const px = (lng - swLng) / dLng * imgW
+      const py = (neLat - lat) / dLat * imgH
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
+    })
+    ctx.closePath()
+    ctx.clip()
+  }
+
+  ctx.save()
+  ctx.translate(imgW / 2, imgH / 2)
+  ctx.rotate(rotate * Math.PI / 180)
+  ctx.translate(-imgW / 2, -imgH / 2)
+  ctx.drawImage(img, 0, 0, imgW, imgH)
+  ctx.restore()
+
+  return await new Promise(resolve => {
+    canvas.toBlob(blob => resolve(blob ? URL.createObjectURL(blob) : srcUrl), 'image/png')
+  })
+}
+
+async function loadAreaOverlays() {
+  if (!map || !window.AMap || !projectId.value) return
+  const Ctor = window.AMap.ImageLayer
+  if (!Ctor) {
+    console.warn('[LocationMap] AMap.ImageLayer 不可用')
+    return
+  }
+  const list = _cachedAreas.value
+  if (!Array.isArray(list) || list.length === 0) return
+
+  const token = localStorage.getItem('netflex_token')
+  let added = 0
+  for (const area of list) {
+    if (groundImages.has(area.id)) continue
+    const lt = area.layerTransform
+    if (!Array.isArray(lt?.sw) || !Array.isArray(lt?.ne)) continue
+    const floors = area.floors || []
+    if (!floors.length) continue
+    const sorted = [...floors].sort((a, b) => (a.floor_num ?? 999) - (b.floor_num ?? 999))
+    const basis = sorted.find(f => f.is_basis) || sorted.find(f => f.floor_num === 1) || sorted[0]
+    if (!basis) continue
+    try {
+      const resp = await fetch(`/api/floors/${basis.id}/image`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      })
+      if (!resp.ok) { console.warn('[LocationMap] 拉图纸失败', basis.id, resp.status); continue }
+      const blob = await resp.blob()
+      const rawUrl = URL.createObjectURL(blob)
+      const _img = new Image()
+      await new Promise(res => { _img.onload = res; _img.onerror = res; _img.src = rawUrl })
+      const imgW = _img.naturalWidth || basis.image_width || 1000
+      const imgH = _img.naturalHeight || basis.image_height || 1000
+      const polyGeo = area.boundary_polygon || area.boundaryPolygon || []
+      const clippedUrl = await clipImageByPolygon(rawUrl, imgW, imgH, polyGeo, lt)
+      if (clippedUrl !== rawUrl) {
+        try { URL.revokeObjectURL(rawUrl) } catch (_) {}
+      }
+      const bounds = new window.AMap.Bounds(
+        new window.AMap.LngLat(lt.sw[0], lt.sw[1]),
+        new window.AMap.LngLat(lt.ne[0], lt.ne[1]),
+      )
+      const layer = new Ctor({
+        url: clippedUrl,
+        bounds,
+        opacity: 1,
+        zIndex: 130,
+      })
+      map.add(layer)
+      groundImages.set(area.id, { layer, imgUrl: clippedUrl })
+      added++
+    } catch (err) { console.warn('[LocationMap] overlay 失败', area.id, err) }
+  }
+  if (added > 0) console.log('[LocationMap] 基准层图纸加载完成, 共', added, '个')
+}
+
+// ===== Area loading (双接口合并) =====
+async function loadAreas() {
+  if (!projectId.value) return
+  mapLoading.value = true
+  try {
+    // 双接口: /api/areas (含 floors/bounds/boundaryPolygon/layerTransform) + /api/overview/areas (含 alarm_severity)
+    const [fullAreas, overviewAreas] = await Promise.all([
+      api.get(`/api/areas?project_id=${projectId.value}`),
+      api.get(`/api/overview/areas/${projectId.value}`),
+    ])
+    const sevById = new globalThis.Map()
+    for (const oa of overviewAreas || []) {
+      sevById.set(oa.id, oa.alarm_severity || 'normal')
+    }
+    _cachedAreas.value = fullAreas || []
+    // 给地图渲染用的 areas 数组: 含 boundary_polygon (geo) + center_lng/lat + alarm_severity
+    areas.value = (fullAreas || []).map(a => ({
+      id: a.id,
+      name: a.name,
+      boundary_polygon: a.boundaryPolygon || a.boundary_polygon || null,
+      center_lng: a.center?.[0] ?? a.center_lng ?? null,
+      center_lat: a.center?.[1] ?? a.center_lat ?? null,
+      alarm_severity: sevById.get(a.id) || 'normal',
+    }))
+    buildings.value = convertAreasToBuildings(_cachedAreas.value)
+    _outdoorBldg = buildings.value.find(b => b.fromConfig) || null
+  } catch (e) {
+    console.error('loadAreas failed', e)
+    areas.value = []
+    _cachedAreas.value = []
+    buildings.value = []
+  } finally {
+    mapLoading.value = false
+  }
+}
+
+// ===== Area draw =====
+function drawAreas(fit = false) {
+  if (!map || !window.AMap) return
+  for (const p of polygons) map.remove(p)
+  for (const m of markers) map.remove(m)
+  polygons.length = 0; markers.length = 0
+  hoveredPoly = null
+
+  for (const a of areas.value) {
+    if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
+    const style = SEVERITY_STYLE[a.alarm_severity] || SEVERITY_STYLE.normal
+    const poly = new window.AMap.Polygon({
+      path: a.boundary_polygon,
+      strokeColor: style.strokeColor,
+      strokeWeight: 2,
+      strokeOpacity: 0.9,
+      fillColor: style.fillColor,
+      fillOpacity: style.opacity,
+      bubble: true,
+    })
+    poly._origStyle = {
+      strokeColor: style.strokeColor,
+      strokeWeight: 2,
+      strokeOpacity: 0.9,
+      fillColor: style.fillColor,
+      fillOpacity: style.opacity,
+    }
+    poly._areaRef = a
+    map.add(poly)
+    polygons.push(poly)
+
+    if (a.center_lng != null && a.center_lat != null) {
+      const sevLabel = a.alarm_severity === 'normal'
+        ? ''
+        : `<span class="sev-dot ${a.alarm_severity}"></span>`
+      const mk = new window.AMap.Marker({
+        position: [a.center_lng, a.center_lat],
+        offset: new window.AMap.Pixel(-60, -82),
+        content: `
+          <div class="area-pin-stack">
+            <div class="area-label">${sevLabel}<span class="name">${a.name}</span></div>
+            <div class="area-pin-stick"></div>
+            <div class="area-pin-base"></div>
+          </div>
+        `,
+      })
+      map.add(mk)
+      markers.push(mk)
+    }
+  }
+
+  if (fit) fitMapToAreas()
+  if (selectedAreaId.value) _refreshAreaHighlight()
+}
+
+function fitMapToAreas() {
+  if (!map || !areas.value?.length) return
+  let minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity
+  for (const a of areas.value) {
+    if (!Array.isArray(a.boundary_polygon)) continue
+    for (const p of a.boundary_polygon) {
+      const lng = Array.isArray(p) ? p[0] : p?.lng
+      const lat = Array.isArray(p) ? p[1] : p?.lat
+      if (lng == null || lat == null) continue
+      if (lng < minLng) minLng = lng
+      if (lng > maxLng) maxLng = lng
+      if (lat < minLat) minLat = lat
+      if (lat > maxLat) maxLat = lat
+    }
+  }
+  if (minLng === Infinity) return
+  const padding = 0.001
+  try {
+    map.setBounds(new window.AMap.Bounds(
+      [minLng - padding, minLat - padding],
+      [maxLng + padding, maxLat + padding],
+    ))
+  } catch (_) {
+    map.setCenter([(minLng + maxLng) / 2, (minLat + maxLat) / 2])
+  }
+}
+
+// ===== Indoor mode =====
+function convertAreasToBuildings(areasArr) {
+  return (areasArr || [])
+    .filter(a => ((a.floors && a.floors.length > 0) || a.boundaryPolygon) && a.bounds)
+    .map(a => {
+      const floorsObj = {}
+      ;(a.floors || []).forEach(f => { floorsObj[f.name] = { label: f.name, id: f.id } })
+      return {
+        id: 'cfg_' + a.id,
+        name: a.name,
+        center: a.center,
+        sw: a.bounds.sw,
+        ne: a.bounds.ne,
+        currentFloor: a.floors?.length > 0 ? a.floors[0].name : null,
+        floors: floorsObj,
+        rotate: a.layerTransform?.rotate || 0,
+        fromConfig: true,
+        boundaryPolygon: a.boundaryPolygon || null,
+        hasFloorPlans: (a.floors || []).some(f => f.hasFloorPlan),
+      }
+    })
+}
+
+function positionFloorPlan(building) {
+  if (!building || !map || !building.sw || !building.ne) return
+  const fpDiv = floorPlanOverlayEl.value
+  const bdDiv = floorBoundaryEl.value
+  const mkDiv = indoorMarkerLayerEl.value
+  if (!fpDiv || !bdDiv || !mkDiv) return
+
+  const swPx = map.lngLatToContainer(new window.AMap.LngLat(building.sw[0], building.sw[1]))
+  const nePx = map.lngLatToContainer(new window.AMap.LngLat(building.ne[0], building.ne[1]))
+  const left = Math.min(swPx.x, nePx.x) + 'px'
+  const top  = Math.min(swPx.y, nePx.y) + 'px'
+  const w    = Math.abs(nePx.x - swPx.x) + 'px'
+  const h    = Math.abs(nePx.y - swPx.y) + 'px'
+  const rotate = building.rotate || 0
+  const tf = rotate ? `rotate(${rotate}deg)` : ''
+
+  for (const div of [fpDiv, bdDiv, mkDiv]) {
+    div.style.left = left; div.style.top = top
+    div.style.width = w; div.style.height = h
+    div.style.transform = tf; div.style.transformOrigin = 'center center'
+  }
+}
+
+async function enterIndoor(building) {
+  if (indoorMode.value && activeBuilding === building) return
+  if (!building?.hasFloorPlans) return
+
+  const fpDiv = floorPlanOverlayEl.value
+  const bdDiv = floorBoundaryEl.value
+  if (!fpDiv || !bdDiv) return
+
+  indoorMode.value = true
+  activeBuilding = building
+  _savedPitch = map.getPitch()
+  map.setPitch(0)
+
+  const cfgArea = _cachedAreas.value.find(a => 'cfg_' + a.id === building.id)
+  const cfgFloor = cfgArea?.floors?.find(f => f.name === building.currentFloor)
+  if (cfgFloor?.hasFloorPlan) {
+    fpDiv.style.backgroundImage = `url("/api/floors/${cfgFloor.id}/image")`
+    const poly = cfgFloor.rulerData?.cropPolygon
+    const iw = cfgFloor.rulerData?._imgW
+    const ih = cfgFloor.rulerData?._imgH
+    if (poly && poly.length >= 3 && iw && ih) {
+      const clipPts = poly.map(p => `${(p.x/iw*100).toFixed(2)}% ${(p.y/ih*100).toFixed(2)}%`).join(', ')
+      fpDiv.style.clipPath = `polygon(${clipPts})`
+      floorPlanHasPolygon.value = true
+      boundaryHasPolygon.value = true
+      const pts = poly.map(p => `${p.x},${p.y}`).join(' ')
+      bdDiv.innerHTML = `<svg viewBox="0 0 ${iw} ${ih}" preserveAspectRatio="none"><polygon points="${pts}" fill="none" stroke="rgba(80,140,255,0.6)" stroke-width="${Math.max(iw, ih) * 0.006}" stroke-linejoin="round"/></svg>`
+    } else {
+      fpDiv.style.clipPath = ''
+      floorPlanHasPolygon.value = false
+      boundaryHasPolygon.value = false
+      bdDiv.innerHTML = ''
+    }
+  }
+
+  positionFloorPlan(building)
+  floorPlanVisible.value = true
+  boundaryVisible.value = true
+
+  indoorBuildingName.value = building.name
+  const floor = building.floors[building.currentFloor]
+  indoorFloorLabel.value = floor?.label || '-'
+}
+
+function exitIndoor() {
+  if (!indoorMode.value) return
+  const fpDiv = floorPlanOverlayEl.value
+  const bdDiv = floorBoundaryEl.value
+
+  indoorMode.value = false
+  activeBuilding = null
+
+  try { map.setPitch(_savedPitch ?? 50) } catch (_) {}
+
+  floorPlanVisible.value = false
+  floorPlanHasPolygon.value = false
+  if (fpDiv) fpDiv.style.clipPath = ''
+  boundaryVisible.value = false
+  boundaryHasPolygon.value = false
+  if (bdDiv) bdDiv.innerHTML = ''
+}
+
+function exitIndoorManual() {
+  exitIndoor()
+  try { map.setZoomAndCenter(16, [areas.value[0]?.center_lng ?? 121.47, areas.value[0]?.center_lat ?? 31.23]) } catch (_) {}
+  fitMapToAreas()
+}
+
+function enterIndoorViaPolygon(area) {
+  const building = buildings.value.find(b => b.id === 'cfg_' + area.id)
+  if (!building) {
+    console.warn('[LocationMap] 区域无楼层数据, 无法进入室内', area)
+    return
+  }
+  try {
+    map.setPitch(0)
+    map.setZoomAndCenter(INDOOR_ZOOM, [area.center_lng, area.center_lat])
+  } catch (_) {}
+  setTimeout(() => enterIndoor(building), 500)
+}
+
+function syncOverlays() {
+  if (!indoorMode.value || !activeBuilding) return
+  positionFloorPlan(activeBuilding)
+}
+
+function checkIndoorState() {
+  if (!map || !indoorMode.value) return
+  const zoom = map.getZoom()
+  if (zoom < 17) exitIndoor()
+}
+
+// ===== Lifecycle =====
+onMounted(() => {
+  document.title = '定位地图 — NETFLEX'
+  initMapWhenReady().then(() => loadAreaOverlays())
+  window.addEventListener('resize', fitMapToAreas)
+})
+onUnmounted(() => {
+  window.removeEventListener('resize', fitMapToAreas)
+  // T4c v2: 移除 ImageLayer + 释放 blob URLs (memory: 避免内存泄漏)
+  for (const { layer, imgUrl } of groundImages.values()) {
+    if (map && layer) { try { map.remove(layer) } catch (_) {} }
+    if (imgUrl) { try { URL.revokeObjectURL(imgUrl) } catch (_) {} }
+  }
+  groundImages.clear()
+  if (map) {
+    try { map.destroy() } catch (_) {}
+    map = null
+  }
+})
+</script>
+
+<style scoped>
+.page-head { padding: 4px 0 8px; }
+.tip { color: var(--text-3); font-size: 13px; margin: 0; }
+
+.map-wrap {
+  position: relative;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: #f0f4f8;
+}
+.map-container {
+  position: absolute; inset: 0;
+}
+
+/* 室内态雾覆盖 */
+.map-fog {
+  position: absolute; inset: 0;
+  background: rgba(245, 247, 250, 0.85);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+  z-index: 5;
+}
+.map-fog.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 楼层边界 / 平面图 / 标记层 */
+.floor-boundary, .floor-plan-overlay, .indoor-marker-layer {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  z-index: 6;
+}
+.floor-boundary.visible, .floor-plan-overlay.visible {
+  opacity: 1;
+}
+.floor-plan-overlay {
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+  z-index: 7;
+}
+.indoor-marker-layer {
+  z-index: 8;
+  pointer-events: auto;
+}
+
+/* 室内指示器 */
+.indoor-indicator {
+  position: absolute;
+  top: 16px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px;
+  background: rgba(15, 20, 36, 0.92);
+  color: #e5e7eb;
+  border-radius: 18px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+  font-size: 13px;
+  z-index: 10;
+}
+.indoor-indicator .indoor-name {
+  font-weight: 500;
+}
+.indoor-indicator .indoor-floor {
+  color: #06b6d4;
+  font-size: 12px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255,255,255,0.2);
+}
+.exit-indoor-btn {
+  margin-left: 4px;
+  padding: 4px 12px;
+  border: 1px solid rgba(255,255,255,0.2);
+  background: transparent;
+  color: #e5e7eb;
+  font-size: 12px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.exit-indoor-btn:hover {
+  background: rgba(255,255,255,0.1);
+}
+
+.map-state {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  color: #475569; font-size: 14px;
+  padding: 12px 20px; background: rgba(255,255,255,0.9); border-radius: 8px;
+  border: 1px solid rgba(0,0,0,0.06);
+  z-index: 4;
+}
+</style>
+
+<!-- 非 scoped style: AMap.Marker.content 里的 HTML 不受 scoped 影响, 必须放外层 -->
+<style>
+.area-pin-stack {
+  display: flex; flex-direction: column; align-items: center;
+  width: 120px;
+  pointer-events: none;
+}
+.area-label {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; background: rgba(15, 20, 36, 0.92);
+  border: 1px solid rgba(6, 182, 212, 0.5); border-radius: 16px;
+  color: #e5e7eb; font-size: 12px; font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.4), 0 0 12px rgba(6,182,212,0.25);
+}
+.area-label .name { color: #e5e7eb; }
+.area-label .sev-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  animation: sev-pulse 1.5s ease-in-out infinite;
+}
+.area-pin-stick {
+  width: 1.5px; height: 56px;
+  background: linear-gradient(to bottom,
+    rgba(6,182,212,0.85) 0%,
+    rgba(6,182,212,0.55) 60%,
+    rgba(6,182,212,0) 100%);
+}
+.area-pin-base {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(6,182,212,0.9) 0%, rgba(6,182,212,0.4) 50%, rgba(6,182,212,0) 100%);
+  animation: pin-base-pulse 1.8s ease-in-out infinite;
+}
+.sev-dot.critical { background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+.sev-dot.high { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+.sev-dot.medium { background: #eab308; box-shadow: 0 0 6px #eab308; }
+.sev-dot.low { background: #06b6d4; }
+@keyframes sev-pulse { 50% { opacity: 0.5; } }
+@keyframes pin-base-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.6); opacity: 0.5; }
+}
+</style>

@@ -283,7 +283,7 @@ const menuSections = computed(() => {
       items: [
         { path: '/project-overview',     label: '项目总览', icon: LayoutDashboard },
         { path: '/system-topology',      label: '系统拓扑', icon: Network },
-        { path: '/personnel-locations',  label: '人员定位', icon: Map },
+        { path: '/location-map',  label: '定位地图', icon: Map },
         {
           path: '/alarm-center', label: '告警中心', icon: AlertTriangle,
           children: [

@@ -6,6 +6,166 @@
 
 ---
 
+## LM-002 定位地图重构(阶段 2 数据清理 + 阶段 3 三层约束 + Stage 1 微调)
+
+**时间:** 2026-05-25
+**触发:** LM-001 部署后用户反馈 — (a) 天空仍可见, 要么彻底去掉要么融合, (b) 区域没默认加载室内基准层图纸; 验证 OK 后用户授权进入阶段 2+3
+**前置:** LM-001 (✅ 上方已记)
+
+### A. Stage 1 微调 — 天空融合 + 区域基准层叠加
+
+**LocationMap.vue 改动:**
+- `pitch 50 → 30` (地平线推远, 压缩天空带)
+- `zoom 16 → 17` (拉近视角)
+- 新增 `zooms: [15, 20]` (限 zoom-out, 防用户拖到广角再看到天空)
+- `skyColor: '#f0f4f8'` 跟 `.map-wrap` 浅灰背景同色, 残余天空带视觉融合
+- 移植 `clipImageByPolygon` + `loadAreaOverlays` (源: OverviewScreen.vue 697-801):
+  - 按区域 boundary_polygon 用 canvas clip + rotation 裁切楼层图纸
+  - `AMap.ImageLayer` z-index 130 叠加到 3D 地图 (透视自动跟随)
+  - onMounted 自动加载, onUnmounted 清理 URL.revokeObjectURL + map.remove
+- 部署: build 通过, docker cp dist + :5003 三处 md5 一致 (`aa052c3e8631d8e48ad813879c6e9b4f`)
+
+### B. Stage 2 — 70 条孤儿人员清理
+
+**前置调研 (single tx 内):**
+- `SELECT COUNT(*) FROM personnel WHERE department_id IS NULL` → 70
+- 0 个 active bindings (`device_bindings`), 0 个 `last_active_at`, 0 个 soft-deleted
+- FK 检查: `device_bindings/patrol_checkins/patrol_exceptions/recordings` 引用孤儿 personnel 全 0 → 无阻塞
+
+**SQL (单事务 CTAS 备份 + DELETE):**
+```sql
+BEGIN;
+CREATE TABLE personnel_orphan_backup_20260525 AS
+  SELECT * FROM personnel WHERE department_id IS NULL;  -- 70 rows
+DELETE FROM personnel WHERE department_id IS NULL;       -- 70 rows
+COMMIT;
+```
+- 备份表保留, 后续无回滚需求可手动 drop
+- 删除后 `personnel` 表 83 → 13 行
+
+### C. Stage 3 — 三层约束防再产生孤儿
+
+**3.1 模型层 (`app/models/personnel.py`):**
+```python
+department_id = db.Column(db.Integer,
+    db.ForeignKey('departments.id', ondelete='RESTRICT'),  # 老: SET NULL → RESTRICT
+    nullable=False)                                          # 老: 隐式 True → False
+```
+RESTRICT 关键: NOT NULL + SET NULL 在删部门时会矛盾崩, 必须 RESTRICT.
+
+**3.2 数据层 migration (`app/__init__.py` C.2 块):**
+```python
+# 守护检查: 仅当 department_id 仍 nullable + 0 NULL 时执行
+fk_rows = SELECT conname FROM pg_constraint ...  # 查到老约束名
+DROP CONSTRAINT personnel_department_id_fkey      # 老的 SET NULL FK
+ADD CONSTRAINT fk_personnel_department FK ... ON DELETE RESTRICT
+ALTER COLUMN department_id SET NOT NULL
+```
+重启后 DB 验证: `is_nullable=NO`, `confdeltype=r` ✅
+
+**3.3 API 层 (`app/routes/personnel.py`):**
+- 新增 `_validate_department(department_id, project_id)`: 必填 + 存在 + 未软删 + project_id 一致
+- POST: 强制必填 (放在 indoor_floor 校验之后, project_id 解析之后)
+- PUT: 若 body 带 `department_id`, 同样校验 (不允许 set null)
+
+**3.4 部门删除联动 (`app/routes/departments.py`):**
+- 老逻辑: has_personnel → 返回 `options: [detach, manual]`, detach 把人员 department_id 置空
+- 新逻辑: 直接 409 `请先用 ⇄ 转移把人员迁到其它部门后再删除` (detach 跟 NOT NULL 矛盾, 必须废)
+
+**3.5 UI 层 (`frontend/src/views/OrgTreeTab.vue`):**
+- 「所属部门」label 加 `<span class="req">*</span>` 必填标
+- 部门只读框新建模式无 dept 时高亮 `.input-error`
+- `savePersonnel` 新建模式新增前置校验: `请先在左侧树中选择一个部门再新建人员`
+- `body.department_id = personnelForm.department_id || null` → `= personnelForm.department_id` (移除 || null fallback)
+- 部门删除 409 错误处理: 不再依赖 `data.options`, dialog 保留显示后端文案
+
+**部署 (5 文件):**
+- scp + `docker cp` 4 个 Python 文件进 netflex-app (容器 /app/uploads 是唯一 mount, 代码 baked-in)
+- 前端 build + docker cp dist; OrgTreeTab chunk md5 = `26e2ac7b8c05e15bd6b27623e86062fb` 三处一致 ✅
+- `docker restart netflex-app` 触发 migration 跑通
+
+**⚠️ rebuild image 待跟:**
+- docker cp 是热改, 下次 `docker compose down` 或 image 重建会丢
+- 计划: 紧跟本次 commit 跑 `docker compose build netflex-app` 固化
+
+**用户验证 (2026-05-25 ✅):**
+- [x] 天空带视觉融合 (用户截图反馈通过)
+- [x] 区域基准层图纸正确叠加
+- [x] 部门必填 (新建/编辑表单 + 后端拒空)
+- [x] 部门有人员时删除被拦截 + 错误文案清晰
+
+**不在本期范围 (推后):**
+- `personnel_orphan_backup_20260525` 备份表清理 (观察 1 周后手动 drop)
+- 室内楼层接入真实 markers (待定位引擎)
+
+---
+
+## LM-001 定位地图模块重构(阶段 1 前端)
+
+**时间:** 2026-05-24
+**触发:** 用户对话发起 — 把「人员定位」改造成「定位地图」, 移植大屏 3D 地图核心, 删除旧 MapView 抽屉/地址搜索/数据卡片, 改为纯区域可视化 + 室内楼层框架
+**文档:** `docs/superpowers/specs/2026-05-24-location-map-module-redesign.md` + `docs/superpowers/plans/2026-05-24-location-map-stage1-frontend.md`
+**阶段:** 1 of 3 (前端重构); 阶段 2 (清 70 孤儿人员) + 阶段 3 (后端约束三层加固) 待用户授权后启动
+
+**变更清单:**
+
+- 新建 `frontend/src/views/LocationMap.vue` (~710 行)
+  - 浅色 3D AMap (`mapStyle: 'amap://styles/light'`, `pitch:50`)
+  - 区域 Polygon 三色告警严重度配色 (`SEVERITY_STYLE` 复用大屏)
+  - 区域名 marker 立体光晕 (`area-pin-stack` 胶囊+针+脉冲光晕)
+  - 屏幕空间 point-in-polygon 命中 (`_findPolyAtPixel` + lngLatToContainer 反投影)
+  - 中键拖动旋转+俯仰 (`_setupMiddleMouseRotate`)
+  - 单击区域高亮 (`selectArea` + `_refreshAreaHighlight`)
+  - 双击区域入室内楼层模式 (`enterIndoorViaPolygon` → setZoom 19 → `enterIndoor` overlay)
+  - 室内态雾覆盖 + 楼层平面图 (CSS clip-path 裁切) + 退出室内按钮
+  - 数据源: `/api/areas?project_id=X` (含 floors/bounds/layerTransform) + `/api/overview/areas/X` (含 alarm_severity) 双接口合并
+- 删除 `frontend/src/views/MapView.vue` (1800 行旧抽屉式)
+- 删除 `frontend/src/views/PersonnelLocations.vue` (36 行旧壳子)
+- 改 `frontend/src/router/index.js`:
+  - 删 `/map → MapView.vue` 路由
+  - 改 `personnel-locations → PersonnelLocations.vue` 为 `location-map → LocationMap.vue` (name 同步)
+  - 加 `personnel-locations → /location-map` redirect (老书签兼容)
+  - 老 `my-project/locations` redirect 改指向 `/location-map`
+- 改 `frontend/src/layouts/MainLayout.vue`: 菜单 label `人员定位 → 定位地图`, to `/personnel-locations → /location-map`
+
+**部署:**
+- docker run `node:20-slim npm run build` 通过 (1.90s, 无错误)
+- `docker cp frontend/dist/. netflex-app:/app/frontend/dist/`
+- curl :5003 验证 hash: dist `index.html` md5 = :5003 响应 md5 = `496b13b13ff80a4090c5e651b7e56ec9` ✅
+- :5003 加载的 `index-BWml-EUx.js` 跟 dist 一致 ✅
+
+**备份:**
+- `_snapshots/location_map_pre_refactor_2026-05-24/` 含 MapView.vue + PersonnelLocations.vue + OverviewScreen.vue (保留 21 天)
+
+**用户验证 (2026-05-25 ✅):**
+- [x] 浏览器 `/location-map` 浅色 3D 地图正确加载
+- [x] 浏览器 `/personnel-locations` 自动跳转 `/location-map` (兼容老书签)
+- [x] 菜单条「定位地图」+ 图标 + 跳转
+- [x] 区域 Polygon 三色 + 立体 marker 显示
+- [x] hover / 单击高亮 / 双击入室内
+- [x] 中键拖动旋转
+- [x] 无 console error
+
+**grep 验证 (假阳性已核对):**
+- `PersonnelLocations`: 1 行 (仅 LocationMap.vue 头部注释作历史记录, 代码 0 残留)
+- `\bMapView\b`: 1 行 (同上, 注释引用)
+- `personnel-locations`: 1 行 (router/index.js 的 redirect)
+- `LocationMap`: 4 行 (注释 + warn 日志 + router 主路由) + 1 假阳性 (`DeviceLocateDialog.vue` 的 `initLocationMap` 同名函数无关)
+- `DeviceMapView` 路由保留 ✅
+
+**踩坑:**
+- 第一次 build 失败: 我以为 api 在 `../utils/api`、projectStore 在 `../store/project`,实际项目结构是 `../api` 和 `../stores/project` (复数)。修正后 build 通过
+- 注意: `lucide-vue-next` 的 Map icon shadow 全局 Map 已在 LocationMap.vue 用 `globalThis.Map` 规避 (memory `feedback_lucide_map_shadow`)
+
+**不在本期范围 (推后):**
+- 阶段 2 (70 孤儿人员硬删) — 等用户授权 SQL
+- 阶段 3 (API/DB/UI 三层约束防再产生孤儿) — 阶段 2 完成后启动
+- 室内楼层接入真实人员/设备 markers — 待定位引擎落地
+- `clipImageByPolygon` 区域基准层叠加 — 跟室内楼层模式不是同一回事, 推后单独 Sprint
+- 立体 marker 在浅色底下的配色微调 — 看用户截图反馈再调
+
+---
+
 ## G-018 驱动 devId 错配防御(L1 抓取 + L3 矛盾丢弃) + 假设备清理
 
 ### 背景

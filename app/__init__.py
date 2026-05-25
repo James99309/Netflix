@@ -1577,6 +1577,32 @@ def _auto_migrate():
         db.session.execute(text('ALTER TABLE personnel DROP COLUMN department'))
         db.session.commit()
 
+    # C.2 (2026-05-25): personnel.department_id 强制必填 + FK 改 RESTRICT
+    # 背景: 70 条孤儿人员 (department_id IS NULL) 已于 2026-05-25 备份+清理, 组织构建为唯一数据源.
+    # 老 FK ON DELETE SET NULL 会让 NOT NULL 约束在删部门时崩, 必须改 RESTRICT.
+    dep_col = next((c for c in inspect(db.engine).get_columns('personnel') if c['name'] == 'department_id'), None)
+    if dep_col and dep_col.get('nullable'):
+        null_cnt = db.session.execute(text(
+            'SELECT COUNT(*) FROM personnel WHERE department_id IS NULL AND deleted_at IS NULL'
+        )).scalar()
+        if null_cnt == 0:
+            fk_rows = db.session.execute(text(
+                "SELECT conname FROM pg_constraint "
+                "WHERE conrelid='personnel'::regclass AND contype='f' "
+                "AND conkey @> ARRAY[(SELECT attnum FROM pg_attribute "
+                "WHERE attrelid='personnel'::regclass AND attname='department_id')]::int2[]"
+            )).fetchall()
+            for row in fk_rows:
+                db.session.execute(text(f'ALTER TABLE personnel DROP CONSTRAINT {row[0]}'))
+            db.session.execute(text(
+                'ALTER TABLE personnel ADD CONSTRAINT fk_personnel_department '
+                'FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE RESTRICT'
+            ))
+            db.session.execute(text(
+                'ALTER TABLE personnel ALTER COLUMN department_id SET NOT NULL'
+            ))
+            db.session.commit()
+
     # D. DROP 3 张废弃 M2M 表 (项目的工程/维保/联系人 已改用 WorkUnit 三方)
     for m2m in ('project_engineering_users', 'project_maintenance_users', 'project_contact_users'):
         if inspect(db.engine).has_table(m2m):

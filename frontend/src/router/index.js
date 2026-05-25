@@ -44,7 +44,6 @@ const routes = [
       { path: 'pending-devices', redirect: () => ({ path: '/devices', query: { tab: 'stranger' } }) },
       { path: 'trajectory', name: 'Trajectory', component: () => import('../views/Trajectory.vue'), meta: { title: '历史轨迹' } },
       { path: 'device-bindings', name: 'DeviceBindings', component: () => import('../views/DeviceBindings.vue'), meta: { title: '设备绑定' } },
-      { path: 'map', name: 'MapView', component: () => import('../views/MapView.vue'), meta: { title: '设备/人员地图' } },
       { path: 'patrol-routes', name: 'PatrolRoutes', component: () => import('../views/PatrolRoutes.vue'), meta: { title: '巡更点位/路线' } },
       { path: 'patrol-plans', name: 'PatrolPlans', component: () => import('../views/PatrolPlans.vue'), meta: { title: '巡更计划' } },
       { path: 'patrol-tasks', name: 'PatrolTasks', component: () => import('../views/PatrolTasks.vue'), meta: { title: '巡更任务' } },
@@ -57,7 +56,8 @@ const routes = [
       // 2026-05-22 原 /my-project/:tab 聚合页拆为 4 个独立一级菜单
       { path: 'project-overview', name: 'ProjectOverview', component: () => import('../views/ProjectOverview.vue'), meta: { title: '项目总览' } },
       { path: 'system-topology', name: 'SystemTopology', component: () => import('../views/SystemTopology.vue'), meta: { title: '系统拓扑' } },
-      { path: 'personnel-locations', name: 'PersonnelLocations', component: () => import('../views/PersonnelLocations.vue'), meta: { title: '人员定位' } },
+      { path: 'location-map', name: 'LocationMap', component: () => import('../views/LocationMap.vue'), meta: { title: '定位地图' } },
+      { path: 'personnel-locations', redirect: '/location-map' },
       {
         path: 'alarm-center',
         component: () => import('../views/AlarmCenter.vue'),
@@ -87,7 +87,7 @@ const routes = [
       { path: 'my-project', redirect: '/project-overview' },
       { path: 'my-project/overview', redirect: '/project-overview' },
       { path: 'my-project/topology', redirect: '/system-topology' },
-      { path: 'my-project/locations', redirect: '/personnel-locations' },
+      { path: 'my-project/locations', redirect: '/location-map' },
       { path: 'my-project/alarm-center', redirect: '/alarm-center' },
       { path: 'me', name: 'PersonalCenter', component: () => import('../views/PersonalCenter.vue'), meta: { title: '个人中心' } },
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
