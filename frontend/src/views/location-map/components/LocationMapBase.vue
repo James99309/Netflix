@@ -281,7 +281,7 @@ function initMap() {
     keyboardEnable: true,
     doubleClickZoom: false,
     zoom: 17,            // 5/24 调: 16→17, 拉近视角, 进一步压缩天空可见区
-    zooms: [15, 20],     // 5/24 加: 限制 zoom out, 防止 zoom 缩小后天空大面积暴露
+    zooms: [12, 20],     // Sprint 1 调: 15→12 为支持 §3.7 cluster (阈值 14), 接受低 zoom 时少量天空
     center: [121.473701, 31.230416],
     mapStyle: 'amap://styles/light',
     skyColor: '#f0f4f8',  // 跟 .map-wrap 浅灰背景同色, 残余天空视觉融合
@@ -538,14 +538,18 @@ function convertAreasToBuildings(areasArr) {
     .filter(a => ((a.floors && a.floors.length > 0) || a.boundaryPolygon) && a.bounds)
     .map(a => {
       const floorsObj = {}
-      ;(a.floors || []).forEach(f => { floorsObj[f.name] = { label: f.name, id: f.id } })
+      ;(a.floors || []).forEach(f => { floorsObj[f.name] = { label: f.name, id: f.id, floor_num: f.floor_num } })
+      // Sprint 1 修订: 默认楼层优先 is_basis=true (1F 通常标基准), 否则按 floor_num 升序找首个非负, 兜底 [0]
+      const basis = (a.floors || []).find(f => f.is_basis)
+      const sortedPositive = (a.floors || []).filter(f => (f.floor_num ?? 0) >= 1).sort((x, y) => (x.floor_num || 0) - (y.floor_num || 0))
+      const defaultFloor = basis || sortedPositive[0] || (a.floors || [])[0]
       return {
         id: 'cfg_' + a.id,
         name: a.name,
         center: a.center,
         sw: a.bounds.sw,
         ne: a.bounds.ne,
-        currentFloor: a.floors?.length > 0 ? a.floors[0].name : null,
+        currentFloor: defaultFloor?.name || null,
         floors: floorsObj,
         rotate: a.layerTransform?.rotate || 0,
         fromConfig: true,
@@ -677,10 +681,58 @@ function enterIndoorViaPolygon(area) {
   }, 500)
 }
 
-// switchFloor — 预留接口, 当前楼层 UI 未实现
-function switchFloor(floorId) {
-  console.log('[LocationMapBase] switchFloor called (stub):', floorId)
+// Sprint 1 实施: switchFloor — 切换当前 indoor 楼层 (重载图片 / clipPath / boundary / currentFloor ref)
+async function switchFloor(floorId) {
+  if (!indoorMode.value || !activeBuilding) {
+    console.warn('[LocationMapBase] switchFloor ignored: not in indoor mode')
+    return
+  }
+  const cfgArea = _cachedAreas.value.find(a => 'cfg_' + a.id === activeBuilding.id)
+  const cfgFloor = cfgArea?.floors?.find(f => f.id === floorId)
+  if (!cfgFloor) {
+    console.warn('[LocationMapBase] switchFloor: floor not found', floorId, 'in area', cfgArea?.id)
+    return
+  }
+
+  const fpDiv = floorPlanOverlayEl.value
+  const bdDiv = floorBoundaryEl.value
+  if (!fpDiv || !bdDiv) return
+
+  // 切楼层时清旧 image + clipPath, 设新的
+  if (cfgFloor.hasFloorPlan) {
+    fpDiv.style.backgroundImage = `url("/api/floors/${cfgFloor.id}/image")`
+    const poly = cfgFloor.rulerData?.cropPolygon
+    const iw = cfgFloor.rulerData?._imgW
+    const ih = cfgFloor.rulerData?._imgH
+    if (poly && poly.length >= 3 && iw && ih) {
+      const clipPts = poly.map(p => `${(p.x/iw*100).toFixed(2)}% ${(p.y/ih*100).toFixed(2)}%`).join(', ')
+      fpDiv.style.clipPath = `polygon(${clipPts})`
+      floorPlanHasPolygon.value = true
+      boundaryHasPolygon.value = true
+      const pts = poly.map(p => `${p.x},${p.y}`).join(' ')
+      bdDiv.innerHTML = `<svg viewBox="0 0 ${iw} ${ih}" preserveAspectRatio="none"><polygon points="${pts}" fill="none" stroke="rgba(80,140,255,0.6)" stroke-width="${Math.max(iw, ih) * 0.006}" stroke-linejoin="round"/></svg>`
+    } else {
+      fpDiv.style.clipPath = ''
+      floorPlanHasPolygon.value = false
+      boundaryHasPolygon.value = false
+      bdDiv.innerHTML = ''
+    }
+  } else {
+    fpDiv.style.backgroundImage = ''
+    fpDiv.style.clipPath = ''
+    floorPlanHasPolygon.value = false
+    boundaryHasPolygon.value = false
+    bdDiv.innerHTML = ''
+  }
+
+  // 同步 activeBuilding.currentFloor (用于下次 enterIndoor 比较) + indoorFloorLabel + currentFloor ref
+  activeBuilding.currentFloor = cfgFloor.name
+  indoorFloorLabel.value = cfgFloor.name
+  currentFloor.value = cfgFloor
+
   emit('floor:change', floorId)
+  await nextTick()
+  emit('floor:resize')
 }
 
 function syncOverlays() {
@@ -691,7 +743,8 @@ function syncOverlays() {
 function checkIndoorState() {
   if (!map || !indoorMode.value) return
   const zoom = map.getZoom()
-  if (zoom < 17) exitIndoor()
+  // Sprint 1 调: 17→14, 跟 cluster 阈值对齐. 室内模式下用户可缩放/拖动而不会被踢出, 只在真缩到城市级才退
+  if (zoom < 14) exitIndoor()
 }
 
 // ===== Lifecycle =====
@@ -793,7 +846,8 @@ defineExpose({
 }
 .map-fog.visible {
   opacity: 1;
-  pointer-events: auto;
+  /* Sprint 1: 不再拦截鼠标事件, 允许 indoor 模式下拖拽 / 缩放 map (原 auto 会让雾吞掉所有 input) */
+  pointer-events: none;
 }
 
 /* 楼层边界 / 平面图 / 标记层 */
@@ -815,7 +869,10 @@ defineExpose({
 }
 .indoor-marker-layer {
   z-index: 8;
-  pointer-events: auto;
+  /* Sprint 1: layer 本身不拦截鼠标事件 (原 auto 让整张 floor 区域吃 map drag/zoom), 单 .rt-marker 默认 auto 已可点击 */
+  pointer-events: none;
+  /* Sprint 1 critical fix: 跟 .floor-boundary/.floor-plan-overlay 共享 opacity:0 默认值, 但 layer 自身没 .visible class 触发器 → markers 永远不可见. 强制 opacity:1 让 markers 始终可见. */
+  opacity: 1 !important;
 }
 
 /* 室内指示器 */

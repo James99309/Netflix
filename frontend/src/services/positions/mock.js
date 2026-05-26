@@ -7,8 +7,9 @@
 const MOCK_DEVICES = [
   { device_id: 101, name: 'Mock 对讲机-A-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'outdoor', base: { lng: 121.3770, lat: 31.2783 } },
   { device_id: 102, name: 'Mock 对讲机-A-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'outdoor', base: { lng: 121.3775, lat: 31.2780 } },
-  { device_id: 103, name: 'Mock 对讲机-B-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor', base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 15.0, y: 10.0 } },
-  { device_id: 104, name: 'Mock 对讲机-B-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor', base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 20.0, y: 18.0 } },
+  // Default1 楼层 3200x2000 px / scale 12.1 px/m = 264m x 165m. 放在中心区域 (130, 80) 显眼些
+  { device_id: 103, name: 'Mock 对讲机-B-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor', base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 130.0, y: 80.0 } },
+  { device_id: 104, name: 'Mock 对讲机-B-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor', base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 140.0, y: 90.0 } },
 ]
 
 /** 给 RealtimePositioning 拿 mock device meta, 合成 ghost device 用 */

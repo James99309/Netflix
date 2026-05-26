@@ -85,7 +85,6 @@
     <transition name="toast-fade">
       <div v-if="toastMessage" class="rt-toast">{{ toastMessage }}</div>
     </transition>
-
   </div>
 </template>
 
@@ -196,6 +195,7 @@ const currentBuildingFloors = computed(() => {
   return (currentBuilding.value.floors || []).map(f => ({
     id: f.id,
     label: f.label || f.name,
+    floor_num: f.floor_num ?? 0,  // Sprint 1: FloorIndicator 排序优先用 floor_num
     person_count: countDevicesOnFloor(f.id),
     alarm_count: countAlarmsOnFloor(f.id),
   }))
@@ -340,7 +340,7 @@ function refreshOutdoorMarkers() {
         extData: { device_id: d.device_id, status, el },
         zIndex: selected ? 200 : 100,
       })
-      map.value.add(mk)  // Sprint 1 修订: cluster 不会自动 add markers, 必须显式 add
+      map.value.add(mk)  // Sprint 1: AMap.MarkerCluster 在 AMap 2.0 不自动 add, 必须显式. cluster.setMarkers 仍调用以便后续接入聚合
       outdoorMarkers.set(d.device_id, mk)
     } else {
       mk.setPosition([pos.outdoor.lng, pos.outdoor.lat])
@@ -459,8 +459,12 @@ function onAreaDblclick(area) {
 function onIndoorEnter(building) {
   mode.value = 'indoor'
   currentBuilding.value = building
-  const firstFloor = building.floors?.[0]
-  currentFloorId.value = firstFloor?.id || null
+  // Sprint 1: 默认楼层优先 is_basis=true, 否则首个 floor_num>=1, 兜底 [0]. 与 LocationMapBase.convertAreasToBuildings 对齐
+  const floors = building.floors || []
+  const basis = floors.find(f => f.is_basis)
+  const sortedPositive = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((x, y) => (x.floor_num || 0) - (y.floor_num || 0))
+  const defaultFloor = basis || sortedPositive[0] || floors[0]
+  currentFloorId.value = defaultFloor?.id || null
   selectedAreaId.value = building.id
 }
 function onIndoorExit() {
@@ -566,6 +570,7 @@ onUnmounted(() => {
   height: 28px;
   cursor: pointer;
   transition: transform 0.1s ease;
+  pointer-events: auto;  /* Sprint 1: indoor-marker-layer 改 pointer-events:none 后, marker 自身显式 auto 保持可点击 */
 }
 .rt-marker:hover { transform: scale(1.1); }
 .rt-marker__icon {

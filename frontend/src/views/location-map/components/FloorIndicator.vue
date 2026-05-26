@@ -51,18 +51,31 @@ const props = defineProps({
 
 defineEmits(['switch-floor'])
 
-// 倒序: F-N (地下) 在最下, FN (高楼层) 在最上
+// 倒序: 高楼层在最上, 地下在最下. 优先用 floor_num 数值 (后端权威), 没有时退化到 label 解析
 const sortedFloors = computed(() => {
-  return [...props.floors].sort((a, b) => parseFloorOrder(b.label) - parseFloorOrder(a.label))
+  return [...props.floors].sort((a, b) => floorOrder(b) - floorOrder(a))
 })
 
-function parseFloorOrder(label) {
+function floorOrder(f) {
+  if (typeof f.floor_num === 'number') return f.floor_num
+  return parseFloorLabel(f.label)
+}
+
+function parseFloorLabel(label) {
   if (!label) return 0
-  // F1, F2 → 1, 2; B1, -1 → -1
-  const m1 = String(label).match(/F(-?\d+)/i)
+  // F1, F2, F-1 (F 在前)
+  const m1 = String(label).match(/^F(-?\d+)/i)
   if (m1) return Number(m1[1])
-  const m2 = String(label).match(/B(\d+)/i)
+  // 1F, 2F (数字在前)
+  const m1b = String(label).match(/^(\d+)F/i)
+  if (m1b) return Number(m1b[1])
+  // B1F, B2F (地下层带 F 后缀)
+  const m2b = String(label).match(/^B(\d+)F/i)
+  if (m2b) return -Number(m2b[1])
+  // B1, B2 (地下层无后缀)
+  const m2 = String(label).match(/^B(\d+)/i)
   if (m2) return -Number(m2[1])
+  // 纯数字
   const m3 = String(label).match(/^(-?\d+)$/)
   if (m3) return Number(m3[1])
   return 0
