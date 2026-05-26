@@ -3,12 +3,26 @@
  * 阶段 2 后端 Mock 推流器落地后, 通过 VITE_USE_POSITIONS_MOCK=0 切到 http.js 实现.
  */
 
+// Sprint 1 修订: outdoor 坐标对齐真实"测试区域" (area_id=8) 周边, indoor 设备绑定 area_id=8/floor_id=18 (Default1)
 const MOCK_DEVICES = [
-  { device_id: 101, name: '对讲机-A-01', mode: 'outdoor', base: { lng: 121.4737, lat: 31.2304 } },
-  { device_id: 102, name: '对讲机-A-02', mode: 'outdoor', base: { lng: 121.4742, lat: 31.2308 } },
-  { device_id: 103, name: '对讲机-B-01', mode: 'indoor', base: { area_id: 5, area_name: 'A 楼', floor_id: 12, floor_label: 'F3', x: 23.5, y: 17.8 } },
-  { device_id: 104, name: '对讲机-B-02', mode: 'indoor', base: { area_id: 5, area_name: 'A 楼', floor_id: 12, floor_label: 'F3', x: 18.2, y: 25.3 } },
+  { device_id: 101, name: 'Mock 对讲机-A-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'outdoor', base: { lng: 121.3770, lat: 31.2783 } },
+  { device_id: 102, name: 'Mock 对讲机-A-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'outdoor', base: { lng: 121.3775, lat: 31.2780 } },
+  { device_id: 103, name: 'Mock 对讲机-B-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor', base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 15.0, y: 10.0 } },
+  { device_id: 104, name: 'Mock 对讲机-B-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor', base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 20.0, y: 18.0 } },
 ]
+
+/** 给 RealtimePositioning 拿 mock device meta, 合成 ghost device 用 */
+export function getMockDeviceMeta() {
+  return MOCK_DEVICES.map(d => ({
+    device_id: d.device_id,
+    name: d.name,
+    product_type_id: d.product_type_id,
+    icon_asset: d.icon_asset,
+    is_alive: d.is_alive,
+    alarm_active: d.alarm_active,
+    _is_mock: true,
+  }))
+}
 
 function _jitter(value, amplitude) {
   return value + (Math.random() - 0.5) * amplitude
@@ -100,6 +114,7 @@ function streamPositions(projectId, { onUpdate, onLost, onError } = {}) {
 
 /** @returns {Promise<import('./types').TrajectoryResponse>} */
 async function getTrajectory(deviceId, { start, end, simplify = true, epsilon_m = 1.0 } = {}) {
+  // 生成假轨迹: 起点 outdoor, 中段 indoor F3, 结尾回 outdoor
   const startTs = new Date(start).getTime()
   const endTs = new Date(end).getTime()
   const span = endTs - startTs
@@ -163,14 +178,26 @@ async function getTrajectory(deviceId, { start, end, simplify = true, epsilon_m 
 
 /** 项目级统计 — 从 MOCK_DEVICES 派生, 避免硬编码不一致 */
 async function getProjectStats(projectId) {
+  const outdoorCount = MOCK_DEVICES.filter(d => d.mode === 'outdoor').length
   const indoorCount = MOCK_DEVICES.filter(d => d.mode === 'indoor').length
+  // 简单 sparkline 数据 (12 点, online 稳定 + alarm 抖动)
+  const now = Date.now()
+  const series = []
+  for (let i = 11; i >= 0; i--) {
+    series.push({
+      ts: new Date(now - i * 5 * 60_000).toISOString(),
+      online: MOCK_DEVICES.length - (i % 3 === 0 ? 1 : 0),
+      alarm: i % 4 === 0 ? 1 : 0,
+    })
+  }
   return {
     ts: new Date().toISOString(),
     overview: { online: MOCK_DEVICES.length, offline: 0, alarm: 0 },
     areas: [
-      { area_id: 5, area_name: 'A 楼', device_count: indoorCount, alarm_count: 0, online_rate: 1.0, alarm_severity: 'normal' },
+      { area_id: 8, area_name: '测试区域', device_count: indoorCount, alarm_count: 0, online_rate: 1.0, alarm_severity: 'normal' },
+      { area_id: 0, area_name: '室外', device_count: outdoorCount, alarm_count: 0, online_rate: 1.0, alarm_severity: 'normal' },
     ],
-    timeseries_1h: [],
+    timeseries_1h: series,
   }
 }
 

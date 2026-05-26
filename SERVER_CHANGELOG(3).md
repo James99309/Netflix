@@ -4030,3 +4030,86 @@ SELECT r.slug, p.code FROM role_permissions rp
 - 教训 memory: `feedback_rebuild_image_reminder.md` 升级 (多 task Sprint 必须改 host 源)
 - 上游: LM 系列 (2026-04-24 重构) + LM-001/002/003 实施 (2026-05-24 LocationMap.vue 重构)
 - 下游 Sprint 1 (实时定位完整功能 14 子组件) + Sprint 2 (历史轨迹回放 6 子组件) 待单独 plan
+
+
+---
+
+## 2026-05-26 — 定位地图阶段 1 Sprint 1 (实时定位完整功能)
+
+### 范围
+
+阶段 1 Sprint 1: 在 Sprint 0 (路由 + LocationMapBase 抽取) 之上把 `RealtimePositioning.vue` shell 扩成 spec §3 完整业务页 — 顶部模式 tab、左侧设备列表 + chip filter、右侧详情抽屉、右上室外统计浮卡、右下楼层指示器、markers + 状态环 + (cluster TODO)、多目标跟踪 ≤5 + primary + 拖尾、智能跟随、Mock SSE 1Hz 推流接入.
+
+**12 个 task** (全签):
+1. **T1** LocationMapBase 扩展: 新增 expose `getMapInstance / floorWorldToPixel / getCurrentFloor` + emit `floor:resize` + `currentFloor` ref + resize listener. **Code 审抓出 critical bug**: 我 plan 假设的 `floor.width_m/height_m` 字段不存在, 改用 `image_width/image_height/scale` 派生
+2. **T2** `markerRenderer.js` — icon + 状态环 + 跟踪环 + primary 内描边 DOM 工厂. **Implementer 抓出**: plan 假设的 `getDeviceIconSvg` util 不存在, 改用项目实际的 `device.icon_asset` (DB 存 emoji 或图片 URL), `_iconAssetHtml` helper 沿用 IconAssetThumb.vue 逻辑
+3. **T3** `tracking.js` Pinia store — 多目标跟踪 ≤5, primary 切换, 4 入口共享态, `lastFullError` 满载 toast 触发器
+4. **T4** `trailRenderer.js` + `smartFollow.js` — outdoor 5s 拖尾分段 polyline alpha 渐变 + 模式切换智能跟随决策表
+5. **T5** `ModeSwitcher.vue` — 顶部 [室外][室内] tab + 区域 selector + 1Hz live 呼吸点 + ⊞ 全部框选按钮
+6. **T6** `DeviceListPanel.vue` — 左侧 280px 列表 + 4 类 chip filter (类型/状态/系统/区域) + 搜索 + outdoor 默认折叠 / indoor 默认展开
+7. **T7** `DeviceDetailDrawer.vue` + `DeviceMarkerTooltip.vue` — 右侧 360px 抽屉 (多目标 tabs / 字段表 / 5 个快捷按钮) + hover 简略 2 行 tooltip
+8. **T8** `OutdoorStatsPanel.vue` — 右上浮卡 (在线/离线/告警 + 区域分布 + 1h sparkline)
+9. **T9** `FloorIndicator.vue` (原 `FloorElevation.vue`, 用户拍板改名) — 右下楼层指示器 widget, 垂直堆叠色块 + 当前层蓝高亮 + 目标层闪烁 + 跨层提示
+10. **T10** `markerCluster.js` — AMap.MarkerCluster 接入 (zoom < 14 聚合阈值). **运行时翻车**: AMap 2.0 MarkerCluster 在我们环境下不自动 add markers, 需显式 `map.add(marker)` 配合
+11. **T11** `RealtimePositioning.vue` 主整合 — 替换 Sprint 0 shell, ~640 行, 串联 10 子组件 + 4 模块 + Pinia + service. **Code 审 APPROVED + 2 minor**: 加 `tracking.clear()` 到 onUnmount + `@floor:change` 安全网
+12. **T12** build + 部署 + 用户视觉验证
+
+### 翻车与恢复
+
+**翻车 1: build 源不在容器**: T1-T11 全部 `docker cp` 写到 `netflex-app:/app/frontend/src/...` 容器 r-w 层. T12 `vite build` 从 host `/root/Netflex_claude/Netflex/frontend/` 拉源 (`docker run -v $(pwd)/frontend:/work`), 但 host 源还是 Sprint 0. 结果 build 出 1.15 KB 的 Sprint 0 shell chunk, 用户进页只看到地图 + "Sprint 1 待实施" banner.
+- **修复**: scp 13 个文件从本地 mirror 到 host `/root/Netflex_claude/Netflex/frontend/`, 重 build → `RealtimePositioning-CJ-4xEit.js` 33.58 KB (Sprint 1 真实装).
+- **memory 沉淀**: `feedback_host_source_vs_container.md` — docker cp ≠ build source, 必须 scp 到 host.
+
+**翻车 2: markers 不可见 (1 of 2 - 数据)**: Sprint 1 主整合后, 用户硬刷新只看到地图骨架 + 部分子组件 (列表 / mode tab), 但 §3.4-§3.8 全部缺失 (markers / cluster / 抽屉 / 浮卡 / 楼层指示器). 浮卡数据没显示 → 是更大问题.
+- **根因**: mock 设备 ID 是虚构 101-104, 跟真实 devices API 返回的 ID 不重合 → enrichedDevices 里所有真实设备 `_position` 都是 null → markers 数 = 0 → 抽屉/拖尾/cluster/浮卡数据全没来源.
+- **修复**: ①mock outdoor 坐标 `[121.47, 31.23]` → `[121.377, 31.278]` 对齐真实"测试区域" (area_id=8). ②mock indoor area_id 5/floor 12 (虚构) → 8 ("测试区域") / 18 ("Default1") (真实库 ID). ③`ghostDevices` computed 合成: positions 里有但 devices 里没的 mock ID, 自动注入 4 个 ghost device meta 到 enrichedDevices, 让真实 + ghost 共存.
+
+**翻车 3: markers 不可见 (2 of 2 - 渲染)**: ghost device 合成后 HUD 显示 outMarkers=2 创建成功, cluster items=2, 但地图上还是看不到 markers.
+- **根因**: AMap.MarkerCluster 在 AMap 2.0 不会自动 `map.add(marker)`, 但官方文档没明说. 我代码只把 markers push 给 cluster, 期待 cluster 接管显示, 结果 cluster 没把 markers 渲染出来 (可能高 zoom 期望直接显示但未触发).
+- **修复**: 显式 `map.add(marker)` 兜底 + 保留 `cluster.setMarkers()` 让 cluster 在低 zoom 接管. §3.7 cluster 高 zoom 散开行为还需 follow-up 调优 (4 mock 设备演示无影响, 真后端百级设备前再处理).
+
+### 中途用户决策
+
+- **改名 FloorElevation → FloorIndicator** (2026-05-26): 用户指出"立面图"是建筑学术语 (指建筑剖面绘图), 跟我们的"楼层导航 widget"概念脱钩. 改名 spec §3.8 + 组件文件 + import 引用 全部同步. Sprint 1 plan 是已执行历史文档不改.
+
+### 改动清单
+
+**前端** (host `/root/Netflex_claude/Netflex/frontend/src/`):
+- **修改** `services/positions/mock.js` — outdoor 坐标对齐 / indoor area_id=8 / 添加 `getMockDeviceMeta` export / projectStats 多区域 + 12 点 sparkline
+- **修改** `views/location-map/RealtimePositioning.vue` — 重写, ~640 行, 整合 10 子组件 + 4 模块 + ghost device 合成 + map.add 兜底
+- **修改** `views/location-map/components/LocationMapBase.vue` — 加 3 expose + 1 emit + currentFloor ref + resize listener (Sprint 0 818 → 902 行)
+- **新增** `stores/tracking.js` (85 行, Pinia 多目标)
+- **新增** `views/location-map/components/{ModeSwitcher,DeviceListPanel,DeviceDetailDrawer,DeviceMarkerTooltip,OutdoorStatsPanel,FloorIndicator}.vue` (6 文件)
+- **新增** `views/location-map/realtime/{markerRenderer,markerCluster,trailRenderer,smartFollow}.js` (4 文件)
+
+**文档**:
+- **更新** `docs/plans/2026-05-26-location-map-stage1-presentation-spec.md` — FloorElevation/立面图 → FloorIndicator/指示器
+- **新增** `docs/plans/2026-05-26-location-map-stage1-sprint1-plan.md` — 完整 12 task plan (历史文档)
+
+### 验证 (post-deploy)
+
+**Chunk**:
+```
+dist/assets/RealtimePositioning-*.js 34.50 KB (vs Sprint 0 shell 1.15 KB)
+dist/assets/RealtimePositioning-*.css 13.52 KB
+```
+
+**用户视觉验证**: §3.1 三栏布局 / §3.2 模式 tab + live / §3.3 智能跟随 / §3.4 跟踪 (markers + 抽屉 + toast 上限) / §3.5 详情抽屉 / §3.6 室外浮卡 (含 sparkline) / §3.9 列表 + chip filter / §3.10 1Hz SSE ✓. **§3.7 cluster (高 zoom 散开) 暂不工作, 待 follow-up**. §3.8 楼层指示器 (需进 indoor 模式验证).
+
+### 部署方式
+
+热改 + dist docker cp (memory `feedback_host_source_vs_container` + `feedback_rebuild_image_reminder`). 等本次 commit 后 `make deploy` 把改动烘进 image 持久化.
+
+### 待办 follow-up
+
+1. **§3.7 cluster 渲染调优**: AMap 2.0 MarkerCluster 在高 zoom 不正确散开个体 markers, 需研究是否要绕开 AMap.MarkerCluster 自实现简单聚合
+2. **Indoor markers 像素映射**: `floorWorldToPixel` 依赖 `floor.scale + image_width + image_height`, 若楼层数据缺失会退化为 1m=1px, 需要 audit 是否补 floor meta
+3. **Sprint 2** (历史轨迹完整功能 6 子组件 + 旧 Trajectory.vue 删除): 待单独 plan
+
+### 关联
+
+- spec: `docs/plans/2026-05-26-location-map-stage1-presentation-spec.md`
+- plan: `docs/plans/2026-05-26-location-map-stage1-sprint1-plan.md` (12 task)
+- 上游: 阶段 1 Sprint 0 (commit `4b29624`)
+- 教训 memory: `feedback_host_source_vs_container.md` (新, ★★)
+- 路线 memory: `project_location_engine_planning.md` (更新 Sprint 1 完成态)

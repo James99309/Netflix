@@ -48,7 +48,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onMounted, onUnmounted, nextTick } from 'vue'
 import { api } from '../../../api'
 
 const props = defineProps({
@@ -56,7 +56,7 @@ const props = defineProps({
   readOnly: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['area:dblclick', 'indoor:enter', 'indoor:exit', 'floor:change', 'map:ready'])
+const emit = defineEmits(['area:dblclick', 'indoor:enter', 'indoor:exit', 'floor:change', 'floor:resize', 'map:ready'])
 
 // ===== AMap state =====
 const mapEl = ref(null)
@@ -93,6 +93,8 @@ const indoorFloorLabel = ref('')
 let activeBuilding = null
 let _outdoorBldg = null
 let _savedPitch = null
+// Sprint 1: 当前 indoor 楼层对象 (含 scale/image_width/image_height 供 floorWorldToPixel 使用)
+const currentFloor = ref(null)
 
 // ===== Severity color =====
 const SEVERITY_STYLE = {
@@ -619,7 +621,12 @@ async function enterIndoor(building) {
   const floor = building.floors[building.currentFloor]
   indoorFloorLabel.value = floor?.label || '-'
 
+  // Sprint 1: 记录当前楼层对象 (供 floorWorldToPixel 使用)
+  currentFloor.value = cfgFloor || null
   emit('indoor:enter', cfgArea || building)
+  // Sprint 1: 通知 RealtimePositioning 重算 indoor marker 像素 (依赖 floorWorldToPixel)
+  await nextTick()
+  emit('floor:resize')
 }
 
 function exitIndoor() {
@@ -639,7 +646,9 @@ function exitIndoor() {
   boundaryHasPolygon.value = false
   if (bdDiv) bdDiv.innerHTML = ''
 
+  currentFloor.value = null  // Sprint 1: 清除楼层引用
   emit('indoor:exit')
+  emit('floor:resize')  // Sprint 1: 通知业务层 indoor markers 已失效
 }
 
 function exitIndoorManual() {
@@ -663,7 +672,9 @@ function enterIndoorViaPolygon(area) {
     map.setPitch(0)
     map.setZoomAndCenter(INDOOR_ZOOM, [area.center_lng, area.center_lat])
   } catch (_) {}
-  setTimeout(() => enterIndoor(building), 500)
+  setTimeout(() => {
+    enterIndoor(building).catch(e => console.error('[LocationMapBase] enterIndoor failed', e))
+  }, 500)
 }
 
 // switchFloor — 预留接口, 当前楼层 UI 未实现
@@ -684,13 +695,19 @@ function checkIndoorState() {
 }
 
 // ===== Lifecycle =====
+// Sprint 1: 合并 resize handler — 同时触发 fitMapToAreas 和 floor:resize
+function _onWindowResize() {
+  fitMapToAreas()
+  emit('floor:resize')
+}
+
 onMounted(() => {
   // NOTE: document.title 由父级路由 view 设置, base 组件不动
   initMapWhenReady().then(() => loadAreaOverlays())
-  window.addEventListener('resize', fitMapToAreas)
+  window.addEventListener('resize', _onWindowResize)
 })
 onUnmounted(() => {
-  window.removeEventListener('resize', fitMapToAreas)
+  window.removeEventListener('resize', _onWindowResize)
   // T4c v2: 移除 ImageLayer + 释放 blob URLs (memory: 避免内存泄漏)
   for (const { layer, imgUrl } of groundImages.values()) {
     if (map && layer) { try { map.remove(layer) } catch (_) {} }
@@ -703,11 +720,52 @@ onUnmounted(() => {
   }
 })
 
+// ===== Sprint 1: 业务层访问底层资源 =====
+function getMapInstance() {
+  return map
+}
+
+/**
+ * 当前 indoor 楼层米坐标 → marker 容器内像素坐标.
+ * 楼层米尺度推导: image_width / scale (= 楼层图纸的米宽度), image_height / scale.
+ *   scale 单位 px/m, 由后端 Floor.to_dict() 返回.
+ *   pixelX = x * (overlayWidthPx / floorWidthMeters)
+ *   pixelY = y * (overlayHeightPx / floorHeightMeters)
+ * 若 scale 或 image_width/height 缺失, 退化为 1px=1m (视觉会偏但不崩).
+ */
+function floorWorldToPixel(x, y) {
+  const overlay = floorPlanOverlayEl.value
+  if (!overlay || !currentFloor.value) return { px: 0, py: 0 }
+  const rect = overlay.getBoundingClientRect()
+  const layerRect = indoorMarkerLayerEl.value?.getBoundingClientRect()
+  if (!layerRect) return { px: 0, py: 0 }
+  // 楼层米尺度由 scale (px/m) + 图纸像素尺寸推导, 缺失则退化为 1px=1m
+  const scale = Number(currentFloor.value.scale) || 0
+  const imgW = Number(currentFloor.value.image_width) || 0
+  const imgH = Number(currentFloor.value.image_height) || 0
+  const widthM = (scale > 0 && imgW > 0) ? imgW / scale : rect.width
+  const heightM = (scale > 0 && imgH > 0) ? imgH / scale : rect.height
+  // 图纸在 marker layer 内的偏移
+  const offsetX = rect.left - layerRect.left
+  const offsetY = rect.top - layerRect.top
+  return {
+    px: offsetX + (x / widthM) * rect.width,
+    py: offsetY + (y / heightM) * rect.height,
+  }
+}
+
+function getCurrentFloor() {
+  return currentFloor.value
+}
+
 defineExpose({
   enterIndoor: enterIndoorViaPolygon,
   exitIndoor: exitIndoorManual,
   switchFloor,
   getMarkerLayer() { return indoorMarkerLayerEl.value },
+  getMapInstance,
+  floorWorldToPixel,
+  getCurrentFloor,
 })
 </script>
 

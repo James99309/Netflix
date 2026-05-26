@@ -24,7 +24,7 @@
 - 新建 2 个前端模块 (实时定位 + 历史轨迹) 的**业务呈现规格**
 - 拆 `LocationMapBase` 公共组件的**职责边界**
 - **API 契约草案** (供阶段 2 后端反推 schema 实现)
-- 视觉规范 (markers / 卡片 / 楼层立面图 / 跨楼层视觉)
+- 视觉规范 (markers / 卡片 / 楼层指示器 / 跨楼层视觉)
 - 路由 / 菜单 / 权限模型变更
 
 ### 1.2 本阶段**不**做
@@ -67,7 +67,7 @@ src/views/location-map/
   └── components/
       ├── LocationMapBase.vue      ← 公共: 高德 3D + 区域 polygon + indoor 楼层平面图 + marker 容器
       ├── ModeSwitcher.vue         ← 顶部 outdoor/indoor tab + 区域 selector (决策 2)
-      ├── FloorElevation.vue       ← 右下楼层立面图 (决策 9)
+      ├── FloorIndicator.vue       ← 右下楼层指示器 (决策 9)
       ├── DeviceListPanel.vue      ← 左侧设备列表 + chip filters (决策 10)
       ├── DeviceDetailDrawer.vue   ← 右侧详情抽屉 (决策 6) ※ 跟现有设备中心抽屉区分命名
       ├── OutdoorStatsPanel.vue    ← 右上浮卡 + 区域热度 (决策 7)
@@ -87,7 +87,7 @@ src/views/location-map/
 **LocationMapBase 不管**:
 - markers 数据来源 (RealtimePositioning / HistoryTrajectory 各自传入)
 - 跟踪 / 选中状态 (业务层管)
-- 楼层立面图 / 设备列表 / 详情抽屉 (业务层组件)
+- 楼层指示器 / 设备列表 / 详情抽屉 (业务层组件)
 - 顶部 tab + selector (业务层 ModeSwitcher 组件)
 
 **大屏复用路径 (决策 G3)**: `OverviewScreen.vue` 可在后续重做时通过 `<LocationMapBase :readOnly="true" :areas="..." :markers="..." />` 复用. 大屏端零修改通过 props 传 readOnly=true.
@@ -111,7 +111,7 @@ src/views/location-map/
 │  │                                          │立面│       │  │
 │  │                                          └────┘       │  │
 └──┴──────────────────────────────────────────────────────┴──┘
-   左 ~280px (可折叠)              右下立面图               右 ~360px
+   左 ~280px (可折叠)              右下指示器               右 ~360px
    (决策 10)                       (决策 9, 仅 indoor)      (决策 6, 选中时)
 ```
 
@@ -197,11 +197,11 @@ src/views/location-map/
 - cluster 色环 = 该 cluster 内**最严重的设备状态** (含告警则红, 否则绿)
 - 点击 cluster → zoom in 到能展开的级别
 
-### 3.8 室内楼层切换 + 跨楼层 (决策 9: B 楼层立面图)
+### 3.8 室内楼层切换 + 跨楼层 (决策 9: B 楼层指示器)
 
 **位置**: 右下角, 详情抽屉打开时压到左下角自适应.
 
-**视觉**: vertical stack 小立面图, 每层一个色块:
+**视觉**: vertical stack 小指示器, 每层一个色块:
 - 色块高度: 模拟楼层位置 (F1 在最下)
 - 色块叠加:
   - 该层人员数 badge (右下角小数字)
@@ -286,7 +286,7 @@ src/views/location-map/
   - **室外段尾保留半透明"幽灵" 1-2s** 然后渐隐 (能看到"刚才从哪进来")
   - 反向同理
 - **跨楼层切换 (决策 12: B 幽灵延续)**:
-  - 立面图: **垂直箭头连线** 显示 F1→F2 (上行) 或 F2→F1 (下行) 方向
+  - 指示器: **垂直箭头连线** 显示 F1→F2 (上行) 或 F2→F1 (下行) 方向
   - 主视图: 上一层最后一个轨迹点保留半透明 1-2s 后渐隐
   - 当前层轨迹起点闪烁 (CSS pulse 2 次)
 
@@ -580,10 +580,10 @@ src/views/location-map/
 | 6 | 详情卡片 | B tooltip + 右侧抽屉 |
 | 7 | 室外面板 | B 右上浮卡 + 区域热度染色 |
 | 8 | markers cluster | B zoom 自动 cluster |
-| 9 | 楼层切换 | B 右下角立面图 + 跨楼层闪烁 |
+| 9 | 楼层切换 | B 右下角指示器 + 跨楼层闪烁 |
 | 10 | 查找过滤 | B 左侧列表 + chip filters |
 | 11 | 历史轨迹整体 | B 完整多目标 (≤3) + 渐变色 + 停留点 5min + 完整统计 |
-| 12 | 室内外/跨楼层视觉 | B 单视图 + 幽灵延续 1-2s + 立面图垂直箭头 |
+| 12 | 室内外/跨楼层视觉 | B 单视图 + 幽灵延续 1-2s + 指示器垂直箭头 |
 | 13 | 权限 (G2) | B 双权限 `location:view` + `location:history` |
 | -  | 大屏关系 (G3) | B 共享 `LocationMapBase` (大屏 readOnly props) |
 | -  | 离线策略 (G4) | C 灰透 15min + 之后隐藏 (N 可配置) |
