@@ -12,75 +12,77 @@
 -->
 <template>
   <div class="realtime-positioning">
-    <ModeSwitcher
-      v-model="mode"
-      v-model:selected-area-id="selectedAreaId"
-      :areas="areas"
-      :live="liveOn"
-      :tracked-count="tracking.tracked.length"
-      @fit-all="fitAllTracked"
-    />
-
-    <div class="realtime__body">
-      <DeviceListPanel
-        :devices="enrichedDevices"
-        :mode="mode"
-        :product-types="productTypes"
-        :systems="systems"
+    <!-- Sprint 1.5: mode 切换决定渲染 outdoor 完整 layout 或 indoor 全屏接管 (IndoorViewEmbedded) -->
+    <template v-if="mode === 'outdoor'">
+      <ModeSwitcher
+        v-model="mode"
+        v-model:selected-area-id="selectedAreaId"
         :areas="areas"
-        v-model:collapsed="listCollapsed"
-        @hover-device="onHoverDevice"
-        @click-device="onClickDevice"
+        :live="liveOn"
+        :tracked-count="tracking.tracked.length"
+        @fit-all="fitAllTracked"
       />
 
-      <div class="realtime__map-wrap">
-        <LocationMapBase
-          ref="baseRef"
-          :project-id="projectId"
-          :read-only="false"
-          @area:dblclick="onAreaDblclick"
-          @indoor:enter="onIndoorEnter"
-          @indoor:exit="onIndoorExit"
-          @floor:change="id => { currentFloorId = id }"
-          @floor:resize="refreshIndoorMarkers"
-          @map:ready="onMapReady"
+      <div class="realtime__body">
+        <DeviceListPanel
+          :devices="enrichedDevices"
+          :mode="mode"
+          :product-types="productTypes"
+          :systems="systems"
+          :areas="areas"
+          v-model:collapsed="listCollapsed"
+          @hover-device="onHoverDevice"
+          @click-device="onClickDevice"
         />
 
-        <OutdoorStatsPanel
-          v-if="mode === 'outdoor'"
-          :stats="projectStats"
-          v-model:collapsed="statsCollapsed"
-          @fly-to-area="flyToArea"
-        />
+        <div class="realtime__map-wrap">
+          <LocationMapBase
+            ref="baseRef"
+            :project-id="projectId"
+            :read-only="false"
+            @area:dblclick="onAreaDblclick"
+            @indoor:enter="onIndoorEnter"
+            @indoor:exit="onIndoorExit"
+            @map:ready="onMapReady"
+          />
 
-        <FloorIndicator
-          :show="mode === 'indoor'"
-          :floors="currentBuildingFloors"
-          :current-floor-id="currentFloorId"
-          :target-floor-ids="targetFloorIds"
-          :drawer-open="drawerOpen"
-          @switch-floor="onSwitchFloor"
-        />
+          <OutdoorStatsPanel
+            :stats="projectStats"
+            v-model:collapsed="statsCollapsed"
+            @fly-to-area="flyToArea"
+          />
 
-        <DeviceMarkerTooltip
-          :device="hoverDevice"
-          :position="hoverPosition"
-          :status="hoverDevice?._status || 'online'"
+          <DeviceMarkerTooltip
+            :device="hoverDevice"
+            :position="hoverPosition"
+            :status="hoverDevice?._status || 'online'"
+          />
+        </div>
+
+        <DeviceDetailDrawer
+          v-model:open="drawerOpen"
+          :devices="trackedDevices"
+          v-model:active-id="drawerActiveId"
+          :mode="mode"
+          @track="onTrack"
+          @untrack="onUntrack"
+          @jump-history="onJumpHistory"
+          @jump-floor="onJumpFloor"
+          @open-device="onOpenDeviceCenter"
         />
       </div>
+    </template>
 
-      <DeviceDetailDrawer
-        v-model:open="drawerOpen"
-        :devices="trackedDevices"
-        v-model:active-id="drawerActiveId"
-        :mode="mode"
-        @track="onTrack"
-        @untrack="onUntrack"
-        @jump-history="onJumpHistory"
-        @jump-floor="onJumpFloor"
-        @open-device="onOpenDeviceCenter"
+    <template v-else>
+      <!-- Sprint 1.5: indoor 模式整页交给大屏 IndoorView 同款 (embedded), exit 切回 outdoor -->
+      <IndoorViewEmbedded
+        :project-id="projectId"
+        :initial-area-id="selectedAreaId"
+        :initial-floor-id="currentFloorId"
+        :embedded="true"
+        @exit="onIndoorViewExit"
       />
-    </div>
+    </template>
 
     <transition name="toast-fade">
       <div v-if="toastMessage" class="rt-toast">{{ toastMessage }}</div>
@@ -103,7 +105,7 @@ import DeviceListPanel from './components/DeviceListPanel.vue'
 import DeviceDetailDrawer from './components/DeviceDetailDrawer.vue'
 import DeviceMarkerTooltip from './components/DeviceMarkerTooltip.vue'
 import OutdoorStatsPanel from './components/OutdoorStatsPanel.vue'
-import FloorIndicator from './components/FloorIndicator.vue'
+import IndoorViewEmbedded from './IndoorViewEmbedded.vue'
 
 import { createMarkerEl, updateMarkerEl, deriveStatus } from './realtime/markerRenderer'
 import { createCluster } from './realtime/markerCluster'
@@ -139,7 +141,6 @@ const systems = ref([])
 
 // ===== Marker / Cluster / Trail 实例 =====
 const outdoorMarkers = new globalThis.Map()
-const indoorMarkers = new globalThis.Map()
 let cluster = null
 let trail = null
 let smart = null
@@ -188,41 +189,8 @@ const trackedDevices = computed(() =>
     .filter(Boolean)
 )
 
-const currentBuilding = ref(null)
+// Sprint 1.5: indoor 模式由 IndoorViewEmbedded 接管. currentFloorId 仅留作"outdoor 选了 indoor 设备时的 initialFloorId 暗示"
 const currentFloorId = ref(null)
-const currentBuildingFloors = computed(() => {
-  if (!currentBuilding.value) return []
-  return (currentBuilding.value.floors || []).map(f => ({
-    id: f.id,
-    label: f.label || f.name,
-    floor_num: f.floor_num ?? 0,  // Sprint 1: FloorIndicator 排序优先用 floor_num
-    person_count: countDevicesOnFloor(f.id),
-    alarm_count: countAlarmsOnFloor(f.id),
-  }))
-})
-const targetFloorIds = computed(() => {
-  const ids = new Set()
-  for (const d of trackedDevices.value) {
-    const fId = d._position?.indoor?.floor_id
-    if (fId) ids.add(fId)
-  }
-  return [...ids]
-})
-
-function countDevicesOnFloor(floorId) {
-  let n = 0
-  for (const d of enrichedDevices.value) {
-    if (d._position?.indoor?.floor_id === floorId) n++
-  }
-  return n
-}
-function countAlarmsOnFloor(floorId) {
-  let n = 0
-  for (const d of enrichedDevices.value) {
-    if (d._position?.indoor?.floor_id === floorId && d._status === 'alarm') n++
-  }
-  return n
-}
 
 // ===== 初始加载 =====
 async function loadInitial() {
@@ -363,55 +331,6 @@ function refreshOutdoorMarkers() {
   cluster?.setMarkers(toCluster)
 }
 
-// ===== Indoor markers 刷新 =====
-function refreshIndoorMarkers() {
-  const layer = baseRef.value?.getMarkerLayer?.()
-  if (!layer || mode.value !== 'indoor' || !currentFloorId.value) {
-    for (const [, el] of indoorMarkers) el.remove()
-    indoorMarkers.clear()
-    return
-  }
-  const wantedIds = new Set()
-  for (const d of enrichedDevices.value) {
-    const pos = d._position
-    if (!pos || pos.mode !== 'indoor' || !pos.indoor) continue
-    if (pos.indoor.floor_id !== currentFloorId.value) continue
-    wantedIds.add(d.device_id)
-
-    const status = d._status
-    const selected = tracking.isTracked(d.device_id)
-    const isPrimary = tracking.isPrimary(d.device_id)
-    const stale = !!pos.is_stale
-
-    let el = indoorMarkers.get(d.device_id)
-    if (!el) {
-      el = createMarkerEl({ device: d, status, selected, isPrimary, stale })
-      el.style.position = 'absolute'
-      el.style.transform = 'translate(-50%, -100%)'
-      el.style.pointerEvents = 'auto'
-      el.addEventListener('click', () => selectDevice(d.device_id, { addToTrack: true }))
-      el.addEventListener('mouseenter', (ev) => {
-        hoverDevice.value = d
-        hoverPosition.value = { x: ev.clientX, y: ev.clientY }
-      })
-      el.addEventListener('mouseleave', () => { hoverDevice.value = null })
-      layer.appendChild(el)
-      indoorMarkers.set(d.device_id, el)
-    } else {
-      updateMarkerEl(el, { status, selected, isPrimary, stale })
-    }
-    const { px, py } = baseRef.value.floorWorldToPixel(pos.indoor.x, pos.indoor.y)
-    el.style.left = `${px}px`
-    el.style.top = `${py}px`
-  }
-  for (const [id, el] of indoorMarkers) {
-    if (!wantedIds.has(id)) {
-      el.remove()
-      indoorMarkers.delete(id)
-    }
-  }
-}
-
 // ===== 选中 / 跟踪 / 抽屉 联动 =====
 function selectDevice(deviceId, { addToTrack = false } = {}) {
   if (addToTrack) {
@@ -435,14 +354,14 @@ watch(() => tracking.lastFullError, (t) => {
 })
 
 // ===== 模式切换 (智能跟随) =====
+// Sprint 1.5: indoor 由 IndoorViewEmbedded 接管, smart follow 只处理 outdoor 方向回退 (清地图状态)
 watch(mode, async (newMode, oldMode) => {
   if (newMode === oldMode) return
-  const primaryId = tracking.primaryId
-  const primaryPos = primaryId ? positions.value[primaryId] : null
-  await smart?.switchTo(newMode, primaryPos, areas.value)
-  refreshOutdoorMarkers()
-  await nextTick()
-  refreshIndoorMarkers()
+  if (newMode === 'outdoor') {
+    // 回 outdoor: 等下一帧 LocationMapBase 重挂后刷 markers
+    await nextTick()
+    refreshOutdoorMarkers()
+  }
 })
 
 watch(selectedAreaId, (id) => {
@@ -456,10 +375,9 @@ function onAreaDblclick(area) {
   selectedAreaId.value = area.id
 }
 
+// Sprint 1.5: indoor 由 IndoorViewEmbedded 接管, 这里只触发模式切换 + 给 IndoorView 暗示初始楼层
 function onIndoorEnter(building) {
   mode.value = 'indoor'
-  currentBuilding.value = building
-  // Sprint 1: 默认楼层优先 is_basis=true, 否则首个 floor_num>=1, 兜底 [0]. 与 LocationMapBase.convertAreasToBuildings 对齐
   const floors = building.floors || []
   const basis = floors.find(f => f.is_basis)
   const sortedPositive = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((x, y) => (x.floor_num || 0) - (y.floor_num || 0))
@@ -469,12 +387,12 @@ function onIndoorEnter(building) {
 }
 function onIndoorExit() {
   mode.value = 'outdoor'
-  currentBuilding.value = null
   currentFloorId.value = null
 }
-function onSwitchFloor(floorId) {
-  currentFloorId.value = floorId
-  baseRef.value?.switchFloor(floorId)
+// IndoorViewEmbedded 退出 → 切回 outdoor
+function onIndoorViewExit() {
+  mode.value = 'outdoor'
+  currentFloorId.value = null
 }
 
 function followPrimary() {
@@ -487,21 +405,17 @@ function followPrimary() {
   }
 }
 
+// Sprint 1.5: fitAllTracked 仅 outdoor 有效 (indoor 由 IndoorViewEmbedded 自管视图)
 function fitAllTracked() {
-  if (!map.value || tracking.tracked.length < 2) return
-  if (mode.value === 'outdoor') {
-    const pts = tracking.tracked
-      .map(id => positions.value[id])
-      .filter(p => p?.mode === 'outdoor' && p.outdoor)
-      .map(p => [p.outdoor.lng, p.outdoor.lat])
-    if (pts.length < 2) return
-    map.value.setFitView(pts.map(([lng, lat]) =>
-      new window.AMap.Marker({ position: new window.AMap.LngLat(lng, lat), content: '' })
-    ), false, [60, 60, 60, 60])
-  } else {
-    const fId = trackedDevices.value[0]?._position?.indoor?.floor_id
-    if (fId) onSwitchFloor(fId)
-  }
+  if (!map.value || tracking.tracked.length < 2 || mode.value !== 'outdoor') return
+  const pts = tracking.tracked
+    .map(id => positions.value[id])
+    .filter(p => p?.mode === 'outdoor' && p.outdoor)
+    .map(p => [p.outdoor.lng, p.outdoor.lat])
+  if (pts.length < 2) return
+  map.value.setFitView(pts.map(([lng, lat]) =>
+    new window.AMap.Marker({ position: new window.AMap.LngLat(lng, lat), content: '' })
+  ), false, [60, 60, 60, 60])
 }
 
 function flyToArea(areaId) {
@@ -517,13 +431,13 @@ function onJumpHistory(deviceId) {
     query: { device_id: deviceId, range: '24h' },
   })
 }
+// Sprint 1.5: 跳楼层只设置 mode + selectedAreaId + currentFloorId, IndoorViewEmbedded 接管渲染
 function onJumpFloor(deviceId) {
   const pos = positions.value[deviceId]
-  if (pos?.mode === 'indoor') {
+  if (pos?.mode === 'indoor' && pos.indoor) {
+    selectedAreaId.value = pos.indoor.area_id || null
+    currentFloorId.value = pos.indoor.floor_id || null
     mode.value = 'indoor'
-    const area = areas.value.find(a => a.id === pos.indoor.area_id)
-    if (area) baseRef.value?.enterIndoor(area)
-    if (pos.indoor.floor_id) onSwitchFloor(pos.indoor.floor_id)
   }
 }
 function onOpenDeviceCenter(deviceId) {
@@ -558,7 +472,6 @@ onUnmounted(() => {
   if (statsTimer) clearInterval(statsTimer)
   if (toastTimer) clearTimeout(toastTimer)
   for (const [, mk] of outdoorMarkers) map.value?.remove?.(mk)
-  for (const [, el] of indoorMarkers) el.remove?.()
 })
 </script>
 

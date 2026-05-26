@@ -4113,3 +4113,53 @@ dist/assets/RealtimePositioning-*.css 13.52 KB
 - 上游: 阶段 1 Sprint 0 (commit `4b29624`)
 - 教训 memory: `feedback_host_source_vs_container.md` (新, ★★)
 - 路线 memory: `project_location_engine_planning.md` (更新 Sprint 1 完成态)
+
+
+---
+
+## 2026-05-26 — 定位地图 Sprint 1.5: indoor 模式接管 (大屏 IndoorView embed)
+
+### 范围
+
+用户决策路线转向: 不再继续修补 Sprint 1 自实现的 AMap-based indoor 体验 (zoom 范围 / fog pointer-events / floor opacity / floorWorldToPixel / 手动 cluster 等系列踩坑), 改为**完全复用大屏 `/indoor-screen` 的 IndoorView 组件**作为 RealtimePositioning 的 indoor 模式. spec §3.8 楼层指示器 / §3.7 cluster / §3.3 indoor 跟踪等改由 IndoorView 自带能力实现 (CSS 3D 透视 / 业态网格 / 跨层角标 / spider 聚合等).
+
+预案: 后期 Sprint 2 (历史轨迹) 启动时, 从 IndoorView **抽出地图渲染核心** (image + 3D 透视 + markers + cluster 等中央渲染) 作为独立组件, 三处 (大屏 / Sprint 1 RealtimePositioning / Sprint 2 HistoryTrajectory) 共用. 本次 1.5 先用最小代价"整页复制 + 最小适配"路线.
+
+### 改动
+
+**新增** `frontend/src/views/location-map/IndoorViewEmbedded.vue` (2291 行):
+- 从 `views/IndoorView.vue` (2288 行) **整文件复制**, 3 处最小适配:
+  1. `defineProps`: 加 `projectId / initialAreaId / initialFloorId / focusDeviceId / embedded` 接受外部状态注入, 退化到 route.query 兼容独立模式
+  2. `defineEmits`: 加 `exit` 事件
+  3. `exit()` 函数: 嵌入模式 (`props.embedded=true`) 时 `emit(exit)` 而非 `router.push(/overview-screen)`
+- CSS 根容器 `.indoor-screen` 改 `position:fixed; inset:0; width:100vw; height:100vh` → `position:relative; flex:1; min-height:0`. 原视口定位会被 NETFLEX 主侧栏覆盖, 改为相对父容器后被 RealtimePositioning 完整框住
+- import 路径 `../api` / `../stores/clusterSettings` / `../composables/useDeviceClustering` / `../components/DeviceDetailPanel.vue` 全部多 `../` (从 views/ 移到 views/location-map/ 子目录)
+
+**修改** `frontend/src/views/location-map/RealtimePositioning.vue` (+90 / -177):
+- template: `mode === outdoor` 渲染原 Sprint 1 全套 (ModeSwitcher / DeviceListPanel / LocationMapBase / OutdoorStatsPanel / DeviceMarkerTooltip / DeviceDetailDrawer); `mode === indoor` 整页交给 `<IndoorViewEmbedded :embedded="true" @exit="onIndoorViewExit" />` 全屏接管
+- 删 `import FloorIndicator` (现 indoor 由 IndoorView 自带楼层切换)
+- 删 `indoorMarkers` Map / `refreshIndoorMarkers` 函数 (~50 行 — DOM 浮层 indoor marker 渲染)
+- 删 `currentBuilding` ref / `currentBuildingFloors` computed / `targetFloorIds` computed / `countDevicesOnFloor` / `countAlarmsOnFloor` 助手 (~35 行 — 都只供 FloorIndicator 用)
+- 删 `onSwitchFloor` 函数 (FloorIndicator @switch-floor 不再触发)
+- 简化 mode watcher: 仅处理 outdoor 回归时刷 markers, 不再走 smart follow indoor 方向
+- 简化 `onIndoorEnter` / `onJumpFloor` / `fitAllTracked`: 只设置 `mode + selectedAreaId + currentFloorId` 让 IndoorViewEmbedded 接管, 不再调 baseRef.value.enterIndoor / switchFloor
+- 删 LocationMapBase template 上 `@floor:resize` `@floor:change` 监听 (indoor 已不走 LocationMapBase)
+- 删 onUnmounted 里 indoor markers cleanup loop
+- 保留 `currentFloorId` ref 仅作 `:initial-floor-id` 传给 IndoorViewEmbedded 的暗示值
+
+### 路线说明
+
+- spec §3.4 multi-target 跟踪 / §3.5 详情抽屉: 仅 outdoor 走 Sprint 1 自实现的 useTrackingStore + DeviceDetailDrawer. indoor 用 IndoorView 自带的 DeviceDetailPanel (右栏抽屉) + 自身选中态. 跨 mode 跟踪态后期再合 (放 Sprint 2 之后的"统一定位态"工作)
+- spec §3.7 cluster (自实现版): 仅 outdoor 用, indoor 用 IndoorView 的 useDeviceClustering composable + spider 展开
+- spec §3.8 楼层指示器: indoor 用 IndoorView 左栏楼层列表替代 (信息更密度更高 + 业态网格)
+- 配色: IndoorView 暗主题在浅色 outdoor 上下文里有沉浸感, 暂不调色, 后期 brainstorm
+
+### 部署
+
+dist hot-patch (docker cp), Sprint 1 + Sprint 1.5 累计未 `make deploy` 烘 image, **下次容器重建会丢**. 等 Sprint 2 plan 落地前一个稳定 checkpoint 时统一 `make deploy`.
+
+### 关联
+
+- 上游: Sprint 1 commit `ce10d17` (主体实现) + `5777b0f` (Round 2 7 个 fix)
+- 大屏入口: `/indoor-screen` (沿用 IndoorView 独立模式, 互不影响)
+- 后续: Sprint 2 历史轨迹 brainstorm 时启动 IndoorView 抽出件设计
