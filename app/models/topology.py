@@ -16,6 +16,9 @@ class TopologyCanvas(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.Integer, db.ForeignKey('projects.id'), nullable=False)
+    # 2026-05-26: scope 独立化 - 大屏 / 设备中心 各自一份画布, 互不影响
+    #   历史 canvas 默认 'big-screen', 设备中心首次进入时 GET 自动建空白 'device-center' canvas
+    scope = db.Column(db.String(32), nullable=False, default='big-screen', server_default='big-screen')
     level = db.Column(db.Integer, nullable=False)  # 1 (一级) | 2 (二级)
     parent_node_id = db.Column(db.Integer)  # 二级时指向一级近端机节点
     layout_data = db.Column(db.JSON)  # 全画布 dump (导入导出预留, 一期不用)
@@ -46,6 +49,7 @@ class TopologyCanvas(db.Model):
         return {
             'id': self.id,
             'project_id': self.project_id,
+            'scope': self.scope,
             'level': self.level,
             'parent_node_id': self.parent_node_id,
             'edited_by': self.edited_by,

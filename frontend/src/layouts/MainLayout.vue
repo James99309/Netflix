@@ -282,7 +282,6 @@ const menuSections = computed(() => {
       key: 'my', label: '我的项目', icon: Briefcase,
       items: [
         { path: '/project-overview',     label: '项目总览', icon: LayoutDashboard },
-        { path: '/system-topology',      label: '系统拓扑', icon: Network },
         { path: '/location-map',  label: '定位地图', icon: Map },
         {
           path: '/alarm-center', label: '告警中心', icon: AlertTriangle,
@@ -297,6 +296,7 @@ const menuSections = computed(() => {
           path: '/device-center', label: '设备中心', icon: Activity,
           children: [
             { path: '/device-center/overview',  label: '设备概览', icon: LayoutDashboard },
+            { path: '/device-center/topology',  label: '系统拓扑', icon: Network },
             { path: '/device-center/list',      label: '设备列表', icon: List },
             { path: '/device-center/dashboard', label: '实时看板', icon: Gauge },
           ],

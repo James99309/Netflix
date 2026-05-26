@@ -6,6 +6,145 @@
 
 ---
 
+## ST-001 设备中心 / 系统拓扑接入(复用大屏 X6 + 浅色版 + scope 独立化)
+
+**时间:** 2026-05-26
+**触发:** 用户提需求把大屏的「系统拓扑模式」展示页加到设备中心, 大屏端保留不变
+**前置:** OverviewScreen.vue + TopologyView.vue (大屏 X6 拓扑, 1422 行) 已落地
+
+### 决策矩阵 (用户签字)
+
+| # | 决策点 | 选定方案 |
+|---|---|---|
+| D1 | 入口 | 设备中心 children, 顺序 概览 → 系统拓扑 → 列表 → 看板 |
+| D2 | 拓扑实现 | 复用大屏 TopologyView.vue (X6) |
+| D3 | 大屏端 | 保留, 完全不动 |
+| D4 | 设备中心端 | 复制成独立浅色版 TopologyViewLight.vue (文件分叉) |
+| D5 | projectId 来源 | useProjectStore().currentProjectId (与其它设备中心页一致) |
+| D6 | 旧 /system-topology 顶层 | 删除 + redirect 到 /device-center/topology |
+| D7 | 双击进二级行为 | 维持「仅近端机」原逻辑, 但用 click 流自识别绕开 X6 dblclick |
+| D8 | 演示模式按钮 | 设备中心去掉, 大屏保留 |
+| D9 | canvas 数据独立 | 后端加 scope 字段 (big-screen / device-center) |
+
+### A. Phase 1 — 路由 + 菜单 + 占位页
+
+- 新建 `frontend/src/views/DeviceCenterTopology.vue` (Phase 1 占位)
+- `frontend/src/router/index.js`:
+  - device-center children 加 `topology` 子路由
+  - 顶层 `/system-topology` → `redirect: '/device-center/topology'`
+  - `my-project/topology` redirect 目标改为新地址
+- `frontend/src/layouts/MainLayout.vue`: 删顶层 `/system-topology` 菜单 + 在 device-center children 概览之后插入新菜单 (Network icon)
+- `frontend/src/views/SystemTopology.vue`: 删除 (顶级旧占位, 无外部引用)
+
+### B. Phase 2 — TopologyViewLight 复制 + 浅色化 + projectStore
+
+- `cp TopologyView.vue → TopologyViewLight.vue` (1422 行 → 1430 行)
+- 头注释替换为浅色版说明
+- `props.projectId` 改 default=null + 加 `useProjectStore + storeToRefs + effectiveProjectId computed` (props 优先, 缺则 store 兜底)
+- 全文 `props.projectId` → `effectiveProjectId.value` (7 处)
+- `graphInlineStyle` 调整 (PageLayout 容器, 不再 left:90 让出模式切换栏): top:52 / left:0 / right: panel?480:0
+- **X6 inline 颜色** (script):
+  - `background: #0a1228 → #f8fafc`
+  - `grid args color rgba(255,255,255,0.06) → rgba(15,23,42,0.10)`
+  - Node body fill: `rgba(15,20,36,0.92) → #ffffff` (crossBand: `rgba(76,29,149,0.65) → rgba(168,85,247,0.14)`)
+  - Node text fill: `#e5e7eb → #1e293b` (crossBand: `→ #6b21a8`)
+  - Aggregate frame fill 微调 + label `rgba(103,232,249,0.85) → #0e7490`
+  - sys-label fill/text 调成浅底深字 (cyan 保留)
+- **CSS scoped** (style scoped):
+  - `.topology-view / .topology-graph` 深蓝 → 白 + #f8fafc
+  - `.topo-toolbar` 玻璃态深 → 白底浅边阴影
+  - `.topo-back / .topo-level / .topo-meta` 深字 → CSS var
+  - `.topo-minimap` 深玻璃态 → 白玻璃态, top 92→72 right 20→12
+  - `.minimap-cell` 浅灰底 + 深字
+  - `.topo-ddp-wrap` top/right 12px (容器内嵌)
+  - `.topo-btn` 白底浅边 + cyan hover; `.primary` 浅渐变
+  - `.topo-empty / .topo-loading` 文字色用 CSS var
+
+### C. Phase 2.5 — 双击进二级 / 演示按钮
+
+- **演示按钮**: 删 `<Sparkles>` 按钮 (template 注释保留 toggleDemo 函数防引用断裂)
+- **双击进二级**: X6 `node:dblclick` 在「单击弹 panel + 容器收缩 + ResizeObserver zoomToFit 重排节点」三连击下不触发 (浏览器/X6 无法识别第二次 click 同一 cell). 改用 click 流自识别:
+  ```js
+  let _clickTimer = null
+  graph.on('node:click', ({ node }) => {
+    // 280ms 内第二次 click 同节点 → 视为双击, 调 drillDown
+    if (_clickTimer) { clearTimeout(_clickTimer); ...; drillDown(data); return }
+    _clickTimer = setTimeout(() => { selectedDeviceId.value = data.deviceId; ... }, 280)
+  })
+  graph.on('blank:click', () => { if (_clickTimer) clearTimeout(_clickTimer); ... })
+  ```
+  保留原 `_isJfrp` 守卫 (仅近端机进二级)
+
+### D. Phase 3 — 后端 scope 字段独立化 canvas
+
+**问题:** 大屏与设备中心共享 `topology_canvases` 表, 一边编辑另一边同步, 不能独立演进
+
+**Schema:**
+- `app/models/topology.py` TopologyCanvas:
+  ```python
+  scope = db.Column(db.String(32), nullable=False, default='big-screen', server_default='big-screen')
+  ```
+  to_dict 加 scope 字段
+
+**Migration (`app/__init__.py` 紧跟 topology_nodes.member_layout 块):**
+```python
+try:
+    topo_canvas_cols = {c['name'] for c in inspect(db.engine).get_columns('topology_canvases')}
+    if 'scope' not in topo_canvas_cols:
+        db.session.execute(text(
+            "ALTER TABLE topology_canvases ADD COLUMN scope VARCHAR(32) "
+            "NOT NULL DEFAULT 'big-screen'"
+        ))
+        db.session.commit()
+        print('[migrate] topology_canvases.scope added (default big-screen)')
+except Exception as e:
+    print(f'[migrate] topology_canvases.scope migration skipped: {e}')
+```
+
+**Routes (`app/routes/topology.py`):**
+- 顶部加 `ALLOWED_SCOPES = ('big-screen', 'device-center')` + `DEFAULT_SCOPE` + `_resolve_scope()`
+- `get_canvas`: query 取 scope, filter_by + create 都带
+- `auto_layout`: body 取 scope, filter_by + create + 传给 `_auto_layout_level2`
+- `_auto_layout_level2`: 加 scope 形参 (default 'big-screen')
+- `save_node_positions`: canvas_id 已含 scope, 不需要改
+
+**Frontend (`TopologyViewLight.vue`):**
+- `loadCanvas` URL 加 `&scope=device-center`
+- `autoLayout` body 加 `scope: 'device-center'`
+- `TopologyView.vue` (大屏) 不改 — 后端 `_resolve_scope(None)` 默认 'big-screen' 自动兼容
+
+### E. 部署
+
+**docker cp 阶段 (实时验证):** 三轮 scp + docker cp + restart, 每轮 curl :5003 验 md5 一致
+- Phase 1 chunk: DeviceCenterTopology + index 入口对齐 ✅
+- Phase 2 chunk: TopologyViewLight 22.6kB + scoped CSS 7kB ✅
+- Phase 3: 后端 3 个 .py docker cp 进容器, restart 触发 migration 跑通
+
+**make deploy 持久化:**
+- `docker compose build app` 重建 image (含 backend 3 文件 + 前端 dist)
+- `docker compose up -d app` 切到新 image (smoke 通过)
+- 容器 + 磁盘 hash 三对齐:
+  - app/models/topology.py: `66d8ced5...`
+  - app/routes/topology.py: `4fab448e...`
+  - app/__init__.py: `c131625c...`
+
+### F. 验证
+
+- **菜单/路由/redirect** ✅: 设备中心二级菜单顺序正确; `/system-topology` → `/device-center/topology` redirect 自动跳
+- **浅色拓扑** ✅: 白底网格 + 节点深字 + 跨频紫色环 + 工具栏白底
+- **大屏端零回归** ✅: `/overview-screen?project_id=X` 切 topo 模式仍深蓝沉浸风
+- **双击进二级** ✅: 280ms click 流方案触发成功 (X6 dblclick 之前不触发)
+- **演示按钮** ✅: 设备中心去掉, 大屏仍保留
+- **scope 独立化** ✅: DB 行数 — `big-screen: 8` (历史) + `device-center: 2` (新建); 两边各自编辑互不影响
+
+### G. 关键教训
+
+1. **prod 模式镜像 baked-in 代码**: 改 host `.py` 不重启没用 — 必须 `docker cp` 进容器后 `restart` 才生效 (即使 dev compose 也是 baked, 跟 dist 一个道理). 引用 [[feedback_deploy_verify]] 已记录前端版本, 本次后端也是同样陷阱.
+2. **X6 dblclick 在 panel transition + ResizeObserver zoomToFit 场景下不可靠**: 浏览器原生 dblclick 要求两次 click 击中同一 DOM, 容器尺寸变化引发节点 SVG 重排时第二次 click 命中空白. 解决方案: click 流自识别 (clickTimer + 280ms gap).
+3. **大屏端 0 改动也能向后兼容**: 后端 `_resolve_scope()` 默认 'big-screen', 前端不带 scope query 也走该路径. 避免改大屏端代码的 review/回归风险.
+
+---
+
 ## LM-002 定位地图重构(阶段 2 数据清理 + 阶段 3 三层约束 + Stage 1 微调)
 
 **时间:** 2026-05-25

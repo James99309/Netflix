@@ -1492,6 +1492,19 @@ def _auto_migrate():
     except Exception as e:
         print(f'[migrate] topology_nodes.member_layout migration skipped: {e}')
 
+    # 2026-05-26: topology_canvases 加 scope (大屏/设备中心独立画布) — 历史数据默认 'big-screen'
+    try:
+        topo_canvas_cols = {c['name'] for c in inspect(db.engine).get_columns('topology_canvases')}
+        if 'scope' not in topo_canvas_cols:
+            db.session.execute(text(
+                "ALTER TABLE topology_canvases ADD COLUMN scope VARCHAR(32) "
+                "NOT NULL DEFAULT 'big-screen'"
+            ))
+            db.session.commit()
+            print('[migrate] topology_canvases.scope added (default big-screen)')
+    except Exception as e:
+        print(f'[migrate] topology_canvases.scope migration skipped: {e}')
+
 
     if 'description' not in proj_cols:
         db.session.execute(text('ALTER TABLE projects ADD COLUMN description TEXT DEFAULT \'\''))

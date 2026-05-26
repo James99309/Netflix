@@ -55,7 +55,7 @@ const routes = [
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
       // 2026-05-22 原 /my-project/:tab 聚合页拆为 4 个独立一级菜单
       { path: 'project-overview', name: 'ProjectOverview', component: () => import('../views/ProjectOverview.vue'), meta: { title: '项目总览' } },
-      { path: 'system-topology', name: 'SystemTopology', component: () => import('../views/SystemTopology.vue'), meta: { title: '系统拓扑' } },
+      { path: 'system-topology', redirect: '/device-center/topology' },
       { path: 'location-map', name: 'LocationMap', component: () => import('../views/LocationMap.vue'), meta: { title: '定位地图' } },
       { path: 'personnel-locations', redirect: '/location-map' },
       {
@@ -79,6 +79,7 @@ const routes = [
         children: [
           { path: '', redirect: '/device-center/overview' },
           { path: 'overview',  name: 'DeviceCenterOverview',  component: () => import('../views/DeviceCenterOverview.vue'),  meta: { title: '设备概览' } },
+          { path: "topology",  name: "DeviceCenterTopology", component: () => import("../views/DeviceCenterTopology.vue"), meta: { title: "系统拓扑" } },
           { path: 'list',      name: 'DeviceCenterList',      component: () => import('../views/DeviceCenterList.vue'),      meta: { title: '设备列表' } },
           { path: 'dashboard', name: 'DeviceCenterDashboard', component: () => import('../views/DeviceCenterDashboard.vue'), meta: { title: '实时看板' } },
         ],
@@ -86,7 +87,7 @@ const routes = [
       // 老 /my-project/:tab 兼容: 重定向到对应顶级路由
       { path: 'my-project', redirect: '/project-overview' },
       { path: 'my-project/overview', redirect: '/project-overview' },
-      { path: 'my-project/topology', redirect: '/system-topology' },
+      { path: 'my-project/topology', redirect: '/device-center/topology' },
       { path: 'my-project/locations', redirect: '/location-map' },
       { path: 'my-project/alarm-center', redirect: '/alarm-center' },
       { path: 'me', name: 'PersonalCenter', component: () => import('../views/PersonalCenter.vue'), meta: { title: '个人中心' } },

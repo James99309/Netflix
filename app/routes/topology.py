@@ -14,6 +14,18 @@ from app.utils.auth import login_required
 
 bp = Blueprint('topology', __name__)
 
+
+# 2026-05-26: scope 独立化 - 限定可选值, 避免任意字符串污染
+ALLOWED_SCOPES = ('big-screen', 'device-center')
+DEFAULT_SCOPE = 'big-screen'
+
+
+def _resolve_scope(value):
+    """从 query/body 取 scope, 缺省/非法 → DEFAULT_SCOPE."""
+    s = (value or '').strip().lower()
+    return s if s in ALLOWED_SCOPES else DEFAULT_SCOPE
+
+
 # T2 自动布局列定义 (信道机 → 同频合路器 → 分路器 → 双工器 → 近端机)
 LAYOUT_COLS = [
     {'col_type': '信道机', 'sub_type': None},
@@ -153,11 +165,12 @@ def get_canvas(project_id):
     except (TypeError, ValueError):
         level = 1
     parent_node_id = request.args.get('parent_node_id', type=int)
+    scope = _resolve_scope(request.args.get('scope'))
 
     if level not in (1, 2):
         return jsonify({'error': 'level must be 1 or 2'}), 400
 
-    q = TopologyCanvas.query.filter_by(project_id=project_id, level=level)
+    q = TopologyCanvas.query.filter_by(project_id=project_id, scope=scope, level=level)
     if level == 2:
         if not parent_node_id:
             return jsonify({'error': 'parent_node_id required for level=2'}), 400
@@ -167,7 +180,7 @@ def get_canvas(project_id):
     if not canvas:
         if level == 1:
             # 一级画布: 不存在自动创建空画布 (项目首次进入拓扑模式时)
-            canvas = TopologyCanvas(project_id=project_id, level=1, version=1)
+            canvas = TopologyCanvas(project_id=project_id, scope=scope, level=1, version=1)
             db.session.add(canvas)
             db.session.commit()
         else:
@@ -211,16 +224,17 @@ def auto_layout(project_id):
         level = 1
     parent_node_id = body.get('parent_node_id')
     compact = bool(body.get('compact', True))  # T5: 默认紧凑 (同列多设备聚合)
+    scope = _resolve_scope(body.get('scope'))
 
     if level == 2:
-        return _auto_layout_level2(project_id, parent_node_id)
+        return _auto_layout_level2(project_id, parent_node_id, scope)
 
     # === level=1 ===
     canvas = (TopologyCanvas.query
-              .filter_by(project_id=project_id, level=1)
+              .filter_by(project_id=project_id, scope=scope, level=1)
               .first())
     if not canvas:
-        canvas = TopologyCanvas(project_id=project_id, level=1, version=1)
+        canvas = TopologyCanvas(project_id=project_id, scope=scope, level=1, version=1)
         db.session.add(canvas)
         db.session.flush()
 
@@ -360,11 +374,12 @@ REMOTE_Y_START = 280
 REMOTE_Y_STEP = 128
 
 
-def _auto_layout_level2(project_id, parent_node_id):
+def _auto_layout_level2(project_id, parent_node_id, scope=DEFAULT_SCOPE):
     """二级拓扑 (近端机 → 下挂远端机).
 
     parent_node_id: 一级画布上的近端机节点 id
     远端机筛选: 同 system_id + product_type='远端机'
+    scope: 'big-screen' | 'device-center', 与一级画布同 scope (2026-05-26 独立化)
     """
     if not parent_node_id:
         return jsonify({'error': 'parent_node_id required for level=2'}), 400
@@ -389,11 +404,11 @@ def _auto_layout_level2(project_id, parent_node_id):
 
     # 二级 canvas: 找 or 建
     canvas = (TopologyCanvas.query
-              .filter_by(project_id=project_id, level=2, parent_node_id=parent_node_id)
+              .filter_by(project_id=project_id, scope=scope, level=2, parent_node_id=parent_node_id)
               .first())
     if not canvas:
         canvas = TopologyCanvas(
-            project_id=project_id, level=2,
+            project_id=project_id, scope=scope, level=2,
             parent_node_id=parent_node_id, version=1,
         )
         db.session.add(canvas)
