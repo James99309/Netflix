@@ -318,8 +318,8 @@ function connectSSE() {
     if (msg.type === 'alarm.new') {
       console.log('[SSE] alarm.new', msg.data)
       loadActiveAlarms(); loadAlarmStats(); loadTopAlarms(); loadKpiCards()
-    } else if (msg.type === 'alarm.handled' || msg.type === 'alarm.cleared') {
-      console.log('[SSE]', msg.type, msg.data)
+    } else if (msg.type === 'alarm.transition') {
+      console.log('[SSE] alarm.transition', msg.data)
       loadActiveAlarms(); loadAlarmStats()
     }
   })

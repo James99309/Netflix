@@ -139,10 +139,24 @@ function unitName(id) {
   return units.value.find(u => u.id === id)?.name
 }
 function alarmStatusClass(s) {
-  return { pending: 'err', processing: 'warn', handled: 'ok' }[s] || 'muted'
+  return {
+    triggered: 'err',
+    acknowledged: 'warn',
+    processing: 'warn',
+    resolved: 'ok',
+    closed: 'ok',
+    ignored: 'muted',
+  }[s] || 'muted'
 }
 function alarmStatusLabel(s) {
-  return { pending: '未处理', processing: '处理中', handled: '已处理' }[s] || s || '—'
+  return {
+    triggered: '未处理',
+    acknowledged: '已确认',
+    processing: '处理中',
+    resolved: '已恢复',
+    closed: '已关闭',
+    ignored: '已忽略',
+  }[s] || s || '—'
 }
 
 async function reloadAll() {
@@ -154,7 +168,7 @@ async function reloadAll() {
       api.get('/api/edges').catch(() => []),
       api.get('/api/devices?page_size=1000').catch(() => ({ items: [] })),
       api.get('/api/personnel?page_size=1000').catch(() => ({ items: [] })),
-      api.get('/api/alarms?status=pending&page_size=5').catch(() => ({ items: [] })),
+      api.get('/api/alarms?real_time=1&page_size=5').catch(() => ({ items: [] })),
       api.get('/api/work_units').catch(() => []),
     ])
     const projList = Array.isArray(projs) ? projs : (projs?.items || [])

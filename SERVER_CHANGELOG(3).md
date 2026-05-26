@@ -6,6 +6,162 @@
 
 ---
 
+## DDP-S0 设备数据中台准备 — 重构残留清理 + B1/B3 止血
+
+**时间:** 2026-05-26
+**触发:** 用户启动「设备数据中台」工作流. Sprint 0 = 摸清现状 + 清理重构前死代码 + 修两个生产 bug, 为后续 Sprint 1 字典中台铺路.
+**前置:** v0.6 告警中心已上线 (2026-05-22), 角色 Dashboard 看板早已废弃但代码 + 路由残留, 老菜单结构也未清.
+
+### A. B1 修复 — ProjectOverview.vue 用废弃 status 致首屏 0/空 (4 天潜伏)
+
+**症状:**
+- 首屏 "未处理告警" 卡片永远显示 0
+- "最近告警" 列表永远空
+- 自 v0.6 (2026-05-22) 部署后 4 天, 用户首屏直接看到坏页, 无人察觉
+
+**根因:** v0.6 把老 `pending/handled` 状态机迁成 5 态 `triggered/acknowledged/processing/resolved/closed` + `ignored` 旁路. `Alarm.to_dict()` 输出新状态, 但 `list_alarms()` 接收 `?status=` 参数走严格 `Alarm.status.in_(statuses)` 匹配 (无兼容层), `ProjectOverview.vue:157` 仍用 `?status=pending` → 永远 0 条.
+
+**修复 (3 处):**
+- `frontend/src/views/ProjectOverview.vue:157` — `?status=pending` → `?real_time=1` (语义对齐: 活跃告警 = triggered/ack/processing)
+- `frontend/src/views/ProjectOverview.vue:142` — `alarmStatusClass` 老 3 态 → 新 6 态映射
+- `frontend/src/views/ProjectOverview.vue:145` — `alarmStatusLabel` 同上 (中文 label: 未处理/已确认/处理中/已恢复/已关闭/已忽略)
+
+### B. B3 修复 — OverviewScreen.vue 大屏 SSE 事件名错位
+
+**症状:** 「项目总览(新) NEW」大屏在告警 ack/resolve/close 时不自动刷新, 只有新告警 (alarm.new) 才刷.
+
+**根因:** 后端只发两个事件 `alarm.new` 和 `alarm.transition` ([alarms.py:683,842]), 但 `OverviewScreen.vue:321` 监听的是 `alarm.handled` + `alarm.cleared` (已淘汰的老事件名), 状态流转事件永远不触发刷新.
+
+**修复:**
+- `frontend/src/views/OverviewScreen.vue:321` — `alarm.handled || alarm.cleared` 合并为 `alarm.transition`
+
+**注:** `AlarmCenterOverview.vue` / `AlarmCenterRealtime.vue` 等走 `useAlarmSSE.js` 前缀匹配 `alarm.*` 不受影响. 只有 OverviewScreen 这一个用原生 EventSource 精确匹配的页面受影响.
+
+### C. 重构残留清理 (8 文件 + 2 路由)
+
+**用户决策:** 5 个角色 Dashboard (Operator/Service/Admin/Fire/默认 fallback) 早已废弃, 新菜单结构里完全不存在, 代码 + router 残留只会污染中台改造工作.
+
+**删除文件 (8):**
+
+| 文件 | 行数 | 删除理由 |
+|---|---|---|
+| `frontend/src/views/Dashboard.vue` | 100 | 默认 fallback 看板 |
+| `frontend/src/views/DashboardOperator.vue` | 691 | 运营单位看板 |
+| `frontend/src/views/DashboardService.vue` | 812 | 服务单位看板 |
+| `frontend/src/views/DashboardAdmin.vue` | 708 | 管理员看板 |
+| `frontend/src/views/DashboardFire.vue` | 884 | 消防单位看板 (顺带解决 B2: status=handled 老 status 错位) |
+| `frontend/src/views/DashboardRouter.vue` | - | role-based 分发器 |
+| `frontend/src/views/DeviceBindings.vue` | - | 独立设备绑定页. ⚠️ 后端 API `/api/device-bindings` 由 `OrgTreeTab.vue` (项目信息→组织构建 tab) 继续在用, **API 保留** |
+| `frontend/src/views/FloorBatchWizard.vue.bak` | - | `.bak` 备份残留 |
+
+**删除 router 条目 (2):**
+- `frontend/src/router/index.js:41` — `{ path: 'dashboard', ... DashboardRouter.vue ... }`
+- `frontend/src/router/index.js:46` — `{ path: 'device-bindings', ... DeviceBindings.vue ... }`
+
+**保留的兼容 redirect** (用户决策不动): `/system-topology` / `/personnel-locations` / `/pending-devices` / `/my-project/*` 共 8 条, 防老书签 404.
+
+### D. 部署与验证
+
+**部署:** `make deploy` — vite build + docker image rebuild + 容器重启 + smoke 通过.
+
+**chunk 级验真:**
+- 容器内 `assets/` 已无 `Dashboard*.js` / `DeviceBindings.js` chunk ✅
+- `OverviewScreen-apHVnpFN.js` 含 `alarm.transition` + 不含 `alarm.handled`/`alarm.cleared` ✅
+- `ProjectOverview-BEl3gWQ_.js` 含 `real_time=1` + 不含 `status=pending` ✅
+- host vs container vs `curl :5003/` 三方 md5: container & curl 一致 (host dist 是 build 中间产物不参与部署)
+
+**用户验收:** 截图反馈通过.
+
+### E. 同一会话其它产出 (未落代码, 备 Sprint 1 用)
+
+会话花大量篇幅做了完整告警链路盘点 (驱动→网关→平台→存储→规则→消费方), 形成:
+- 14 条 B 编号问题清单 (B1/B3 本次已修, B2 随 DashboardFire 删除消失, B4-B14 留 Sprint 1+)
+- 数据中台 4 范围边界 (字典 / 视图层 / SSE / 规则引擎) 已与用户对齐, 串行节奏: 字典 → 视图 → SSE → 规则
+- 11 个 view (项目总览新+老/告警中心 5/设备中心 4/定位地图/大屏) 的数据源逐文件对账表
+- 设备详情抽屉告警 tab v2 已发现是按驱动字典锚定 (字典外野告警在抽屉隐藏, 告警中心可见) — 待 Sprint 1 决策
+- 字典 3 表 (alarm_codes/driver_alarm_codes/alarm_rule_template_items) 的 level/category 不同步现状
+
+### F. Sprint 1 (数据中台 — 字典统一) 待办
+
+- 后端 0 调用 endpoint / 0 引用 model 扫除 (含 `AlarmRule` 旧扁平模型)
+- B4/B7 字典三表收敛 + level/category 权威源
+- driver_xml 入库时补 level + admin UI 在驱动仓库或告警规则页增加字典编辑入口
+- 决策: 字典外野告警在设备视角是否隐藏 (B12)
+
+
+## LM-003 定位地图线路收尾 (孤儿备份 drop + 三项未闭环项结论 + 室内楼层 bug 移交定位引擎方案)
+
+**时间:** 2026-05-26
+**触发:** 用户回到 LM 线路检查是否遗漏, 顺带把抽屉数据来源调查结论也敲定 (告警字段错位另起 ticket)
+**前置:** LM-001 (前端重构) + LM-002 (孤儿清理 + 三层约束 + 天空融合 + 基准层叠加) 均已上线验收
+
+### A. 孤儿备份表清理 (执行)
+
+- `personnel_orphan_backup_20260525` (70 行) **已 DROP** ✅
+- spec §5.4 写「保留 90 天」与 changelog 写「1 周观察后清理」不一致, 用户裁决: **现场 drop, 无用**
+- 验证: `\dt personnel_orphan*` 返回 "Did not find any relation"
+
+### B. 三项未闭环项官方结论
+
+| 项 | 结论 | 备注 |
+|---|---|---|
+| 立体 marker 浅色底配色 | **不再调整** | 用户 5/25 截图验收 OK |
+| 中键拖动旋转 (无中键的笔记本) | **不考虑** | 不加触摸板备选交互 |
+| `/api/map-data` 接口 | **保留, 不下线**; 后续定位引擎落地时一并废 + 重做 | 实查只剩 `PatrolRoutes.vue:897` 在用, 巡更模块也要重做废掉, 一并规划 |
+
+### C. 区域 10 双击进室内 bug (移交定位引擎方案)
+
+**现象:** 用户在「真实图纸区域」(area_id=10, 8 个楼层 + 全有 SVG 图纸) 双击未触发室内楼层显示
+
+**调研结论:**
+- `floors[].rulerData` 是 JSON null (DB 实查 ruler_data::text = 'null'), `cropPolygon/_imgW/_imgH` 全 undefined
+- 代码走 「无 polygon」 fallback 分支, fpDiv.backgroundImage 仍设, floorPlanVisible=true 应可见整张方块图
+- **理论可见, 实测不可见** — 前端某环节断了 (CSS 时序 / div 定位 / SVG 加载) 未精确定位
+
+**处置:** **不修补** — 这块整体要在定位引擎方案里重做 (室内 markers 渲染 + 数据通道一起), 单独修一次过两天又要重写, 浪费
+
+### D. DeviceDetailPanel (3-tab 抽屉) 调研结论 — 移交独立 ticket
+
+抽屉里「实时 / 历史 / 告警」3 tab 的数据来源:
+
+| Tab | API | 数据源 | 状态 |
+|---|---|---|---|
+| 实时 | `/api/devices/<id>/telemetry/latest` | TimescaleStore.latest → `device_param_values` | ✅ 真实数据 |
+| 历史 | `/api/devices/<id>/telemetry/history` | TimescaleStore.query → `device_telemetry_ts` (TimescaleDB hypertable) | ✅ 接时序库, 但 device_telemetry_ts **2026-05-23 才上线写入逻辑** + UI 只到 7d 上限 → 「30 天」是 UI 限制 + 历史缺数据双因素 |
+| 告警 | `/api/alarms?device_id=X&real_time=1` | `alarms` 表 | ⚠️ **显示字段错位**: 抽屉用 `a.alarm_type` (raw code `V_GJZT_ZBGJ`) 而非 `a.alarm_name` (中文名 `驻波告警`); 跟设备列表抽屉 `alarm-summary` API 也不一致 |
+
+**用户决定:** 告警问题**本次会话暂不解决**, 等独立 ticket. 已知差异 + 修复建议: 见会话记录, 备忘 [[device_detail_panel_alarm_inconsistency]] (本次会话未落地, 后续重启此事时新增).
+
+### E. LM 线路完整收尾状态
+
+✅ **已闭环**:
+- LM-001 (阶段 1 前端重构)
+- LM-002 (阶段 2/3 + 天空融合 + 基准层叠加)
+- 备份表 drop
+- 三项未闭环项结论
+- DeviceDetailPanel 数据源调研
+
+⏳ **明确移交后续 sprint (定位引擎规划)**:
+- 室内楼层 markers 真实数据接入
+- 区域 10 双击 bug
+- `/api/map-data` 废+重做
+- 巡更模块重做
+- 实时位置推流通道设计
+
+⏳ **明确移交独立 ticket**:
+- DeviceDetailPanel 告警字段错位 (alarm_type → alarm_name)
+- DeviceDetailPanel ↔ DeviceDetailDrawer 告警 API 视角不一致
+
+### F. 下一会话接续入口
+
+**触发词:** 用户在新会话开头说 "继续定位引擎规划" 或类似, Claude 应:
+1. 加载 memory [[project_location_engine_planning]] 拿规划骨架
+2. 加载 memory [[project_pending_features]] 复核「室内 markers / 巡更重做」两条
+3. 进入 `superpowers:brainstorming` 探索方案 (后端推流通道 + 数据模型 + Mock 阶段策略)
+4. 不要重新调研 LM-001/002/003 的实施细节 — 已封存
+
+---
+
 ## ST-001 设备中心 / 系统拓扑接入(复用大屏 X6 + 浅色版 + scope 独立化)
 
 **时间:** 2026-05-26
