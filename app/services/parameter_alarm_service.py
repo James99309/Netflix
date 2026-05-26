@@ -107,6 +107,7 @@ def trigger_parameter_alarms_for_project(project_id: int) -> Dict[str, int]:
                         continue
 
                 # 落告警
+                _resolved_level = rule.level or 'medium'
                 alarm = Alarm(
                     project_id=project_id,
                     device_id=dev.id,
@@ -114,6 +115,7 @@ def trigger_parameter_alarms_for_project(project_id: int) -> Dict[str, int]:
                     alarm_type=rule.alarm_code,
                     alarm_name=f'参数告警: {rule.alarm_code}={val}',
                     category=rule.category or 'fault',
+                    severity_at_create=_resolved_level,
                     status='triggered',
                     alarm_times=1,
                     created_at=datetime.now(timezone.utc),

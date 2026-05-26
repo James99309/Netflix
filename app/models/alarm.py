@@ -82,6 +82,8 @@ class Alarm(db.Model):
     # v0.6 告警中心 (S1.A 2026-05-22 ALTER 已落库): 5 态状态机扩展
     # 状态机: triggered → acknowledged → processing → resolved → closed (+ ignored 旁路)
     # acknowledged/processing 的操作人/时间/备注复用上面 handled_by/handled_at/handle_note
+    # DDP-S1 (2026-05-26): level = severity_at_create (创建时快照, 固化语义).
+    # 不新增字段, 复用已有 severity_at_create 作为告警等级权威源.
     severity_at_create = db.Column(db.String(16), nullable=True)
     recovered_at = db.Column(db.DateTime, nullable=True)
     recovery_source = db.Column(db.String(16), nullable=True)
@@ -107,6 +109,8 @@ class Alarm(db.Model):
             'alarm_type': self.alarm_type,
             'alarm_name': self.alarm_name,
             'category': self.category or 'fault',
+            # DDP-S1: level 复用 severity_at_create (创建时快照, 固化语义)
+            'level': self.severity_at_create or 'medium',
             'standard_code': self.standard_code,
             'driver_version_id': self.driver_version_id,
             'alarm_times': self.alarm_times,
@@ -149,8 +153,7 @@ class Alarm(db.Model):
         if user_map and self.handled_by and self.handled_by in user_map:
             u = user_map[self.handled_by]
             d['handled_by_name'] = u.realname or u.account
-        if code_map and self.alarm_type in code_map:
-            d['level'] = code_map[self.alarm_type].level
+        # DDP-S1: level 已在主 dict 直读 self.level, code_map 参数保留兼容但不再用
         return d
 
 

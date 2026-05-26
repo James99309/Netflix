@@ -74,7 +74,8 @@ def _resolve_driver_version_id_for_device(device_id):
 
 
 def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None):
-    """解析 alarm 入库时 (category, alarm_name, standard_code).
+    """解析 alarm 入库时 (level, category, alarm_name, standard_code).
+    DDP-S1 (2026-05-26): level 加入返回, 4 层 chain — template_item.level → dac.level → code.level → 'medium'.
 
     优先级 (G-028 修订 — template_item 按 driver_version_id 颗粒度):
       1. AlarmRuleTemplateItem (device → system.alarm_template_id → driver_version_id+alarm_code → event)
@@ -113,19 +114,21 @@ def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None)
             ).first()
             if it:
                 return (
+                    it.level or (dac.level if dac else None) or (code.level if code else None) or 'medium',
                     it.category or 'fault',
                     code.name if code else alarm_type,
                     dac.standard_code if dac else None,
                 )
     if dac:
         return (
+            dac.level or (std_ac.level if std_ac else None) or (code.level if code else None) or 'medium',
             (std_ac.category if std_ac else None) or dac.category or (code.category if code else None) or 'fault',
             dac.name or (code.name if code else alarm_type),
             dac.standard_code,
         )
     if code:
-        return (code.category or 'fault', code.name, code.code)
-    return ('fault', alarm_type, None)
+        return (code.level or 'medium', code.category or 'fault', code.name, code.code)
+    return ('medium', 'fault', alarm_type, None)
 
 
 # ── Alarm list / detail / stats ──────────────────────────────────────
@@ -630,7 +633,7 @@ def batch_report_alarms():
             # G-027: 入库时填 category (3 层 fallback: template → driver_alarm_codes → 全局字典 → fault)
             #         + driver_version_id (device → product_type 反查)
             driver_version_id = _resolve_driver_version_id_for_device(device_id)
-            alarm_category, alarm_name, alarm_std_code = _resolve_alarm_metadata(
+            alarm_level, alarm_category, alarm_name, alarm_std_code = _resolve_alarm_metadata(
                 device_id, alarm_type, code, driver_version_id,
             )
 
@@ -650,6 +653,7 @@ def batch_report_alarms():
                 alarm_name=alarm_name,
                 alarm_times=1,
                 status='triggered',
+                severity_at_create=alarm_level,
                 category=alarm_category,
                 driver_version_id=driver_version_id,
                 standard_code=alarm_std_code,

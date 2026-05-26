@@ -522,8 +522,8 @@ onMounted(() => {
 }
 .sev-dot.sev-critical { background: #dc2626; }
 .sev-dot.sev-high     { background: #f97316; }
-.sev-dot.sev-medium   { background: #f59e0b; }
-.sev-dot.sev-low      { background: #3b82f6; }
+.sev-dot.sev-medium   { background: #1d4ed8; }
+.sev-dot.sev-low      { background: #15803d; }
 
 .status-chip {
   display: inline-block; padding: 2px 8px;

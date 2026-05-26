@@ -336,12 +336,12 @@ onMounted(() => {
 .sev-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .sev-dot-critical { background: #dc2626; }
 .sev-dot-high     { background: #f97316; }
-.sev-dot-medium   { background: #f59e0b; }
-.sev-dot-low      { background: #10b981; }
+.sev-dot-medium   { background: #1d4ed8; }
+.sev-dot-low      { background: #15803d; }
 .sev-critical     { color: #b91c1c; }
 .sev-high         { color: #c2410c; }
-.sev-medium       { color: #b45309; }
-.sev-low          { color: #047857; }
+.sev-medium       { color: #1d4ed8; }
+.sev-low          { color: #15803d; }
 
 .sev-row-critical { background: rgba(220,38,38,0.04); }
 .sev-row-high     { background: rgba(249,115,22,0.03); }

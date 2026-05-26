@@ -6,6 +6,76 @@
 
 ---
 
+## DDP-S1 设备数据中台 Sprint 1 — 字典统一 + Level Chain 接通 (方案 C)
+
+**时间:** 2026-05-26
+**触发:** DDP-S0 完成后, 用户启动 Sprint 1 字典统一. 摸现状发现 level chain 五处独立断裂 (spec §1.2), 致系统级 level override 业务 100% 不生效.
+**前置:** DDP-S0 (commit 9123d6e), spec `~/.claude/plans/2026-05-26-ddp-sprint1-dict-unification-spec.md` + plan `~/.claude/plans/2026-05-26-ddp-sprint1-dict-unification-plan.md`
+**实施模式:** subagent-driven (Phase 1/2/3 各派 1 个 Sonnet implementer + 主线 review diff), 大幅偏离 skill 默认每 task 1+2 reviewer 模式
+
+### A. 后端 Chain 接通 (Phase 1) — 方案 C 落地
+
+**关键 spec 修订**: 原 spec 假设 `Alarm.level` 是已有字段 (基于误读 alarm.py:12, 实际是 AlarmCode.level). subagent 实施时发现 Alarm 类**本无 level 字段**, 自行加 schema + migration. **用户决策方案 C** 回退 schema, 复用已有 `severity_at_create` 字段作为告警等级权威源, 完全不动 schema. spec §12 已记录修订.
+
+| 位置 | 改动 |
+|---|---|
+| `app/routes/alarms.py:_resolve_alarm_metadata` | 返 4 元组 `(level, category, name, standard_code)`, 4 层 chain — template_item.level → dac.level → alarm_codes.level → 'medium' |
+| `app/routes/alarms.py:batch_report_alarms` INSERT | `severity_at_create=alarm_level` (不加 level 字段, 方案 C) |
+| `app/services/parameter_alarm_service.py` INSERT | 同上, severity_at_create=rule.level |
+| `app/models/alarm.py:Alarm.to_dict()` | level 移主 dict 改读 `self.severity_at_create or 'medium'` |
+
+### B. 数据迁移 (Phase 2)
+
+| 脚本 | 影响 | 用途 |
+|---|---|---|
+| `scripts/ddp_s1_dac_inherit_from_std.py --commit` | 30 行 COMMITTED | dac 从 alarm_codes 继承 level/category (V_GJZT_* / MNB_GJZT_* 系列) |
+| `scripts/ddp_s1_severity_backfill.py --dry-run` | 0 候选 | 跳过 (severity_at_create 历史已 ~100% 有值, 无需 backfill) |
+
+DB snapshot: `/root/backup_dac_pre_m1_20260526_1542.sql.gz`
+
+### C. 字典维护 UI 增强 (Phase 3 + DriverAlarmCodeDict.vue)
+
+- level / category 列 只读 → select 编辑 (调 `/api/driver_alarm_codes/<id>` PATCH)
+- `onMapChange` 选 standard_code 时联动继承 alarm_codes 的 level/category, 静默无 confirm
+
+### D. 设备详情抽屉 level chip (Phase 3 + DeviceDetailDrawer.vue)
+
+告警 tab v2 每行 alarm-row-name 后插 level chip + CSS (.level-critical/.level-high/.level-medium/.level-low). 后端 `alarm_summary` 已返 level, 仅前端补显示.
+
+### E. Bug 修复 — 全局色板统一
+
+用户验收发现告警中心 medium=橙 / low 在 Realtime=绿 / History=蓝 三套色板割裂, 跟 AlarmRuleTemplates/DriverAlarmCodeDict 的 level-* 色板 (红/橙/蓝/绿) 不一致. 改 AlarmCenterRealtime/History/Detail 3 个 view 的 sev-* CSS 共 8 处:
+- `sev-medium` #f59e0b/#b45309 → #1d4ed8 (蓝)
+- `sev-low` #3b82f6/#10b981/#047857 → #15803d (绿)
+
+整个项目色板现在统一红/橙/蓝/绿.
+
+### F. 自动受益 (无代码)
+
+- AlarmRuleTemplates 主 templates tab 显示的 `level_default` / `category_default` 不再永远 NULL
+- HealthRules.vue "参与算分的告警类型" 列表有完整等级标签
+- 告警中心 5 视图自动用上新 level (来自 severity_at_create)
+
+### G. 验证
+
+- smoke: `scripts/smoke_ddp_s1_level_chain.py` 13 PASS / 0 FAIL
+- chunk 验真: container & curl :5003 md5 一致, 改动入 dist
+- 用户截图验收: 颜色 + 抽屉编辑 + 联动 全过
+
+### H. 不做的 (留后续 Sprint)
+
+- B5 前台默认过滤 suppressed_by/affects_health → Sprint 2 视图层
+- B12 字典外野告警隐藏决策 → Sprint 2
+- B9 改规则后历史告警重算 reactor → Sprint 4 (固化语义有意为之)
+- B11 device_telemetry_ts 接真数据 → Sprint 4
+
+### I. Sprint 1 完成后状态
+
+- ✅ B4 字典 fallback 不传 level — 解决
+- ✅ B7 字典三表 level/category 不同步 — 解决
+- ✅ B8 (dedup) / B9 / B10 / B11 / B13 / B14 留 Sprint 2/4
+
+
 ## DDP-S0 设备数据中台准备 — 重构残留清理 + B1/B3 止血
 
 **时间:** 2026-05-26

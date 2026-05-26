@@ -65,8 +65,24 @@
               :class="{ unmapped: !row.standard_code }">
             <td class="col-code"><code class="code-chip">{{ row.code }}</code></td>
             <td>{{ row.name || '—' }}</td>
-            <td class="col-lv">{{ levelLabel(row.level) }}</td>
-            <td class="col-cat">{{ categoryLabel(row.category) }}</td>
+            <td class="col-lv">
+              <select :value="row.level || ''"
+                      :disabled="!auth.isAdmin"
+                      class="inline-select"
+                      @change="onFieldChange(row, 'level', $event.target.value)">
+                <option value="">—</option>
+                <option v-for="lv in LEVELS" :key="lv" :value="lv">{{ levelLabel(lv) }}</option>
+              </select>
+            </td>
+            <td class="col-cat">
+              <select :value="row.category || ''"
+                      :disabled="!auth.isAdmin"
+                      class="inline-select"
+                      @change="onFieldChange(row, 'category', $event.target.value)">
+                <option value="">—</option>
+                <option v-for="c in CATEGORIES" :key="c" :value="c">{{ categoryLabel(c) }}</option>
+              </select>
+            </td>
             <td class="col-std">
               <select :value="row.standard_code || ''"
                       :disabled="!auth.isAdmin"
@@ -123,6 +139,22 @@ const pageSize = ref(20)
 
 const toast = reactive({ visible: false, msg: '', type: 'success' })
 function showToast(msg, type = 'success') { toast.msg = msg; toast.type = type; toast.visible = true }
+const LEVELS = ['critical', 'high', 'medium', 'low']
+const CATEGORIES = ['fault', 'performance', 'connectivity', 'environment']
+
+async function onFieldChange(row, field, newVal) {
+  if (!auth.isAdmin) return
+  const old = row[field]
+  row[field] = newVal || null
+  try {
+    await api.patch(`/api/driver_alarm_codes/${row.id}`, { [field]: newVal || null })
+    showToast(`已更新 ${field}`, 'success')
+  } catch (e) {
+    row[field] = old
+    showToast(e?.message || '保存失败', 'error')
+  }
+}
+
 function levelLabel(lv) { return { critical: '严重', high: '高', medium: '中', low: '低' }[lv] || (lv || '—') }
 function categoryLabel(c) { return { fault: '故障', performance: '性能', connectivity: '连通', environment: '环境' }[c] || (c || '—') }
 
@@ -166,15 +198,28 @@ async function reloadStdCodes() {
 async function onMapChange(row, newCode) {
   if (!auth.isAdmin) return
   const old = row.standard_code
+  const oldLevel = row.level
+  const oldCat = row.category
   row.standard_code = newCode || null
+
+  // DDP-S1: 联动继承 — 选了 standard_code 且本行 level/category NULL 时, 从 alarm_codes 自动继承
+  const body = { standard_code: newCode || null }
+  if (newCode) {
+    const ac = stdCodes.value.find(x => x.code === newCode)
+    if (ac) {
+      if (!row.level && ac.level) { body.level = ac.level; row.level = ac.level }
+      if (!row.category && ac.category) { body.category = ac.category; row.category = ac.category }
+    }
+  }
+
   try {
-    await api.patch(`/api/driver_alarm_codes/${row.id}`, {
-      standard_code: newCode || null,
-    })
-    showToast(newCode ? `已映射到 ${newCode}` : '已清除映射', 'success')
-    await reloadStdCodes()  // mapped_count 变化
+    await api.patch(`/api/driver_alarm_codes/${row.id}`, body)
+    showToast(newCode ? `已映射到 ${newCode}${body.level || body.category ? ' (含等级/类别)' : ''}` : '已清除映射', 'success')
+    await reloadStdCodes()
   } catch (e) {
     row.standard_code = old
+    row.level = oldLevel
+    row.category = oldCat
     showToast(e?.message || '保存失败', 'error')
   }
 }

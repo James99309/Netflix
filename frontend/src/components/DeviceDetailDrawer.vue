@@ -434,6 +434,9 @@
                         <span class="alarm-dot"
                               :class="isActiveStatus(c.current_status) ? 'dot-red' : 'dot-green'"></span>
                         <span class="alarm-row-name">{{ alarmCodeName(c) }}</span>
+                        <span v-if="c.level" :class="['level-chip', 'level-' + c.level]">
+                          {{ levelLabelV2(c.level) }}
+                        </span>
                         <span class="alarm-status-label"
                               :class="isActiveStatus(c.current_status) ? 'label-red' : 'label-gray'">
                           {{ statusLabelV2(c.current_status) }}
@@ -708,6 +711,10 @@ function alarmCodeName(c) {
 function isActiveStatus(s) {
   return s === 'triggered' || s === 'acknowledged' || s === 'processing'
 }
+function levelLabelV2(lv) {
+  return { critical: '严重', high: '高', medium: '中', low: '低' }[lv] || lv
+}
+
 function statusLabelV2(s) {
   return {
     triggered: '触发中',
@@ -2258,4 +2265,14 @@ onBeforeUnmount(clearAllPolls)
 .inst-status-pending { color: #dc2626; font-weight: 500; }
 .inst-status-processing { color: #d97706; font-weight: 500; }
 .inst-status-handled { color: var(--text-3); }
+
+/* DDP-S1: level chip (与 AlarmRuleTemplates 一致) */
+.level-chip {
+  padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 500; display: inline-block;
+}
+.level-critical { background: #fef2f2; color: #b91c1c; }
+.level-high     { background: #fff7ed; color: #c2410c; }
+.level-medium   { background: #eff6ff; color: #1d4ed8; }
+.level-low      { background: #f0fdf4; color: #15803d; }
+
 </style>
