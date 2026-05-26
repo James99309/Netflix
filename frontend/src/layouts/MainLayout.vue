@@ -282,7 +282,13 @@ const menuSections = computed(() => {
       key: 'my', label: '我的项目', icon: Briefcase,
       items: [
         { path: '/project-overview',     label: '项目总览', icon: LayoutDashboard },
-        { path: '/location-map',  label: '定位地图', icon: Map },
+        {
+          path: '/location-map', label: '定位地图', icon: Map,
+          children: [
+            { path: '/location-map/realtime', label: '实时定位', icon: Activity },
+            { path: '/location-map/history',  label: '历史轨迹', icon: History },
+          ],
+        },
         {
           path: '/alarm-center', label: '告警中心', icon: AlertTriangle,
           children: [

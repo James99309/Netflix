@@ -3943,3 +3943,90 @@ scripts/smoke_alarm_summary_v3.py 4/4 通过:
 - plan: docs/plans/2026-05-24-device-alarm-tab-v2-plan.md
 - 上游 v1 (5/24 上午) 936db94 feat(device-center): 设备列表 tabs 重构 + 详情抽屉告警 tab v2
 - 告警中心详情路由: /alarm-center/detail/:id (frontend/src/router/index.js:70)
+
+## 2026-05-26 — 定位地图阶段 1 Sprint 0 (基础骨架 + RBAC + LocationMapBase 抽取)
+
+### 范围
+
+定位引擎三阶段路线之**阶段 1 Sprint 0**, 把现有"定位地图"一级菜单从单页扩成**父级 + 2 个二级**:
+- 实时定位 (`/location-map/realtime`) — Sprint 1 实施
+- 历史轨迹 (`/location-map/history`) — Sprint 2 实施
+
+Sprint 0 仅做"骨架": 路由 + 菜单 + 公共组件抽取 + service 抽象层 + RBAC 权限. 两个二级页面是带 banner 的占位 shell, 都渲染相同的 LocationMapBase (沿用现有高德 3D + 区域 polygon + indoor 楼层模式).
+
+**11 个 task** (全签):
+1. T1 RBAC: 加 `location:view` + `location:history` 2 个 permission code, 分配 engineer + operator (viewer 通过 `:view` 后缀规则自动获得 view)
+2-3. T2/T3 前端 service 抽象层: `services/positions/` (mock + http + factory) — Mock 默认开, 阶段 2 后端落地后设 `VITE_USE_POSITIONS_MOCK=0` 切真实 HTTP
+4. T4 路由父子重构: `/location-map` 父级 + realtime + history children + `/personnel-locations` + `/my-project/locations` + `/trajectory` 全兼容重定向
+5. T5 路由 guard: 第三个 `router.beforeEach` 检查 `meta.requiresPermission`, 拒了 redirect `/` + console.warn
+6. T6 菜单父级 + 2 children (跟 alarm-center / device-center 风格一致)
+7. T7 LocationMapBase 抽取: 现 818 行 LocationMap.vue → 30 行 LocationMapLayout.vue + 849 行 components/LocationMapBase.vue (props 化 projectId + readOnly + emit 5 事件 + defineExpose 4 方法)
+8-9. T8/T9 RealtimePositioning + HistoryTrajectory shells (Sprint 1/2 占位 banner + 渲染 LocationMapBase)
+10. T10 旧 LocationMap.vue + Trajectory.vue 加 `[DEPRECATED 2026-05-26]` header (Sprint 1/2 落地后删, Sprint 0 保留防回滚)
+11. T11 build + deploy + 用户视觉验证
+
+### 翻车与恢复
+
+**事件**: T1-T6 实施期间全走 `docker cp` (容器 r-w 层), 在 T6 → T7 中间用户那边触发 `make deploy` (用于 ddp-s1 commit `44360f5`), 容器被 recreate, T1-T6 的 r-w 层改动全丢. T7-T10 在 recreate 之后才 docker cp, 留在新 r-w 层活下来.
+
+**症状**: 容器内 `permissions_catalog.py` mtime 回到 5/22 (image baked), MainLayout.vue 回到 5/25; T2/T3 的 `services/positions/` 目录消失; 路由 router/index.js 回到 pre-T4 状态. **DB 行保留** (bootstrap_rbac 已 INSERT, 不会因文件回滚而 DELETE).
+
+**根因**: 违反 memory `feedback_rebuild_image_reminder` ★★ — 多 task Sprint 全部走 docker cp 而不改 host 源码, 任何 third-party `make deploy` 都会摧毁中间产物.
+
+**恢复 (单 subagent 7 phase 完成)**:
+- Phase 1: 从容器把 T7-T10 4 个新文件 + 2 个改 header extract 回 host (这些是容器独有的, 不能丢)
+- Phase 2-6: 重做 T1-T6 改动**直接编辑 host 源码** `/root/Netflex_claude/Netflex/`
+- Phase 7: `make build-fe` + `make deploy` 全部 baked into image
+
+**新教训**: memory `feedback_rebuild_image_reminder` 已升级 — 多 task Sprint **必须直接改 host 源码**, 不要全程 docker cp 当 r-w 工作. 仅单次紧急 hotpatch 才允许 docker cp.
+
+### 文件 (10 处改动)
+
+**修改**:
+- `app/utils/permissions_catalog.py` — PERMISSION_CATALOG 加 2 条 + engineer/operator 各加 2 个 perm code
+- `frontend/src/router/index.js` — 父子路由 + 旧路径兼容 redirect + 第三个 beforeEach guard
+- `frontend/src/layouts/MainLayout.vue` — 定位地图菜单加 children
+- `frontend/src/views/LocationMap.vue` — 加 `[DEPRECATED 2026-05-26]` header
+- `frontend/src/views/Trajectory.vue` — 同上
+
+**新增**:
+- `frontend/src/services/positions/{types,mock,http,index}.js` — service 抽象层 (Mock 默认 + Factory)
+- `frontend/src/views/location-map/LocationMapLayout.vue` — 父级路由壳子 (面包屑 + router-view)
+- `frontend/src/views/location-map/RealtimePositioning.vue` — Sprint 1 shell
+- `frontend/src/views/location-map/HistoryTrajectory.vue` — Sprint 2 shell
+- `frontend/src/views/location-map/components/LocationMapBase.vue` — 公共地图基础组件 (props: projectId, readOnly; emit: area:dblclick, indoor:enter, indoor:exit, floor:change, map:ready; expose: enterIndoor, exitIndoor, switchFloor, getMarkerLayer)
+
+### 验证 (post-deploy)
+
+**DB**:
+```
+SELECT code FROM permissions WHERE code LIKE 'location:%';
+→ location:history, location:view (2 rows)
+
+SELECT r.slug, p.code FROM role_permissions rp
+  JOIN roles r ON r.id=rp.role_id
+  JOIN permissions p ON p.id=rp.permission_id
+  WHERE p.code LIKE 'location:%';
+→ engineer×2, operator×2, viewer×1 (admin 隐式)
+```
+
+**容器**: T1-T10 全部文件 baked into image (mtime > deploy 时间), 经 `make deploy` smoke pass (area.py SHA1 host=container, beacons API 200, app create OK).
+
+**用户视觉验证**:
+- /location-map → redirect /location-map/realtime, banner "Sprint 1 待实施" + 地图 ✓
+- /location-map/history → banner "Sprint 2 待实施" ✓
+- /trajectory → redirect /location-map/history ✓
+- /personnel-locations → redirect /location-map/realtime ✓
+
+### 部署
+
+`make deploy` (image rebuild + compose up --force-recreate). 不是热 patch — Sprint 0 改动持久化 in image.
+
+### 关联
+
+- spec: `docs/plans/2026-05-26-location-map-stage1-presentation-spec.md` (13 决策点)
+- plan: `docs/plans/2026-05-26-location-map-stage1-sprint0-plan.md` (11 task)
+- 路线 memory: `project_location_engine_planning.md` (outside-in 三阶段)
+- 教训 memory: `feedback_rebuild_image_reminder.md` 升级 (多 task Sprint 必须改 host 源)
+- 上游: LM 系列 (2026-04-24 重构) + LM-001/002/003 实施 (2026-05-24 LocationMap.vue 重构)
+- 下游 Sprint 1 (实时定位完整功能 14 子组件) + Sprint 2 (历史轨迹回放 6 子组件) 待单独 plan

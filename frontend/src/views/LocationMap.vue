@@ -1,4 +1,9 @@
 <!--
+  [DEPRECATED 2026-05-26] 本文件已被 location-map/ 目录替代 (LocationMapBase + RealtimePositioning + HistoryTrajectory).
+  路由 /location-map 已经指向 location-map/LocationMapLayout.vue, 不再引用本文件.
+  Sprint 1 落地后本文件将删除. Sprint 0 阶段保留以防回滚.
+
+  原 description:
   LocationMap.vue — 定位地图 (2026-05-24 重构: 原 PersonnelLocations + MapView 合并重写)
   浅色 3D AMap + 区域 Polygon + 区域 marker 立体光晕 + 中键旋转 + 屏幕空间命中
   双击 polygon 入室内楼层模式 (inline, 不跳转)

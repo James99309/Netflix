@@ -1,0 +1,183 @@
+/**
+ * 定位 service Mock 实现 — Sprint 0 阶段为前端 Sprint 1/2 开发提供假数据.
+ * 阶段 2 后端 Mock 推流器落地后, 通过 VITE_USE_POSITIONS_MOCK=0 切到 http.js 实现.
+ */
+
+const MOCK_DEVICES = [
+  { device_id: 101, name: '对讲机-A-01', mode: 'outdoor', base: { lng: 121.4737, lat: 31.2304 } },
+  { device_id: 102, name: '对讲机-A-02', mode: 'outdoor', base: { lng: 121.4742, lat: 31.2308 } },
+  { device_id: 103, name: '对讲机-B-01', mode: 'indoor', base: { area_id: 5, area_name: 'A 楼', floor_id: 12, floor_label: 'F3', x: 23.5, y: 17.8 } },
+  { device_id: 104, name: '对讲机-B-02', mode: 'indoor', base: { area_id: 5, area_name: 'A 楼', floor_id: 12, floor_label: 'F3', x: 18.2, y: 25.3 } },
+]
+
+function _jitter(value, amplitude) {
+  return value + (Math.random() - 0.5) * amplitude
+}
+
+function _generateOne(mock) {
+  if (mock.mode === 'outdoor') {
+    return {
+      device_id: mock.device_id,
+      mode: 'outdoor',
+      ts: new Date().toISOString(),
+      outdoor: {
+        lng: _jitter(mock.base.lng, 0.0005),
+        lat: _jitter(mock.base.lat, 0.0005),
+      },
+      source: 'engine',
+      is_stale: false,
+    }
+  }
+  return {
+    device_id: mock.device_id,
+    mode: 'indoor',
+    ts: new Date().toISOString(),
+    indoor: {
+      area_id: mock.base.area_id,
+      area_name: mock.base.area_name,
+      floor_id: mock.base.floor_id,
+      floor_label: mock.base.floor_label,
+      x: _jitter(mock.base.x, 1.5),
+      y: _jitter(mock.base.y, 1.5),
+      nearest_beacon_id: 88,
+      nearest_beacon_name: '信标-A3-08',
+      distance_to_beacon_m: 3.2 + Math.random() * 2,
+    },
+    source: 'engine',
+    is_stale: false,
+  }
+}
+
+/** @returns {Promise<import('./types').DevicePosition>} */
+async function getPosition(deviceId) {
+  const mock = MOCK_DEVICES.find(d => d.device_id === deviceId)
+  if (!mock) {
+    return {
+      device_id: deviceId,
+      mode: 'unknown',
+      ts: new Date().toISOString(),
+      source: 'engine',
+      is_stale: true,
+    }
+  }
+  return _generateOne(mock)
+}
+
+/** @returns {Promise<import('./types').PositionSnapshot>} */
+async function getSnapshot(projectId, params = {}) {
+  const items = MOCK_DEVICES.map(_generateOne)
+  return {
+    ts: new Date().toISOString(),
+    items,
+    total: items.length,
+  }
+}
+
+/**
+ * 模拟 SSE: 返回一个 EventTarget-like 对象, 1Hz 发 position_update 事件.
+ * 接口跟原生 EventSource 兼容: addEventListener / close.
+ */
+function streamPositions(projectId, { onUpdate, onLost, onError } = {}) {
+  let timer = null
+  let alive = true
+
+  const tick = () => {
+    if (!alive) return
+    const items = MOCK_DEVICES.map(_generateOne)
+    onUpdate?.({ ts: new Date().toISOString(), items })
+  }
+
+  timer = setInterval(tick, 1000)
+  tick()  // 立即推一次
+
+  return {
+    close() {
+      alive = false
+      if (timer) { clearInterval(timer); timer = null }
+    },
+  }
+}
+
+/** @returns {Promise<import('./types').TrajectoryResponse>} */
+async function getTrajectory(deviceId, { start, end, simplify = true, epsilon_m = 1.0 } = {}) {
+  const startTs = new Date(start).getTime()
+  const endTs = new Date(end).getTime()
+  const span = endTs - startTs
+  const N = 60
+  const points = []
+  for (let i = 0; i < N; i++) {
+    const ts = new Date(startTs + (span * i) / N).toISOString()
+    if (i < N / 3) {
+      points.push({
+        ts,
+        mode: 'outdoor',
+        outdoor: { lng: 121.4737 + i * 0.0001, lat: 31.2304 + i * 0.0001 },
+      })
+    } else if (i < (2 * N) / 3) {
+      points.push({
+        ts,
+        mode: 'indoor',
+        indoor: {
+          area_id: 5, area_name: 'A 楼',
+          floor_id: 12, floor_label: 'F3',
+          x: 10 + (i - N / 3) * 0.5,
+          y: 10 + (i - N / 3) * 0.3,
+        },
+      })
+    } else {
+      points.push({
+        ts,
+        mode: 'outdoor',
+        outdoor: {
+          lng: 121.4737 + (N - i) * 0.0001,
+          lat: 31.2304 + (N - i) * 0.0001,
+        },
+      })
+    }
+  }
+  return {
+    device_id: deviceId,
+    start, end,
+    points,
+    stats: {
+      total_distance_m: 1234.5,
+      total_duration_s: Math.floor((endTs - startTs) / 1000),
+      floor_switches: 2,
+      area_dwell_top: [
+        { area_id: 5, area_name: 'A 楼', duration_s: Math.floor((endTs - startTs) / 3000) },
+      ],
+      avg_speed_mps: 0.8,
+      max_speed_mps: 3.2,
+    },
+    stops: [
+      {
+        start_ts: new Date(startTs + span * 0.4).toISOString(),
+        end_ts: new Date(startTs + span * 0.5).toISOString(),
+        duration_s: Math.floor((span * 0.1) / 1000),
+        mode: 'indoor',
+        indoor: { area_id: 5, area_name: 'A 楼', floor_id: 12, floor_label: 'F3', x: 23, y: 18 },
+      },
+    ],
+  }
+}
+
+/** 项目级统计 — 从 MOCK_DEVICES 派生, 避免硬编码不一致 */
+async function getProjectStats(projectId) {
+  const indoorCount = MOCK_DEVICES.filter(d => d.mode === 'indoor').length
+  return {
+    ts: new Date().toISOString(),
+    overview: { online: MOCK_DEVICES.length, offline: 0, alarm: 0 },
+    areas: [
+      { area_id: 5, area_name: 'A 楼', device_count: indoorCount, alarm_count: 0, online_rate: 1.0, alarm_severity: 'normal' },
+    ],
+    timeseries_1h: [],
+  }
+}
+
+export const mockPositionsService = {
+  getPosition,
+  getSnapshot,
+  streamPositions,
+  getTrajectory,
+  getProjectStats,
+}

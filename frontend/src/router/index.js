@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '../stores/auth'
 
 const routes = [
   {
@@ -41,7 +42,9 @@ const routes = [
       { path: 'devices', name: 'Devices', component: () => import('../views/Devices.vue'), meta: { title: '设备管理' } },
       { path: 'device-map', name: 'DeviceMap', component: () => import('../views/DeviceMapView.vue'), meta: { title: '设备地图' } },
       { path: 'pending-devices', redirect: () => ({ path: '/devices', query: { tab: 'stranger' } }) },
-      { path: 'trajectory', name: 'Trajectory', component: () => import('../views/Trajectory.vue'), meta: { title: '历史轨迹' } },
+      // Sprint 0 (2026-05-26): 旧历史轨迹页废弃, 重定向到 /location-map/history (新二级菜单)
+      // Trajectory.vue 文件 Sprint 2 落地后删除, 暂时保留以防回滚
+      { path: 'trajectory', redirect: '/location-map/history' },
       { path: 'patrol-routes', name: 'PatrolRoutes', component: () => import('../views/PatrolRoutes.vue'), meta: { title: '巡更点位/路线' } },
       { path: 'patrol-plans', name: 'PatrolPlans', component: () => import('../views/PatrolPlans.vue'), meta: { title: '巡更计划' } },
       { path: 'patrol-tasks', name: 'PatrolTasks', component: () => import('../views/PatrolTasks.vue'), meta: { title: '巡更任务' } },
@@ -54,8 +57,17 @@ const routes = [
       // 2026-05-22 原 /my-project/:tab 聚合页拆为 4 个独立一级菜单
       { path: 'project-overview', name: 'ProjectOverview', component: () => import('../views/ProjectOverview.vue'), meta: { title: '项目总览' } },
       { path: 'system-topology', redirect: '/device-center/topology' },
-      { path: 'location-map', name: 'LocationMap', component: () => import('../views/LocationMap.vue'), meta: { title: '定位地图' } },
-      { path: 'personnel-locations', redirect: '/location-map' },
+      {
+        path: 'location-map',
+        component: () => import('../views/location-map/LocationMapLayout.vue'),
+        meta: { title: '定位地图', requiresPermission: 'location:view' },
+        children: [
+          { path: '', redirect: '/location-map/realtime' },
+          { path: 'realtime', name: 'LocationRealtime', component: () => import('../views/location-map/RealtimePositioning.vue'), meta: { title: '实时定位', requiresPermission: 'location:view' } },
+          { path: 'history',  name: 'LocationHistory',  component: () => import('../views/location-map/HistoryTrajectory.vue'),  meta: { title: '历史轨迹', requiresPermission: 'location:history' } },
+        ],
+      },
+      { path: 'personnel-locations', redirect: '/location-map/realtime' },
       {
         path: 'alarm-center',
         component: () => import('../views/AlarmCenter.vue'),
@@ -86,7 +98,7 @@ const routes = [
       { path: 'my-project', redirect: '/project-overview' },
       { path: 'my-project/overview', redirect: '/project-overview' },
       { path: 'my-project/topology', redirect: '/device-center/topology' },
-      { path: 'my-project/locations', redirect: '/location-map' },
+      { path: 'my-project/locations', redirect: '/location-map/realtime' },
       { path: 'my-project/alarm-center', redirect: '/alarm-center' },
       { path: 'me', name: 'PersonalCenter', component: () => import('../views/PersonalCenter.vue'), meta: { title: '个人中心' } },
       { path: 'users', name: 'Users', component: () => import('../views/Users.vue'), meta: { title: '账户管理', role: 'admin' } },
@@ -147,6 +159,16 @@ router.beforeEach(async (to) => {
       window.__netflex_project_inited = true
     }
   } catch { /* 网络失败不强制跳转 */ }
+})
+
+// Sprint 0 (2026-05-26): permission-based guard, 新增不干扰旧 role meta
+router.beforeEach((to) => {
+  if (!to.meta.requiresPermission) return
+  const auth = useAuthStore()
+  if (!auth.hasPermission(to.meta.requiresPermission)) {
+    console.warn('[router] denied:', to.fullPath, 'requires', to.meta.requiresPermission)
+    return { path: '/' }
+  }
 })
 
 export default router

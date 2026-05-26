@@ -60,6 +60,8 @@ PERMISSION_CATALOG = [
     ('floor:create',         'map',     '创建楼层',        None),
     ('floor:edit',           'map',     '编辑楼层',        '含图片/标尺'),
     ('floor:delete',         'map',     '删除楼层',        None),
+    ('location:view',        'map',     '查看定位地图',    '进入定位地图模块, 看实时定位, 进行目标跟踪'),
+    ('location:history',     'map',     '查看历史轨迹',    '查询/回放他人的历史轨迹'),
 
     # ── 告警 ──
     ('alarm:view',           'alarm',   '查看告警',        '含实时 + 历史'),
@@ -140,6 +142,7 @@ BUILTIN_ROLES = [
             'department:view', 'department:create', 'department:edit', 'department:delete',
             'area:view', 'area:create', 'area:edit', 'area:delete',
             'floor:create', 'floor:edit', 'floor:delete',
+            'location:view', 'location:history',
             'alarm:view', 'alarm_rule:view', 'alarm_rule:edit_template', 'alarm_rule:bind_system',
             'driver:view', 'driver:upload', 'driver:delete', 'driver:assign',
             'driver_type:view', 'driver_type:create', 'driver_type:edit', 'driver_type:delete',
@@ -159,6 +162,7 @@ BUILTIN_ROLES = [
             'device:view',
             'personnel:view', 'department:view',
             'area:view',
+            'location:view', 'location:history',
             'alarm:view', 'alarm:handle', 'alarm:export',
             'patrol:view', 'patrol:create', 'patrol:edit', 'patrol:execute',
             'workorder:view', 'workorder:create', 'workorder:edit', 'workorder:handle',

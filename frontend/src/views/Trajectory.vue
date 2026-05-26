@@ -1,4 +1,9 @@
 <!--
+  [DEPRECATED 2026-05-26] 本文件已被 location-map/HistoryTrajectory.vue 替代.
+  路由 /trajectory 已重定向到 /location-map/history, 不再引用本文件.
+  Sprint 2 落地后本文件将删除. Sprint 0 阶段保留以防回滚.
+
+  原 description:
   Trajectory.vue — 历史轨迹回放 (Sprint D)
   - 选设备 + 时间范围 → 拉 trajectory points
   - AMap 画 polyline + 当前位置 marker
