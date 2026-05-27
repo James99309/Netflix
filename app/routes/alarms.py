@@ -136,91 +136,41 @@ def _resolve_alarm_metadata(device_id, alarm_type, code, driver_version_id=None)
 @bp.route('/api/alarms', methods=['GET'])
 @login_required
 def list_alarms():
-    q = Alarm.query
+    # DDP-S2: 下沉到 alarm_facade.list_alarms, view_mode 决定前台过滤
+    from app.services import alarm_facade
 
-    project_id = request.args.get('project_id', type=int)
-    if project_id is not None:
-        q = q.filter(Alarm.project_id == project_id)
-    q = apply_project_scope(q, Alarm.project_id)
-
-    real_time = request.args.get('real_time') in ('1', 'true')
-    if real_time:
-        q = q.filter(Alarm.status.in_(['triggered', 'acknowledged', 'processing']))
-    elif request.args.get('status'):
-        statuses = [s for s in request.args['status'].split(',') if s]
-        if statuses:
-            q = q.filter(Alarm.status.in_(statuses))
-
-    if request.args.get('alarm_type'):
-        q = q.filter(Alarm.alarm_type == request.args['alarm_type'])
-    if request.args.get('device_id'):
-        q = q.filter(Alarm.device_id == int(request.args['device_id']))
-
-    # 5.13 area_id 过滤 (大屏地图模式选区域时缩小数据范围)
-    area_id = request.args.get('area_id', type=int)
-    if area_id is not None:
-        q = q.filter(Alarm.area_id == area_id)
-    # B.5 (v0.6 2026-05-22): system_ids[] 多选过滤 (含 ?system_ids=1,2,3 / ?system_ids[]=1&system_ids[]=2)
-    # 兼容老的单选 ?system_id=1
+    # system_ids 兼容多种参数形式
     system_ids_param = request.args.getlist('system_ids[]')
     if not system_ids_param:
         raw = request.args.get('system_ids') or request.args.get('system_id')
         if raw:
             system_ids_param = [s.strip() for s in str(raw).split(',') if s.strip()]
-    if system_ids_param:
-        try:
-            sids = [int(s) for s in system_ids_param]
-        except ValueError:
-            return jsonify({'error': 'system_ids 必须是整数列表'}), 400
-        if sids:
-            q = q.filter(Alarm.system_id.in_(sids))
+    try:
+        system_ids = [int(s) for s in system_ids_param] if system_ids_param else None
+    except ValueError:
+        return jsonify({'error': 'system_ids 必须是整数列表'}), 400
 
-    sn = request.args.get('sn')
-    device_type = request.args.get('device_type')
-    if sn or device_type:
-        sub = Device.query.filter(Device.deleted_at.is_(None))
-        if sn:
-            sub = sub.filter(Device.name == sn)
-        if device_type:
-            sub = sub.filter(Device.device_type == device_type)
-        ids = [d.id for d in sub.all()]
-        q = q.filter(Alarm.device_id.in_(ids)) if ids else q.filter(db.false())
+    status_param = request.args.get('status')
+    status_list = [s for s in status_param.split(',') if s] if status_param else None
 
-    if request.args.get('since'):
-        q = q.filter(Alarm.created_at >= request.args['since'])
-    if request.args.get('until'):
-        q = q.filter(Alarm.created_at <= request.args['until'])
-
-    # G-031 C.3: 抑制过滤
-    suppress = request.args.get('suppress')
-    if suppress == 'hidden':
-        q = q.filter(Alarm.suppressed_by.is_(None))
-    elif suppress == 'only':
-        q = q.filter(Alarm.suppressed_by.isnot(None))
-
-    page = max(int(request.args.get('page', 1)), 1)
-    page_size = min(max(int(request.args.get('page_size', 20)), 1), 200)
-    total = q.count()
-    # G-031.1 (2026-05-21): 改按 updated_at desc — dedup 累加的"持续在响"告警浮顶
-    alarms = q.order_by(Alarm.updated_at.desc()) \
-               .offset((page - 1) * page_size) \
-               .limit(page_size) \
-               .all()
-
-    device_ids = {a.device_id for a in alarms if a.device_id}
-    user_ids = {a.handled_by for a in alarms if a.handled_by}
-    alarm_types = {a.alarm_type for a in alarms if a.alarm_type}
-
-    device_map = {d.id: d for d in Device.query.filter(Device.id.in_(device_ids)).all()} if device_ids else {}
-    user_map = {u.id: u for u in User.query.filter(User.id.in_(user_ids)).all()} if user_ids else {}
-    code_map = {c.code: c for c in AlarmCode.query.filter(AlarmCode.code.in_(alarm_types)).all()} if alarm_types else {}
-
-    return jsonify({
-        'items': [a.to_dict(device_map, user_map, code_map) for a in alarms],
-        'total': total,
-        'page': page,
-        'page_size': page_size,
-    })
+    result = alarm_facade.list_alarms(
+        project_id=request.args.get('project_id', type=int),
+        view_mode=request.args.get('view_mode', alarm_facade.VIEW_USER),
+        real_time=request.args.get('real_time') in ('1', 'true'),
+        status=status_list,
+        system_ids=system_ids,
+        device_id=request.args.get('device_id', type=int),
+        alarm_type=request.args.get('alarm_type'),
+        sn=request.args.get('sn'),
+        device_type=request.args.get('device_type'),
+        area_id=request.args.get('area_id', type=int),
+        since=request.args.get('since'),
+        until=request.args.get('until'),
+        suppress=request.args.get('suppress'),
+        page=request.args.get('page', 1, type=int),
+        page_size=request.args.get('page_size', 20, type=int),
+    )
+    return jsonify(result)
 
 
 @bp.route('/api/alarms/<int:aid>', methods=['GET'])
@@ -240,111 +190,13 @@ def get_alarm(aid):
 @bp.route('/api/alarms/stats', methods=['GET'])
 @login_required
 def alarm_stats():
-    now = datetime.now(timezone.utc)
-    project_id = request.args.get('project_id', type=int)
-    # 5.13 area_id 过滤 (大屏地图模式选区域时缩小数据范围)
-    area_id = request.args.get('area_id', type=int)
-
-    base_q = Alarm.query
-    if project_id is not None:
-        base_q = base_q.filter(Alarm.project_id == project_id)
-    if area_id is not None:
-        base_q = base_q.filter(Alarm.area_id == area_id)
-    base_q = apply_project_scope(base_q, Alarm.project_id)
-
-    rows = db.session.query(Alarm.status, db.func.count(Alarm.id))
-    if project_id is not None:
-        rows = rows.filter(Alarm.project_id == project_id)
-    if area_id is not None:
-        rows = rows.filter(Alarm.area_id == area_id)
-    rows = apply_project_scope(rows, Alarm.project_id)
-    rows = rows.group_by(Alarm.status).all()
-    status_counts = {s: n for s, n in rows}
-
-    since_24h = now - timedelta(hours=24)
-    last_24h = base_q.filter(Alarm.created_at >= since_24h).count()
-
-    # Device health: online+no_pending=healthy / offline=offline / has_pending=alarm
-    dev_q = Device.query.filter(Device.deleted_at.is_(None))
-    if project_id is not None:
-        dev_q = dev_q.filter(Device.project_id == project_id)
-    if area_id is not None:
-        dev_q = dev_q.filter(Device.area_id == area_id)
-    dev_q = apply_project_scope(dev_q, Device.project_id)
-    devices_all = dev_q.all()
-    pending_device_ids = {
-        row[0] for row in db.session.query(Alarm.device_id)
-            .filter(Alarm.status.in_(['triggered', 'acknowledged', 'processing']))
-            .distinct().all()
-        if row[0]
-    }
-    dev_healthy = dev_offline = dev_alarm = 0
-    for d in devices_all:
-        if d.id in pending_device_ids:
-            dev_alarm += 1
-        elif (d.status or 'offline') == 'offline':
-            dev_offline += 1
-        else:
-            dev_healthy += 1
-
-    # Sprint -1 (overview module timezone refactor 2026-05-10):
-    #   Alarm.created_at is stored naive UTC. Buckets use project timezone.
-    local_now = project_now()  # aware in project tz
-
-    # 24 hourly buckets in project tz (index 0 = 23h ago, index 23 = current hour)
-    hour_start_local = local_now.replace(minute=0, second=0, microsecond=0)
-    since_24h_local = hour_start_local - timedelta(hours=23)
-    since_24h_utc_naive = since_24h_local.astimezone(timezone.utc).replace(tzinfo=None)
-    hour_start_naive = hour_start_local.replace(tzinfo=None)
-    trend_24h = [0] * 24
-    rows_24 = base_q.filter(Alarm.created_at >= since_24h_utc_naive).all()
-    for a in rows_24:
-        created_h_local = utc_naive_to_local_hour_bucket(a.created_at)
-        delta_h = int((hour_start_naive - created_h_local).total_seconds() // 3600)
-        idx = 23 - delta_h
-        if 0 <= idx < 24:
-            trend_24h[idx] += 1
-
-    # 7 daily buckets in project tz (index 0 = 6d ago, index 6 = today)
-    day_start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
-    since_7d_local = day_start_local - timedelta(days=6)
-    since_7d_utc_naive = since_7d_local.astimezone(timezone.utc).replace(tzinfo=None)
-    day_start_naive = day_start_local.replace(tzinfo=None)
-    trend_7d = [0] * 7
-    rows_7 = base_q.filter(Alarm.created_at >= since_7d_utc_naive).all()
-    for a in rows_7:
-        created_d_local = utc_naive_to_local_day_bucket(a.created_at)
-        delta_d = (day_start_naive - created_d_local).days
-        idx = 6 - delta_d
-        if 0 <= idx < 7:
-            trend_7d[idx] += 1
-
-    # v0.6: 5 态拆分 + 兼容老字段 (pending/handled 仍返回, 但语义改为活跃 / 终态聚合)
-    _active_total = (status_counts.get('triggered', 0)
-                     + status_counts.get('acknowledged', 0)
-                     + status_counts.get('processing', 0))
-    _terminal_total = (status_counts.get('resolved', 0)
-                       + status_counts.get('closed', 0))
-    return jsonify({
-        'triggered': status_counts.get('triggered', 0),
-        'acknowledged': status_counts.get('acknowledged', 0),
-        'processing': status_counts.get('processing', 0),
-        'resolved': status_counts.get('resolved', 0),
-        'closed': status_counts.get('closed', 0),
-        'ignored': status_counts.get('ignored', 0),
-        # 老字段兼容 (前端 v0.6 完工后可删)
-        'pending': _active_total,
-        'handled': _terminal_total,
-        'last_24h': last_24h,
-        'devices': {
-            'total': len(devices_all),
-            'healthy': dev_healthy,
-            'offline': dev_offline,
-            'alarm': dev_alarm,
-        },
-        'trend_24h': trend_24h,
-        'trend_7d': trend_7d,
-    })
+    # DDP-S2: 下沉到 alarm_facade.alarm_stats
+    from app.services import alarm_facade
+    return jsonify(alarm_facade.alarm_stats(
+        project_id=request.args.get('project_id', type=int),
+        view_mode=request.args.get('view_mode', alarm_facade.VIEW_USER),
+        area_id=request.args.get('area_id', type=int),
+    ))
 
 
 # ── G-031.2 (2026-05-21): 设备告警全景 (管理员视角, 不经过 noise_engine) ──
@@ -352,191 +204,18 @@ def alarm_stats():
 @bp.route('/api/devices/<int:did>/alarm-summary', methods=['GET'])
 @login_required
 def device_alarm_summary(did):
-    from app.models.driver import DriverAlarmCode
-
-    dev = Device.query.get_or_404(did)
-    now = datetime.now(timezone.utc)
-    since_param = request.args.get('since')
-    since_dt = None
-    since_naive = None
-    if since_param:
-        try:
-            s = since_param.replace('Z', '+00:00')
-            since_dt = datetime.fromisoformat(s)
-            if since_dt.tzinfo is None:
-                since_dt = since_dt.replace(tzinfo=timezone.utc)
-            since_naive = since_dt.replace(tzinfo=None)
-        except ValueError:
-            return jsonify({'error': 'invalid since param'}), 400
-
-    # 1) 驱动字典 (该设备的告警码全集) — 复用本文件已有的 driver_version_id 反查
-    driver_version_id = _resolve_driver_version_id_for_device(did)
-    code_dict = []
-    if driver_version_id:
-        code_dict = DriverAlarmCode.query.filter_by(
-            driver_version_id=driver_version_id,
-        ).all()
-    code_dict_map = {c.code: c for c in code_dict}
-
-    # 2) alarms 实例 — 全量, 无 since 无 status 过滤 (管理员要看完整时序)
-    alarms_all = Alarm.query.filter_by(device_id=did)\
-        .order_by(Alarm.created_at.desc()).all()
-
-    # 2.5) v2 (2026-05-24): 批量预加载 handled_by/closed_by 对应 User,
-    # 用于 instances[].handled_by_name / closed_by_name
-    user_ids = set()
-    for _a in alarms_all:
-        if _a.handled_by:
-            user_ids.add(_a.handled_by)
-        if _a.closed_by:
-            user_ids.add(_a.closed_by)
-    user_map = {}
-    if user_ids:
-        from app.models.user import User as _User
-        for u in _User.query.filter(_User.id.in_(user_ids)).all():
-            user_map[u.id] = u
-
-    # 3) alarm_events 事件点 — 按 since 过滤
-    events_q = AlarmEvent.query.filter(AlarmEvent.device_id == did)
-    if since_dt is not None:
-        events_q = events_q.filter(AlarmEvent.occurred_at >= since_dt)
-    events_all = events_q.order_by(AlarmEvent.occurred_at.desc()).all()
-
-    # 4) 按 alarm_type / alarm_code 分组
-    by_code_instances = {}
-    for a in alarms_all:
-        by_code_instances.setdefault(a.alarm_type, []).append(a)
-    by_code_events = {}
-    for e in events_all:
-        by_code_events.setdefault(e.alarm_code, []).append(e)
-
-    # 5) 合并组装 — v2 (2026-05-24): 严格锚到驱动字典, 字典外的"野"告警实例
-    #    不再混入设备视角 (历史 stray 数据如 driver_version_id=NULL 的旧告警通过
-    #    告警中心仍可见, 仅设备详情抽屉隐藏)
-    all_codes = set(code_dict_map.keys())
-
-    stats_active = 0
-    stats_in_range_total_times = 0
-    stats_in_range_event_count = 0
-    stats_distinct_codes_ever = 0
-
-    codes_out = []
-    for code in sorted(all_codes):
-        instances = by_code_instances.get(code, [])
-        events = by_code_events.get(code, [])
-        dict_entry = code_dict_map.get(code)
-
-        # instances_in_range: 与 [since, now] 区间有交集的实例 (handled_at 在 since 之前的不要)
-        if since_naive is not None:
-            instances_in_range = [
-                a for a in instances
-                if (a.handled_at is None) or (a.handled_at >= since_naive)
-            ]
-        else:
-            instances_in_range = instances
-
-        # current_status (v0.6): triggered > acknowledged > processing > recovered > never
-        cur_status = 'never'
-        cur_alarm_id = None
-        for _state in ('triggered', 'acknowledged', 'processing'):
-            for a in instances:
-                if a.status == _state:
-                    cur_status, cur_alarm_id = _state, a.id
-                    break
-            if cur_status != 'never':
-                break
-        if cur_status == 'never' and instances:
-            cur_status, cur_alarm_id = 'recovered', instances[0].id
-
-        # stats 累加
-        if cur_status in ('triggered', 'acknowledged', 'processing'):
-            stats_active += 1
-        if instances:
-            stats_distinct_codes_ever += 1
-        stats_in_range_total_times += sum(a.alarm_times for a in instances_in_range)
-        stats_in_range_event_count += len(events)
-
-        first_occurred = min((a.created_at for a in instances), default=None)
-        last_seen = max(
-            ((a.updated_at or a.created_at) for a in instances), default=None
-        )
-
-        codes_out.append({
-            'code': code,
-            'name': (dict_entry.name if dict_entry and dict_entry.name else code),
-            'level': (dict_entry.level if dict_entry else None),
-            # 2026-05-24: 抽屉告警 tab v2 - 未触发项展开后显示驱动定义说明
-            'description': (dict_entry.description if dict_entry else None),
-            'driver_version_id': driver_version_id,
-            'current_status': cur_status,
-            'current_alarm_id': cur_alarm_id,
-            'total_times': sum(a.alarm_times for a in instances),
-            'first_occurred': first_occurred.isoformat() if first_occurred else None,
-            'last_seen': last_seen.isoformat() if last_seen else None,
-            'instances': [
-                {
-                    'alarm_id': a.id,
-                    'status': a.status,
-                    'start': a.created_at.isoformat() if a.created_at else None,
-                    'end': a.handled_at.isoformat() if a.handled_at else None,
-                    'alarm_times': a.alarm_times,
-                    'handled_by': a.handled_by,
-                    'handled_at': a.handled_at.isoformat() if a.handled_at else None,
-                    'updated_at': a.updated_at.isoformat() if a.updated_at else None,
-                    # v2 新增 8 字段 (2026-05-24 抽屉告警 tab 重设计)
-                    'handled_by_name': (
-                        (user_map[a.handled_by].realname or user_map[a.handled_by].account)
-                        if (a.handled_by and a.handled_by in user_map) else None
-                    ),
-                    'recovered_at': a.recovered_at.isoformat() if a.recovered_at else None,
-                    'recovery_source': a.recovery_source,
-                    'closed_at': a.closed_at.isoformat() if a.closed_at else None,
-                    'closed_by': a.closed_by,
-                    'closed_by_name': (
-                        (user_map[a.closed_by].realname or user_map[a.closed_by].account)
-                        if (a.closed_by and a.closed_by in user_map) else None
-                    ),
-                    'handle_note': a.handle_note,
-                    'ignore_reason': a.ignore_reason,
-                }
-                for a in instances_in_range
-            ],
-            'events': [
-                {
-                    'type': e.event_type,
-                    'at': e.occurred_at.isoformat() if e.occurred_at else None,
-                }
-                for e in events
-            ],
-        })
-
-    # 排序: pending/processing 优先, 然后 recovered, 然后 never; 组内按 last_seen 倒序
-    _STATUS_RANK = {'triggered': 0, 'acknowledged': 1, 'processing': 2, 'recovered': 3, 'never': 4}
-    codes_out.sort(key=lambda c: (
-        _STATUS_RANK.get(c['current_status'], 9),
-        -(datetime.fromisoformat(c['last_seen']).timestamp() if c['last_seen'] else 0),
-    ))
-
-    # 2026-05-24: 近 24h 累计触发次数 (顶部 stats 卡 2 用, 不受 since 参数影响)
-    since_24h = now.replace(tzinfo=None) - timedelta(hours=24)
-    last_24h_times = sum(
-        a.alarm_times for a in alarms_all
-        if (a.handled_at is None) or (a.handled_at >= since_24h)
+    # DDP-S2: 下沉到 alarm_facade.device_alarm_summary
+    # admin 模式显示所有告警含字典外 (is_in_dict=False), user 模式严格锚字典 (B12).
+    from app.services import alarm_facade
+    Device.query.get_or_404(did)  # 404 边界
+    result = alarm_facade.device_alarm_summary(
+        device_id=did,
+        view_mode=request.args.get('view_mode', alarm_facade.VIEW_USER),
+        since=request.args.get('since'),
     )
-
-    return jsonify({
-        'device_id': did,
-        'since': since_dt.isoformat() if since_dt else None,
-        'now': now.isoformat(),
-        'stats': {
-            'active': stats_active,
-            'in_range_total_times': stats_in_range_total_times,
-            'in_range_event_count': stats_in_range_event_count,
-            'distinct_codes_ever': stats_distinct_codes_ever,
-            'last_24h_times': last_24h_times,
-        },
-        'codes': codes_out,
-    })
+    if 'error' in result:
+        return jsonify(result), 400
+    return jsonify(result)
 
 
 # ── Alarm code dictionary ────────────────────────────────────────────
@@ -755,114 +434,20 @@ def handle_alarm(aid):
 # G-030: /api/alarm-rules PUT 已删 (见上方注释)
 
 
-# ── v0.6 告警中心 (S1.B.3/B.4 2026-05-22): 5 态状态机 transition + handle_logs ──
-# 状态机: triggered → acknowledged → processing → resolved → closed (+ ignored 旁路)
-# 每次 transition 落 alarm_handle_logs 一条 + AlarmEvent + SSE
-
-_TRANSITION_RULES = {
-    # action          : (allowed from set,                              to_status)
-    'acknowledge'     : ({'triggered'},                                  'acknowledged'),
-    'start_processing': ({'triggered', 'acknowledged'},                  'processing'),
-    'resolve'         : ({'triggered', 'acknowledged', 'processing'},    'resolved'),
-    'close'           : ({'resolved'},                                   'closed'),
-    'ignore'          : ({'triggered'},                                  'ignored'),
-}
-
-
-def _apply_alarm_transition(alarm, action, uid, payload):
-    """Mutate alarm + insert handle_log + AlarmEvent. Returns (ok, err, http_code)."""
-    from app.models.alarm_handle_log import AlarmHandleLog
-
-    rule = _TRANSITION_RULES.get(action)
-    if rule is None:
-        return False, f'unknown action {action}', 400
-    allowed_from, to_status = rule
-    if alarm.status not in allowed_from:
-        return False, f'当前状态 {alarm.status} 不允许执行 {action}', 409
-
-    now = datetime.now(timezone.utc)
-    from_status = alarm.status
-    note = (payload.get('note') or '').strip() or None
-
-    alarm.status = to_status
-    alarm.updated_at = now
-
-    if action == 'acknowledge':
-        alarm.handled_by = uid
-        if note:
-            alarm.handle_note = note
-    elif action == 'start_processing':
-        if alarm.handled_by is None:
-            alarm.handled_by = uid
-        if note:
-            alarm.handle_note = note
-    elif action == 'resolve':
-        alarm.handled_by = uid
-        alarm.handled_at = now
-        alarm.recovered_at = now
-        alarm.recovery_source = 'manual'
-        if note:
-            alarm.handle_note = note
-    elif action == 'close':
-        alarm.closed_at = now
-        alarm.closed_by = uid
-        if note:
-            alarm.handle_note = (alarm.handle_note + '\n' + note) if alarm.handle_note else note
-    elif action == 'ignore':
-        reason = (payload.get('reason') or '').strip()
-        if not reason:
-            return False, 'ignore 必须提供 reason', 400
-        alarm.ignore_reason = reason
-        alarm.handled_by = uid
-        alarm.handled_at = now
-
-    db.session.add(AlarmHandleLog(
-        alarm_id=alarm.id,
-        user_id=uid,
-        action=action,
-        from_status=from_status,
-        to_status=to_status,
-        comment=note,
-        extra=payload.get('extra'),
-    ))
-
-    event_type = 'cleared' if action == 'resolve' else 'handled'
-    db.session.add(AlarmEvent(
-        alarm_id=alarm.id,
-        device_id=alarm.device_id,
-        alarm_code=alarm.alarm_type,
-        event_type=event_type,
-        occurred_at=now,
-    ))
-
-    return True, None, 200
-
-
-def _publish_alarm_transition(alarm, action):
-    try:
-        dev = Device.query.get(alarm.device_id) if alarm.device_id else None
-        pid = dev.project_id if dev else None
-        if pid:
-            hub.publish(pid, 'alarm.transition', {
-                'id': alarm.id,
-                'device_id': alarm.device_id,
-                'action': action,
-                'status': alarm.status,
-            })
-    except Exception:
-        pass
+# DDP-S2: 5 态状态机已下沉到 alarm_facade.handle_alarm_transition
+# 这里只剩薄 wrapper 给 5 个 action endpoint 用 + legacy /handle endpoint
 
 
 def _do_alarm_transition(aid, action):
-    alarm = Alarm.query.get_or_404(aid)
+    """Thin wrapper delegating to alarm_facade.handle_alarm_transition."""
+    from app.services import alarm_facade
+    Alarm.query.get_or_404(aid)  # 404 边界
     uid = int(get_jwt_identity())
     payload = request.get_json(silent=True) or {}
-    ok, err, code = _apply_alarm_transition(alarm, action, uid, payload)
-    if not ok:
-        return jsonify({'error': err}), code
-    db.session.commit()
-    _publish_alarm_transition(alarm, action)
-    return jsonify(alarm.to_dict())
+    result = alarm_facade.handle_alarm_transition(aid, action, uid, payload)
+    if not result.get('ok'):
+        return jsonify({'error': result.get('error')}), result.get('http_code', 500)
+    return jsonify(result['alarm'])
 
 
 @bp.route('/api/alarms/<int:aid>/acknowledge', methods=['POST'])

@@ -6,6 +6,89 @@
 
 ---
 
+## DDP-S2 设备数据中台 Sprint 2 阶段 1 — alarm_facade 下沉 + alarms.py 5 handler 迁移
+
+**时间:** 2026-05-27
+**触发:** DDP-S1 完成后, 用户启动 Sprint 2 视图层下沉. 11 view 散布 SQL 在 10+ handler, 同指标在不同 view 因过滤/窗口不一致, 业务分层原则 (前台过滤 / 后台原始) 未落地.
+**前置:** DDP-S1 (commit 44360f5), spec `~/.claude/plans/2026-05-26-ddp-sprint2-view-layer-spec.md` + plan `~/.claude/plans/2026-05-27-ddp-sprint2-implementation.md`
+**实施模式:** inline (主线 Opus 一把梭, plan 13 task 拆分, 本次提交完成 task 1-3 = 阶段 1, 剩余 task 4-13 留下一阶段)
+
+### A. 新建 alarm_facade.py (673 行, 公开 4 函数)
+
+| 函数 | 用途 | view_mode 行为 |
+|---|---|---|
+| `list_alarms(project_id, view_mode, **filters)` | 告警列表分页 | user: 加 suppressed/affects_health/字典锚 三过滤 |
+| `alarm_stats(project_id, view_mode, *, area_id=None)` | 5 态计数 + 24h/7d 趋势 + 设备健康分布 | user: 加三过滤 |
+| `top_alarm_devices(project_id, view_mode, *, hours, limit)` | Top N 故障设备 | user: 加三过滤; hours 必传无默认 (B13) |
+| `device_alarm_summary(device_id, view_mode, *, since)` | 单设备告警 codes 分组 | admin: 字典码 ∪ 实例码, 每组加 `is_in_dict` 标识 (B12); user: 严格锚字典 |
+| `handle_alarm_transition(alarm_id, action, user_id, payload)` | 5 态状态机操作 | 不分 view_mode (mutation) |
+
+**关键设计**:
+- `_apply_user_filters(query)` 内部 helper, 三过滤一次性套上 (DRY)
+- `_in_dict_subquery()` 用 SQLAlchemy ORM `exists().where(...)` (避 text() bindparams 坑, [[feedback_sqlalchemy_text_json]])
+- 公开签名全部 `*` 强制 kwarg, 防顺序错位
+- `VIEW_USER` / `VIEW_ADMIN` 常量
+- 文件末尾留 Analytics S3 占位注释
+
+### B. alarms.py 5 handler 全部下沉 (908 → 493 行, -415)
+
+| handler | 改动 |
+|---|---|
+| `GET /api/alarms` | 调 alarm_facade.list_alarms, system_ids/status 参数解析保留在 route 层 |
+| `GET /api/alarms/stats` | 调 alarm_facade.alarm_stats |
+| `GET /api/devices/<id>/alarm-summary` | 调 alarm_facade.device_alarm_summary, 加 view_mode query param |
+| `POST /api/alarms/<id>/handle` (legacy) | 走 _do_alarm_transition 薄 wrapper |
+| `_do_alarm_transition(aid, action)` | 改成调 alarm_facade.handle_alarm_transition |
+| `POST /api/alarms/<id>/{acknowledge,start,resolve,close,ignore}` 5 个 | 不动 (调 _do_alarm_transition) |
+
+删除 alarms.py 的死代码: `_TRANSITION_RULES` / `_apply_alarm_transition` / `_publish_alarm_transition` (共 ~96 行), 全部迁到 facade。
+
+### C. view_mode 默认值业务后果
+
+所有调 `/api/alarms*` 没传 `view_mode` 的前端 view 现在默认拿 **user 视角** (过滤后)。grep 确认:
+- ✅ 前台 AlarmCenterRealtime/History/Overview/Detail/ProjectOverview/IndoorViewEmbedded/HistoryIndoorView → 都符合 user 期望
+- ✅ Devices.vue (admin 用) 不调 /api/alarms (只调 /api/devices), 无影响, Sprint 2 阶段 2 再处理 /api/devices 时统一加 view_mode=admin
+
+### D. 验证
+
+- smoke: `scripts/smoke_ddp_s2_facade.py` 8/8 PASS (T1: admin total>=user; T2: user 无 suppressed_by; T3: user 无 affects_health=False; T4: alarm_stats shape; T5: admin pending>=user; T6: top_alarm_devices 返 list; T7: admin 有 is_in_dict 字段; T8: admin codes>=user codes)
+- curl 真实 endpoint: `/api/alarms?view_mode=user` total=14, `view_mode=admin` total=15 (1 条被过滤)
+- curl `/api/devices/10844/alarm-summary?view_mode=admin` codes=2, is_in_dict=False x 2 (字典外野告警暴露给 admin 工作)
+- curl `/api/devices/10844/alarm-summary?view_mode=user` codes=0 (该 device alarm_type 全在字典外, user 严格锚)
+- make deploy: image 重 build, area.py hash host=container, beacons API HTTP 200
+
+### E. B 问题状态
+
+- ✅ B5 (前台过滤 suppressed/affects_health) — 阶段 1 解决 (alarm 链路)
+- ✅ B12 (字典外野告警显示一致) — 阶段 1 解决 (admin 见全, user 锚字典)
+- ⏳ B13 (时间窗口标准化) — 阶段 1 部分 (top_alarm_devices `hours` 必传, alarm_stats 仍 hardcoded 24h+7d 保持响应形状兼容)
+- ⏳ B5 device 链路 / overview /api/overview/top-alarms / etc — 阶段 2 (Task 4-8) 解决
+- ⏳ AlarmRule 旧扁平清理 — 阶段 2 (Task 11) 解决
+
+### F. 不做的 (留阶段 2/3)
+
+- device_facade.py / health_facade.py / personnel_facade.py — Task 4-8
+- /api/overview/top-alarms /api/overview/kpi-cards 迁 facade — Task 6-7
+- DeviceDetailDrawer.vue viewMode prop 透传 — Task 9-10
+- AlarmRule 旧扁平模型 drop — Task 11
+- EXPLAIN ANALYZE + 索引 — Task 12
+- 用户可配置时间窗口 / SSE 总线统一 / 规则引擎抽象 — Sprint 3/4
+
+### G. 文件清单
+
+新增:
+- `app/services/alarm_facade.py` (673 行, 略超 spec 600 行约束, 主要是 device_alarm_summary 195 行复杂逻辑)
+- `scripts/smoke_ddp_s2_facade.py` (140 行)
+
+修改:
+- `app/routes/alarms.py` (908 → 493 行)
+
+### H. 续作下一步
+
+阶段 2 plan task 4-8: 建 device/health/personnel facade + 迁 /api/devices / /api/overview/* / /api/personnel handler. 估 1-1.5 周.
+
+---
+
 ## DDP-S1 设备数据中台 Sprint 1 — 字典统一 + Level Chain 接通 (方案 C)
 
 **时间:** 2026-05-26
