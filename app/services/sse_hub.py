@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections import defaultdict
 from queue import Queue
 from threading import Lock
+
+logger = logging.getLogger(__name__)
 
 
 class SSEHub:
@@ -42,7 +45,17 @@ class SSEHub:
                 self._subs.pop(int(project_id), None)
 
     def publish(self, project_id: int, event_type: str, data) -> int:
-        """推送到指定 project 所有订阅者. 返回送达数."""
+        """推送到指定 project 所有订阅者. 返回送达数.
+
+        DDP-S3 (2026-05-27): registry 校验. 不在 EVENT_REGISTRY 的事件名或缺 required
+        字段 → log warn + 返 0 (不发出去). 业务调用方不报错.
+        """
+        from app.services.event_registry import validate_event
+        err = validate_event(event_type, data if isinstance(data, dict) else {})
+        if err:
+            logger.warning(f'SSE publish blocked: {err} (project_id={project_id})')
+            return 0
+
         payload = json.dumps({
             'type': event_type,
             'data': data,

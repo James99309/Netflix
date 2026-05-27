@@ -6,6 +6,95 @@
 
 ---
 
+## DDP-S3 设备数据中台 Sprint 3 — SSE 总线统一 + 事件名规范
+
+**时间:** 2026-05-27
+**前置:** DDP-S2 完结 (commit 4811665)
+**实施模式:** inline (主线 Opus, 5 task 顺序完成, 单 commit)
+**spec/plan:** `~/.claude/plans/2026-05-27-ddp-sprint3-sse-bus-spec.md` + `~/.claude/plans/2026-05-27-ddp-sprint3-implementation.md`
+
+### A. 新建 event_registry.py
+
+`app/services/event_registry.py` (~70 行):
+- `EVENT_REGISTRY` dict 列 2 个当前事件 (`alarm.new` + `alarm.transition`) + payload schema (required/optional 字段)
+- `validate_event(name, data)` 校验函数, 返错误描述字符串 (None=通过)
+- Sprint 4 reactor 留位注释 (device.online_changed / health.score_refresh / personnel.location_update)
+
+### B. sse_hub.publish() 加 validate hook
+
+`app/services/sse_hub.py`:
+- 加 `logger = logging.getLogger(__name__)` (module 级)
+- `publish()` 调用前调 `validate_event`, 不通过则 `logger.warning + return 0` (业务不报错, 但消息不发出去)
+- 软模式: 不抛异常, 不打断业务
+
+### C. 前端 useRealtimeStream composable 新建 (121 行)
+
+`frontend/src/composables/useRealtimeStream.js`:
+- API: `useRealtimeStream(projectIdRef, { 'alarm.new': fn, 'alarm.transition': fn, '*': fn })` per-event handler dict
+- 内部 EventSource 连接 + 5s 重连 + 后端 15s 心跳 + 自动 close
+- `KNOWN_EVENTS` Set 跟后端 EVENT_REGISTRY 双侧白名单
+- 收到不在 KNOWN_EVENTS 的事件 → `console.warn` (开发期暴露漂移)
+- projectIdRef 变化自动重连; 组件卸载自动 disconnect
+
+### D. useAlarmSSE.js 改成薄包装 (74 → 43 行)
+
+`frontend/src/composables/useAlarmSSE.js`:
+- `@deprecated` JSDoc 注释, 标记新代码用 useRealtimeStream
+- 内部包成 `useRealtimeStream({'*': fn})`, 仅响应 `alarm.*` 事件触发 onChange (debounce 300ms 不变)
+- backwards-compat: AlarmCenterRealtime/Overview 调用方不动
+- 清理虚构的 `alarm.handled / cleared` 注释 (S3.2)
+
+### E. OverviewScreen.vue 迁移
+
+`frontend/src/views/OverviewScreen.vue`:
+- 删除手写 EventSource 块 (line 302-339, 38 行 `let sse / connectSSE / disconnectSSE`)
+- 删 `onMounted` 的 `connectSSE()` + `onUnmounted` 的 `disconnectSSE()`
+- 改用 `useRealtimeStream(effectiveProjectId, { 'alarm.new': fn, 'alarm.transition': fn })`
+- `effectiveProjectId = computed(() => locked.value ? null : projectId.value)` — locked 时 useRealtimeStream watch 看到 null 自动断, 解锁后重连
+
+### F. 验证
+
+- smoke `scripts/smoke_ddp_s3_sse.py` 7/7 PASS (T1 registry contains, T2 valid passes, T3-T5 invalid rejected, T6-T7 hub.publish 返 0/N)
+- DDP-S2 smoke 11/11 不回归
+- 端到端: 真实触发 `POST /api/alarms/<id>/acknowledge` → alarm 状态 triggered → acknowledged, 后端日志无 "blocked" 警告 (合法事件)
+- 漂移模拟: `hub.publish('alarm.fake_event', {...})` 返 0 + 日志 `WARNING in sse_hub: SSE publish blocked: event name "alarm.fake_event" not in registry`
+- 缺 required 字段模拟: `hub.publish('alarm.new', {})` 返 0 + 日志 `SSE publish blocked: event "alarm.new" missing required fields: ['id', 'device_id']`
+- grep OverviewScreen.vue → 0 处 `new EventSource(` 残留
+- grep useAlarmSSE.js → 0 处 `alarm.handled|alarm.cleared` 注释残留
+- make deploy: image 重 build, area.py hash host=container, beacons HTTP 200, app create OK
+
+### G. S3 问题状态
+
+- ✅ S3.1 OverviewScreen 重复造轮子 — 删手写 EventSource, 改用 useRealtimeStream
+- ✅ S3.2 useAlarmSSE 文档/代码漂移 — 清理虚构事件名注释
+- ✅ S3.3 事件名注册表 — event_registry.py 落地
+- ✅ S3.4 漂移事件无声 — 前 (`console.warn`) + 后 (`logger.warning`) 双侧告警
+
+### H. 不做的 (留 Sprint 4 / 后续)
+
+- 前端全局 emitter (方向 B): 多 view 共享 EventSource → 当前规模没问题, 未来再说
+- 后端新事件类型 (`device.online_changed` 等) — Sprint 4 reactor 加, 在 event_registry.py + useRealtimeStream.js KNOWN_EVENTS 双侧同步
+- sse_hub 多 worker 化 (Redis pub-sub) — 单 worker 部署足够, 不预设
+- telemetry stream 跟 realtime 合并 — 语义/频率差 1000 倍, 永不做
+
+### I. 文件清单
+
+新增:
+- `app/services/event_registry.py` (~70 行)
+- `frontend/src/composables/useRealtimeStream.js` (121 行)
+- `scripts/smoke_ddp_s3_sse.py` (78 行)
+
+修改:
+- `app/services/sse_hub.py` (67 → 78 行, +logger +validate hook)
+- `frontend/src/composables/useAlarmSSE.js` (74 → 43 行, 改包装)
+- `frontend/src/views/OverviewScreen.vue` (line 302-339 删 + 顶部加 import + locked 后加 useRealtimeStream 调用)
+
+### J. 续作下一步
+
+Sprint 4 — 规则引擎抽象 + reactor (B8/B9/B10/B11/B14) + telemetry 真数据. Sprint 3 的 event_registry 框架是 Sprint 4 加新事件 (device.online_changed / health.score_refresh / personnel.location_update) 的前置: 后端 publish 自动走 validate, 前端 useRealtimeStream KNOWN_EVENTS 同步加项即可.
+
+---
+
 ## DDP-S2 设备数据中台 Sprint 2 阶段 3 — 前端透传 + AlarmRule cleanup + 完结
 
 **时间:** 2026-05-27

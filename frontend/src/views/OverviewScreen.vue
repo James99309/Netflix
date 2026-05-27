@@ -270,6 +270,7 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
+import { useRealtimeStream } from '../composables/useRealtimeStream'  // DDP-S3
 import { Map, Network, Maximize2, Minimize2, X, Lock, ChevronLeft, ChevronRight, Building2 } from 'lucide-vue-next'
 // S8 perf: TopologyView 只在切到 topo 模式时加载, 默认 map 模式不下载 X6 + 拓扑代码 (~250KB 推迟)
 const TopologyView = defineAsyncComponent(() => import('../components/TopologyView.vue'))
@@ -299,44 +300,8 @@ let mapHandlersInstalled = false
 //   存放: { areaId → { layer: AMap.GroundImage, imgUrl: blob URL } } 用于增量/清理
 const groundImages = new globalThis.Map()
 
-// Sprint 3 F (2026-05-12): SSE 实时推送
-let sse = null
-let sseRetryTimer = null
-const SSE_RETRY_MS = 5000
-
-function connectSSE() {
-  if (!projectId.value || locked.value) return
-  if (sse && sse.readyState !== 2 /* CLOSED */) return
-  const token = localStorage.getItem('netflex_token')
-  if (!token) return
-  const url = `/api/realtime/stream?project_id=${projectId.value}&jwt=${encodeURIComponent(token)}`
-  try { sse = new EventSource(url) } catch (e) { sse = null; return }
-  sse.addEventListener('ready', () => { console.log('[SSE] connected') })
-  sse.addEventListener('message', (e) => {
-    let msg
-    try { msg = JSON.parse(e.data) } catch { return }
-    if (msg.type === 'alarm.new') {
-      console.log('[SSE] alarm.new', msg.data)
-      loadActiveAlarms(); loadAlarmStats(); loadTopAlarms(); loadKpiCards()
-    } else if (msg.type === 'alarm.transition') {
-      console.log('[SSE] alarm.transition', msg.data)
-      loadActiveAlarms(); loadAlarmStats()
-    }
-  })
-  sse.onerror = () => {
-    console.warn('[SSE] error, retry in 5s')
-    try { sse?.close() } catch (_) {}
-    sse = null
-    if (!sseRetryTimer && !locked.value) {
-      sseRetryTimer = setTimeout(() => { sseRetryTimer = null; connectSSE() }, SSE_RETRY_MS)
-    }
-  }
-}
-
-function disconnectSSE() {
-  if (sseRetryTimer) { clearTimeout(sseRetryTimer); sseRetryTimer = null }
-  if (sse) { try { sse.close() } catch (_) {}; sse = null }
-}
+// Sprint 3 F SSE 已迁移到 useRealtimeStream composable (DDP-S3, 2026-05-27).
+// 调用点在 locked 定义之后 (因 effective projectId 依赖 locked).
 
 // Sprint 3 E (2026-05-12): 1920×1080 自适应 - 整体 transform: scale + 居中
 // 5.13 改 (stretch 留下 ECharts/数字/文字纵向拉伸的副作用) →
@@ -620,6 +585,20 @@ const isFullscreen = ref(false)
 const updatedAt = ref(Date.now())
 const locked = ref(false)
 const now = ref(Date.now())
+
+// DDP-S3: SSE 业务事件订阅 (替代原 connectSSE/disconnectSSE 手写 EventSource)
+// effectiveProjectId = locked 时返 null, useRealtimeStream 内部 watch 看到 null 自动断
+const effectiveProjectId = computed(() => locked.value ? null : projectId.value)
+useRealtimeStream(effectiveProjectId, {
+  'alarm.new': (data) => {
+    console.log('[SSE] alarm.new', data)
+    loadActiveAlarms(); loadAlarmStats(); loadTopAlarms(); loadKpiCards()
+  },
+  'alarm.transition': (data) => {
+    console.log('[SSE] alarm.transition', data)
+    loadActiveAlarms(); loadAlarmStats()
+  },
+})
 let nowTimer = null
 let refreshTimer = null  // T4a: 10s 持续刷新
 const REFRESH_INTERVAL_MS = 10000
@@ -1324,7 +1303,7 @@ onMounted(() => {
   loadTopAlarms()
   loadKpiCards()
   initMapWhenReady().then(() => loadAreaOverlays())
-  connectSSE()  // Sprint 3 F: 启动 SSE 长连接
+  // DDP-S3: SSE 已在 script setup 顶部 useRealtimeStream 自动启动 (跟 effectiveProjectId 联动)
   // T3c: 面板开合时 + window resize 时重新 fit 地图视野 (不重画 polygon, 只 setFitView)
   watch(panelOpen, () => fitMapToAreas())
   window.addEventListener('resize', fitMapToAreas)
@@ -1349,7 +1328,7 @@ onUnmounted(() => {
   if (nowTimer) clearInterval(nowTimer)
   if (refreshTimer) clearInterval(refreshTimer)  // T4a
   delete window.__nfBigScreenLock
-  disconnectSSE()  // Sprint 3 F: 关闭 SSE
+  // DDP-S3: SSE 由 useRealtimeStream 的 onUnmounted 自动 close, 这里不用显式释放
   // T4c v2: 移除 GroundImage 图层 + 释放 blob URLs
   for (const { layer, imgUrl } of groundImages.values()) {
     if (map && layer) { try { map.remove(layer) } catch (_) {} }
