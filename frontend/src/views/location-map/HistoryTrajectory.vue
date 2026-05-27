@@ -38,12 +38,24 @@
       />
 
       <div class="history__map-wrap">
-        <LocationMapBase
-          ref="baseRef"
-          :project-id="projectId"
-          :read-only="false"
-          @map:ready="onMapReady"
-        />
+        <transition name="mode-flip" mode="out-in">
+          <LocationMapBase v-if="currentMode === 'outdoor'"
+                           key="outdoor"
+                           ref="baseRef"
+                           :project-id="projectId"
+                           :read-only="false"
+                           @map:ready="onMapReady"
+                           @area:dblclick="onAreaDblclick" />
+          <HistoryIndoorView v-else
+                             key="indoor"
+                             :project-id="projectId"
+                             :initial-area-id="currentIndoorAreaId"
+                             :initial-floor-id="currentIndoorFloorId"
+                             :trajectories-map="trajectoriesMap"
+                             :current-playback-ts="currentTs"
+                             @floor:change="onIndoorFloorChange"
+                             @exit="onIndoorExit" />
+        </transition>
 
         <div v-if="!hasQueried" class="history__placeholder">
           <p>选择目标 + 时间范围, 点击"查询"按钮开始</p>
@@ -88,6 +100,7 @@ import DeviceListPanel from './components/DeviceListPanel.vue'
 import TrajectoryQueryBar from './components/TrajectoryQueryBar.vue'
 import TrajectoryStatsCard from './components/TrajectoryStatsCard.vue'
 import TrajectoryPlayer from './components/TrajectoryPlayer.vue'
+import HistoryIndoorView from './HistoryIndoorView.vue'
 
 import { createTrajectoryRenderer } from './history/trajectoryRenderer'
 import { simplifyTrajectory } from './history/douglasPeucker'
@@ -112,6 +125,11 @@ const currentTs = ref(0)
 const windowStartTs = ref(0)
 const windowEndTs = ref(0)
 const toastMessage = ref('')
+
+// Sprint 2B Plan B: 模式 flip 状态
+const currentMode = ref('outdoor')  // 'outdoor' | 'indoor'
+const currentIndoorAreaId = ref(null)
+const currentIndoorFloorId = ref(null)
 let toastTimer = null
 
 function toast(msg, ms = 2500) {
@@ -299,6 +317,7 @@ function startPlayLoop() {
       return
     }
     currentTs.value = next
+    _evaluateModeFlip(next)  // Sprint 2B Plan B: 同步触发, 不靠 watch 调度
     playLoopRaf = requestAnimationFrame(tick)
   }
   playLoopRaf = requestAnimationFrame(tick)
@@ -309,26 +328,59 @@ watch(playing, (v) => {
 })
 watch(currentTs, (ts) => {
   trajectoryRenderer?.setPlaybackProgress(ts)
-  _checkIndoorToast(ts)
 })
 
-let lastIndoorToastTs = 0
-function _checkIndoorToast(ts) {
-  // 任一 trajectory 当前点位 mode='indoor', 节流 toast
+// Sprint 2B Plan B: mode flip 提取成 helper, watch + play-loop 都调用 (避免 RAF 内 watch 调度时机问题)
+function _evaluateModeFlip(ts) {
+  if (!trajectoriesMap.value.size) return
+  let anyIndoor = null
   for (const [, t] of trajectoriesMap.value) {
     const points = t.points
-    if (!points || !points.length) continue
+    if (!points?.length) continue
     let prev = null
     for (const p of points) {
-      if (new Date(p.ts).getTime() <= ts) prev = p
+      const pTs = new Date(p.ts).getTime()
+      if (pTs <= ts) prev = p
       else break
     }
-    if (prev?.mode === 'indoor' && Date.now() - lastIndoorToastTs > 5000) {
-      toast(`${t._device?.name || '设备'} 进入 indoor (Sprint 2B 渲染)`, 2500)
-      lastIndoorToastTs = Date.now()
+    if (prev?.mode === 'indoor' && prev.indoor) {
+      anyIndoor = { area_id: prev.indoor.area_id, floor_id: prev.indoor.floor_id }
       break
     }
   }
+  if (anyIndoor) {
+    if (currentMode.value !== 'indoor' ||
+        currentIndoorAreaId.value !== anyIndoor.area_id ||
+        currentIndoorFloorId.value !== anyIndoor.floor_id) {
+      currentIndoorAreaId.value = anyIndoor.area_id
+      currentIndoorFloorId.value = anyIndoor.floor_id
+      currentMode.value = 'indoor'
+    }
+  } else {
+    if (currentMode.value !== 'outdoor') {
+      currentMode.value = 'outdoor'
+      currentIndoorAreaId.value = null
+      currentIndoorFloorId.value = null
+    }
+  }
+}
+watch(currentTs, (ts) => { _evaluateModeFlip(ts) })
+
+function onIndoorFloorChange(floorId) {
+  currentIndoorFloorId.value = floorId
+}
+function onIndoorExit() {
+  currentMode.value = 'outdoor'
+  currentIndoorAreaId.value = null
+  currentIndoorFloorId.value = null
+}
+
+// Sprint 2B Plan B: 拦截 LocationMapBase 的双击 area, 改走 HistoryIndoorView (跟实时定位/大屏一致)
+function onAreaDblclick(area) {
+  if (!area?.id) return
+  currentIndoorAreaId.value = area.id
+  currentIndoorFloorId.value = null  // 让 HistoryIndoorView 自动挑 is_basis 楼层
+  currentMode.value = 'indoor'
 }
 
 // ===== 逐帧 =====
@@ -401,4 +453,10 @@ onUnmounted(() => {
 }
 .toast-fade-enter-active, .toast-fade-leave-active { transition: opacity 0.2s; }
 .toast-fade-enter-from, .toast-fade-leave-to { opacity: 0; }
+
+/* Sprint 2B Plan B: mode flip transition */
+.mode-flip-enter-active, .mode-flip-leave-active {
+  transition: opacity 0.3s ease;
+}
+.mode-flip-enter-from, .mode-flip-leave-to { opacity: 0; }
 </style>

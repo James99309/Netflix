@@ -123,6 +123,51 @@ function _centroid(group) {
 }
 
 /**
+ * Sprint 2B Plan B: 跨楼层切换次数.
+ * @param {Array} points
+ * @returns {number}
+ */
+export function countFloorSwitches(points) {
+  if (!points?.length) return 0
+  let n = 0
+  let prevFloorId = null
+  for (const p of points) {
+    if (p.mode !== 'indoor' || !p.indoor) {
+      prevFloorId = null
+      continue
+    }
+    if (prevFloorId != null && p.indoor.floor_id !== prevFloorId) {
+      n++
+    }
+    prevFloorId = p.indoor.floor_id
+  }
+  return n
+}
+
+/**
+ * Sprint 2B Plan B: 区域停留 Top (按 indoor.area_id 累加时长, Top 5).
+ * @param {Array} points
+ * @returns {Array<{area_id, area_name, duration_s}>}
+ */
+export function computeAreaDwellTop(points) {
+  if (!points?.length) return []
+  const acc = new globalThis.Map()
+  for (let i = 0; i < points.length - 1; i++) {
+    const p = points[i]
+    if (p.mode !== 'indoor' || !p.indoor) continue
+    const next = points[i + 1]
+    const dt = (new Date(next.ts).getTime() - new Date(p.ts).getTime()) / 1000
+    if (dt <= 0) continue
+    const a = p.indoor.area_id
+    if (!acc.has(a)) acc.set(a, { area_id: a, area_name: p.indoor.area_name || `区域 ${a}`, duration_s: 0 })
+    acc.get(a).duration_s += dt
+  }
+  return Array.from(acc.values())
+    .sort((x, y) => y.duration_s - x.duration_s)
+    .slice(0, 5)
+}
+
+/**
  * 一站式: 给 trajectory points 返回完整 stats + stops (Sprint 2A 客户端算).
  * 若 mock 已带 stats/stops, 调用方可优先用 mock 的, 此 helper 是兜底.
  */
@@ -130,11 +175,13 @@ export function computeFullStats(points, queryStartTs, queryEndTs) {
   const totalDist = totalDistance(points)
   const speed = speedStats(points)
   const stops = detectStops(points)
+  const floor_switches = countFloorSwitches(points)
+  const area_dwell_top = computeAreaDwellTop(points)
   return {
     total_distance_m: totalDist,
     total_duration_s: Math.floor((queryEndTs - queryStartTs) / 1000),
-    floor_switches: 0,    // Sprint 2B 计算
-    area_dwell_top: [],   // Sprint 2B 计算
+    floor_switches,
+    area_dwell_top,
     avg_speed_mps: speed.avg_mps,
     max_speed_mps: speed.max_mps,
     _stops: stops,

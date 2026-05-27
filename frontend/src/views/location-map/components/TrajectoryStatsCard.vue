@@ -43,6 +43,20 @@
         <div class="row__label">停留点</div>
         <div class="row__value">{{ active.stops?.length || 0 }} 处</div>
       </div>
+      <!-- Sprint 2B Plan B: 楼层切换 + 区域停留 Top -->
+      <div class="row" v-if="active.stats?.floor_switches != null">
+        <div class="row__label">楼层切换</div>
+        <div class="row__value">{{ active.stats.floor_switches }} 次</div>
+      </div>
+      <div class="row row-block" v-if="active.stats?.area_dwell_top?.length">
+        <div class="row__label">区域停留 Top</div>
+        <ul class="dwell-list">
+          <li v-for="d in active.stats.area_dwell_top" :key="d.area_id">
+            <span class="dwell-name">{{ d.area_name }}</span>
+            <span class="dwell-time">{{ fmtDwellDuration(d.duration_s) }}</span>
+          </li>
+        </ul>
+      </div>
 
       <details v-if="active.stops?.length" class="stops">
         <summary>停留点详情 (前 5)</summary>
@@ -61,9 +75,6 @@
         </ul>
       </details>
 
-      <small v-if="mode === 'outdoor'" class="tsc-note">
-        Sprint 2A: 楼层切换 / 区域停留 Top 留 Sprint 2B 补
-      </small>
     </div>
     <div v-else class="tsc-empty">选目标查看统计</div>
   </aside>
@@ -106,6 +117,12 @@ function fmtSpeed(mps) {
   if (mps == null) return '-'
   return `${mps.toFixed(2)} m/s`
 }
+function fmtDwellDuration(s) {
+  if (!s || s < 60) return `${Math.round(s || 0)} 秒`
+  const m = Math.floor(s / 60)
+  const sec = Math.round(s % 60)
+  return `${m} 分 ${sec} 秒`
+}
 </script>
 
 <style scoped>
@@ -144,10 +161,12 @@ function fmtSpeed(mps) {
 .stops-loc { color: #4b5563; font-size: 11px; }
 .stops-loc code { font-family: monospace; font-size: 11px; }
 
-.tsc-note {
-  display: block; margin-top: 16px; padding: 8px;
-  background: #fff7ed; color: #c2410c; font-size: 11px; border-radius: 4px;
-}
+/* Sprint 2B Plan B: 区域停留 Top 列表 */
+.row-block { flex-direction: column; align-items: flex-start; gap: 4px; }
+.dwell-list { margin: 0; padding: 0 0 0 10px; font-size: 12px; list-style: none; width: 100%; }
+.dwell-list li { display: flex; justify-content: space-between; padding: 2px 0; }
+.dwell-name { color: #4b5563; }
+.dwell-time { color: #6b7280; font-family: 'JetBrains Mono', monospace; font-size: 11px; }
 
 .tsc-empty {
   flex: 1; display: flex; align-items: center; justify-content: center;

@@ -4214,3 +4214,93 @@ dist hot-patch (跟 Sprint 1.5 同款). 累计 Sprint 2A 未 `make deploy`, **�
 - spec: `docs/plans/2026-05-26-location-map-stage1-sprint2-design.md` (§2 Sprint 2A 详细)
 - plan: `docs/plans/2026-05-27-location-map-stage1-sprint2a-outdoor-plan.md` (10 task)
 - 上游: Sprint 1 commit `ce10d17` + Round 2 `5777b0f` + Sprint 1.5 `74bb2d0` (image `33d0c510`)
+
+---
+
+## 2026-05-27 — 定位地图阶段 1 Sprint 2B (Plan B 复制路线): 历史轨迹 indoor 段独立渲染
+
+### 背景与路线选择 (Plan A → Plan B)
+
+**Plan A (抽件路线, 翻车)**: 原 spec §3.1 设计 — 抽 `IndoorMapRenderer.vue` 公共件从 IndoorView 中央渲染抽出, 三处复用 (大屏 / Sprint 1 IndoorViewEmbedded / Sprint 2 HistoryTrajectory). 执行中**`floor.image_path` 字段不存在导致三处同时挂** (API 实际字段是 `floor.image_url` 或 floor 平面图 URL 由前端拼), 抽件路径破坏了所有 indoor 入口. 用户决策**放弃 Plan A**.
+
+**Plan B (复制路线, 已交付)**: 不抽件, 改为复制 `IndoorViewEmbedded.vue` → 新文件 `HistoryIndoorView.vue` 作为**第 3 份独立副本**, 在第 3 份上裁剪 + 添加历史轨迹专属渲染. **故障域隔离** (改 history 不影响大屏 / 实时定位).
+
+### 11 task 全交付 (inline 执行, 非 subagent)
+
+1. **T1** 复制 IndoorViewEmbedded.vue → HistoryIndoorView.vue + 顶部身份注释 (90KB 起点)
+2. **T2** props/emits 调整 — drop `focusDeviceId` / `embedded`, 加 `trajectoriesMap` (globalThis.Map) / `currentPlaybackTs` (Number); emits 加 `floor:change` / `area:change`
+3. **T3** 移除 live device/person markers / cluster / spider / 搜索 / 跨层 popover / DeviceDetailPanel — 13 个 script 大块 + 6 个 template 区块全删. grep 验证 14 个标识符残留 0
+4. **T4** 右栏整体替换为"当前帧轨迹目标列表" — `trackedAll` / `_findPointAtTs` / `isOnCurrentFloor` 等 6 个 helper + 5 类 tag (本层/其他楼层/室外/无数据)
+5. **T5** 新建 `history/trajectoryInterp.js` — `findAdjacentPoints` / `interpolatePosition` 线性插值 / `splitFloorPointsByPlayback` 已播/未播分段
+6. **T6** `.floor-board` 内追加轨迹 SVG 层 + 当前帧 markers 层 (跟随 boardTransform). 双层 polyline (白色描边 + 主色) + 未播虚线 + 停留点圆圈
+7. **T7** 楼层切换垂直箭头 (transient 1.5s 红↑/蓝↓)
+8. **T8** HistoryTrajectory.vue 接入 — `currentMode` ref + `<transition mode="out-in" name="mode-flip">` 300ms fade + watch(currentTs) → `_evaluateModeFlip(ts)` helper. 删 `_checkIndoorToast` Sprint 2A 占位
+9. **T9** trajectoryStats.js 扩展 — `countFloorSwitches` + `computeAreaDwellTop` (Top 5) + computeFullStats 补这两个字段; TrajectoryStatsCard 加显
+10. **T10** 删 deprecated `views/Trajectory.vue` (本地 + 服务器); router/index.js 仅更新注释 (path: 'trajectory' redirect 已是 redirect 模式无 import)
+11. **T11** scp 7 文件 + host node 太老换 `docker run node:20-slim` build (1.85s vite 缓存命中) + docker cp dist + curl :5003 md5 一致
+
+### 用户验证发现的 5 个 follow-up 修复
+
+**Round 1 - 双击 area 走错路径** (用户截图显示浅色 ImageOverlay + "真实图纸区域 | 1F 退出室内"浮窗 = LocationMapBase 自带 indoor 模式, 而非 HistoryIndoorView):
+- **修复**: HistoryTrajectory.vue 监听 `@area:dblclick`, 立即设 `currentMode='indoor'` + `currentIndoorAreaId=area.id`. LocationMapBase 内部 500ms 后的 enterIndoor setTimeout 还没触发就被 v-if unmount
+
+**Round 2 - 播放推进不切但拖动 slider 切** (用户 device 104 + 8x 测试):
+- **根因**: Vue 3 `watch(ref)` 默认 `flush='pre'`, 在 RAF 循环 `currentTs.value = next` 高频更新下 watch 不保证每帧触发, 多次更新被合并到 microtask
+- **修复**: 提 `_evaluateModeFlip(ts)` helper, RAF tick 内 `currentTs.value = next` 后**同步**调一次 + watch 也调一次 (双保险)
+
+**Round 3 - 字段名契约错位** (盘点 plan 时发现, 用户没直观察觉):
+- **根因**: plan/spec 假设 `indoor.x_m` / `indoor.y_m`, mock 实际给 `indoor.x` / `indoor.y` (后缀 _m 没有). trajectoryInterp.js + HistoryIndoorView.vue 全部用了 _m 字段 → SVG `points="NaN,NaN ..."` 不渲染 / marker `left: 'NaN%'` 不显示
+- **修复**: 全替换 `x_m` → `x`, `y_m` → `y`. 自测验证 interp x:5 y:0 正确
+
+**Round 4 - 轨迹线视觉不可见** (用户反馈):
+- **根因**: `stroke-width="3"` 在 SVG viewBox 单位 (= 楼层原像素), 2000px 大图上只占 0.15%, 缩放后肉眼几乎不可见
+- **修复**: `trajectoryStrokeWidth = max(image_width * 0.006, 6)` 自适应 + **双层描边** (白色 1.8× 宽 + 主色) — 任何底色都能看清, 类 Google Maps 路径效果. 未播虚线 + 停留圆圈半径全部按 strokeWidth 比例换算
+
+**Round 5 - 跨楼层图纸不跟随当前帧** (用户 device 103 测试):
+- **根因**: HistoryIndoorView 内 `currentFloor` 只在 mount 时根据 `props.initialFloorId` 选定, 后续 props 变化不响应
+- **修复**: 加 `watch(() => props.initialFloorId, ...)` + `watch(() => props.initialAreaId, ...)`. 跨 area 时跨 floor 也能 fallback 找到
+
+### 关键决策实施 (跟 plan Self-Review §限制 一致)
+
+- **故障域隔离**: 大屏 / 实时定位 / 历史轨迹 三份独立 indoor view, 改一份不影响其他
+- **不动 Sprint 1 + Sprint 1.5**: IndoorView.vue / IndoorViewEmbedded.vue 零修改
+- **transition 简化**: spec §4.3 "outdoor 末点保留半透明 1-2s 渐隐"幽灵, Plan B 简化为 Vue `<transition>` 300ms fade out/in (Self-Review 接受, 留 Sprint 2C)
+- **暗色主题继承**: HistoryIndoorView 直接复制 IndoorViewEmbedded 暗色样式, 满足 spec §10 决策
+- **mock 设计**: device 104 (long-dwell) 故意 ±1m 抖动 (测停留点圆圈), 看明显移动用 device 102 / 103
+
+### 部署
+
+- dist hot-patch (跟 Sprint 1.5 / 2A 同款)
+- 服务器 host node 版本过老 (`ERR_UNSUPPORTED_ESM_URL_SCHEME` for `node:` scheme), 改用 `docker run --rm -v $(pwd)/frontend:/app -w /app node:20-slim sh -c 'npm run build'`. 后续 host 升 node 或 dockerized build 固化成 Makefile target 待办
+- 累计 Sprint 2A + 2B + 5 hotfix 全部 hot-patch dist, **下次容器重建会丢**. 本次 commit 后 `make deploy` 烘 image
+
+### 文件清单
+
+**新建**:
+- `frontend/src/views/location-map/HistoryIndoorView.vue` (~84 KB, 1880+ 行)
+- `frontend/src/views/location-map/history/trajectoryInterp.js`
+
+**修改**:
+- `frontend/src/views/location-map/HistoryTrajectory.vue` (mode flip + `_evaluateModeFlip` + 5 hotfix)
+- `frontend/src/views/location-map/history/trajectoryStats.js` (+ countFloorSwitches + computeAreaDwellTop)
+- `frontend/src/views/location-map/components/TrajectoryStatsCard.vue` (+ 楼层切换 + 区域停留 Top 显示)
+- `frontend/src/router/index.js` (注释更新, 已是 redirect 模式)
+
+**删除**:
+- `frontend/src/views/Trajectory.vue` (Sprint 0 已 redirect, 现真删)
+
+### 阶段 1 spec 列了但 Plan B 简化/未做的细节 (留 Sprint 2C)
+
+- outdoor↔indoor 幽灵延续 1-2s (Plan B 用 transition 300ms fade 替代)
+- 跨楼层上一层最后一个点保留半透明 1-2s 幽灵
+- 当前层轨迹起点闪烁 (CSS pulse 2 次)
+- 当前位置 marker 播放指示动画 (光圈)
+- 室内停留点时长 label ("12min")
+- Sprint 1 spec §3.4/3.6/3.8 可能漏的: primary follow ⭐ + 群体视图 + 右上浮卡时序 sparkline + 跨楼层闪烁
+
+### 关联
+
+- spec: `docs/plans/2026-05-26-location-map-stage1-sprint2-design.md` (§3 Sprint 2B 范围)
+- plan: `docs/plans/2026-05-27-location-map-stage1-sprint2b-plan-b-copy-plan.md` (Plan B, 实际执行的)
+- 废 plan: `docs/plans/2026-05-27-location-map-stage1-sprint2b-indoor-extract-plan.md` (Plan A, 翻车, 已贴 deprecated header 保留历史)
+- 上游: Sprint 2A `f32d2a2`, Sprint 1.5 `74bb2d0`, Sprint 1 `ce10d17` / `5777b0f`, Sprint 0 `4b29624`

@@ -42,8 +42,7 @@ const routes = [
       { path: 'devices', name: 'Devices', component: () => import('../views/Devices.vue'), meta: { title: '设备管理' } },
       { path: 'device-map', name: 'DeviceMap', component: () => import('../views/DeviceMapView.vue'), meta: { title: '设备地图' } },
       { path: 'pending-devices', redirect: () => ({ path: '/devices', query: { tab: 'stranger' } }) },
-      // Sprint 0 (2026-05-26): 旧历史轨迹页废弃, 重定向到 /location-map/history (新二级菜单)
-      // Trajectory.vue 文件 Sprint 2 落地后删除, 暂时保留以防回滚
+      // Sprint 2B Plan B (2026-05-27): 旧 Trajectory.vue 已删除, 仅保留重定向兼容旧链接
       { path: 'trajectory', redirect: '/location-map/history' },
       { path: 'patrol-routes', name: 'PatrolRoutes', component: () => import('../views/PatrolRoutes.vue'), meta: { title: '巡更点位/路线' } },
       { path: 'patrol-plans', name: 'PatrolPlans', component: () => import('../views/PatrolPlans.vue'), meta: { title: '巡更计划' } },
@@ -161,7 +160,7 @@ router.beforeEach(async (to) => {
   } catch { /* 网络失败不强制跳转 */ }
 })
 
-// Sprint 0 (2026-05-26): permission-based guard, 新增不干扰旧 role meta
+// Sprint 0 (2026-05-26): permission-based guard, 兼容旧 role-based meta
 router.beforeEach((to) => {
   if (!to.meta.requiresPermission) return
   const auth = useAuthStore()
