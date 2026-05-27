@@ -172,14 +172,33 @@
                         :fill-opacity="0.3"
                         :stroke="s.color"
                         :stroke-width="trajectoryStrokeWidth * 0.6" />
+                <!-- Sprint 2C: A2 跨楼层起点 pulse circle (CSS animation 2 次) -->
+                <circle v-if="_floorStartPulse"
+                        class="trajectory-start-pulse"
+                        :cx="_floorStartPulse.x * (currentFloor.scale || 1)"
+                        :cy="_floorStartPulse.y * (currentFloor.scale || 1)"
+                        :r="trajectoryStrokeWidth * 2"
+                        :stroke="_floorStartPulse.color"
+                        fill="none"
+                        :style="{ '--pulse-stroke-w': trajectoryStrokeWidth }" />
               </svg>
               <div class="history-markers-layer">
                 <template v-for="t in trackedAll" :key="`mk-${t.device_id}`">
                   <div v-if="currentMarkerOf(t)"
                        class="history-marker"
+                       :class="{ playing: props.playing }"
                        :style="historyMarkerStyle(t)">
                     <div class="hm-dot"></div>
                     <div class="hm-label">{{ t._device?.name || `设备 ${t.device_id}` }}</div>
+                  </div>
+                </template>
+                <!-- Sprint 2C: A4 停留点时长 label (HTML 层, 受 dwellLabelVisible 控制) -->
+                <!-- Vue 3 风格: v-if 外层 template, v-for 内层 div, 不在同一标签上同时用 -->
+                <template v-if="dwellLabelVisible">
+                  <div v-for="(s, si) in floorStops" :key="`stoplabel-${si}`"
+                       class="stop-label"
+                       :style="stopLabelStyle(s)">
+                    {{ formatDwellShort(s.duration_s) }}
                   </div>
                 </template>
               </div>
@@ -213,6 +232,14 @@
               </div>
             </div>
           </div>
+
+          <!-- Sprint 2C: A1 跨楼层 ghost toast (左上角, 1.5s 渐隐) -->
+          <transition name="ghost-fade">
+            <div v-if="ghostToast" class="indoor-ghost-toast">
+              <div class="igt-dot" :style="{ background: ghostToast.color }"></div>
+              <span>从 {{ ghostToast.floorLabel }} (x={{ ghostToast.x.toFixed(0) }}, y={{ ghostToast.y.toFixed(0) }}) 切来</span>
+            </div>
+          </transition>
 
           <!-- Sprint 2B Plan B: 楼层切换垂直箭头 (transient overlay) -->
           <transition name="floor-arrow">
@@ -290,6 +317,9 @@ const props = defineProps({
   // History mode 专属
   trajectoriesMap: { type: globalThis.Map, default: () => new globalThis.Map() },
   currentPlaybackTs: { type: Number, default: 0 },
+  // Sprint 2C
+  playing: { type: Boolean, default: false },          // A3: 控制 marker 光圈
+  dwellLabelVisible: { type: Boolean, default: true }, // A4: 控制停留时长 label 显示
 })
 const emit = defineEmits(['exit', 'floor:change', 'area:change'])
 
@@ -409,6 +439,27 @@ const floorStops = computed(() => {
   }
   return arr
 })
+
+// Sprint 2C: A4 停留点 label 位置 (HTML 层, 跟 marker 同款百分比)
+function stopLabelStyle(s) {
+  const W = currentFloor.value?.image_width || 1
+  const H = currentFloor.value?.image_height || 1
+  const scale = currentFloor.value?.scale || 1
+  return {
+    position: 'absolute',
+    left: `${(s.x * scale / W * 100).toFixed(2)}%`,
+    top: `${(s.y * scale / H * 100).toFixed(2)}%`,
+    transform: 'translate(-50%, -130%)',
+    '--label-color': s.color,
+  }
+}
+
+function formatDwellShort(seconds) {
+  const sec = Math.round(seconds || 0)
+  if (sec < 60) return `${sec}秒`
+  if (sec < 3600) return `${Math.floor(sec / 60)}min`
+  return `${Math.floor(sec / 3600)}h${Math.floor((sec % 3600) / 60)}min`
+}
 // ============ /Sprint 2B Plan B ============
 
 // T3_USETYPE_GRID: 8 种业态 映射 8 色板
@@ -797,8 +848,16 @@ const floorArrow = ref(null)
 let floorArrowTimer = null
 let _prevFloorNum = null
 
-// Sprint 2B Plan B: 楼层切换 → emit + 触发箭头
-watch(() => currentFloor.value?.id, (id) => {
+// Sprint 2C: A1 跨楼层 toast (transient 1.5s)
+const ghostToast = ref(null)  // { floorLabel, x, y, color } | null
+let _ghostToastTimer = null
+
+// Sprint 2C: A2 跨楼层起点 pulse (transient 2 次 ~1.6s)
+const _floorStartPulse = ref(null)  // { x, y, color } | null
+let _startPulseTimer = null
+
+// Sprint 2B Plan B + 2C: 楼层切换 → emit + 触发箭头 + A1 ghost toast + A2 起点 pulse
+watch(() => currentFloor.value?.id, (id, oldId) => {
   if (!id) return
   emit('floor:change', id)
   const newNum = currentFloor.value?.floor_num
@@ -806,6 +865,50 @@ watch(() => currentFloor.value?.id, (id) => {
     floorArrow.value = { direction: newNum > _prevFloorNum ? 'up' : 'down' }
     if (floorArrowTimer) clearTimeout(floorArrowTimer)
     floorArrowTimer = setTimeout(() => { floorArrow.value = null }, 1500)
+  }
+  // Sprint 2C: A1 ghost toast — 找任一 tracked target 在旧楼层的最后一个 indoor 点
+  if (oldId) {
+    const oldFloor = (currentArea.value?.floors || []).find(f => f.id === oldId)
+    const oldFloorLabel = oldFloor?.name || (oldFloor?.floor_num != null ? `F${oldFloor.floor_num}` : `F${oldId}`)
+    for (const t of trackedAll.value) {
+      const points = t.points || []
+      let lastOnOldFloor = null
+      for (let i = points.length - 1; i >= 0; i--) {
+        const p = points[i]
+        if (p.mode === 'indoor' && p.indoor?.floor_id === oldId) {
+          lastOnOldFloor = p
+          break
+        }
+      }
+      if (lastOnOldFloor) {
+        ghostToast.value = {
+          floorLabel: oldFloorLabel,
+          x: lastOnOldFloor.indoor.x,
+          y: lastOnOldFloor.indoor.y,
+          color: t.color,
+        }
+        if (_ghostToastTimer) clearTimeout(_ghostToastTimer)
+        _ghostToastTimer = setTimeout(() => { ghostToast.value = null }, 1500)
+        break  // 只显第一个目标
+      }
+    }
+  }
+  // Sprint 2C: A2 新楼层起点 pulse (任一 tracked target 在新楼层最早 indoor 点)
+  if (oldId) {
+    for (const t of trackedAll.value) {
+      const firstOnNewFloor = (t.points || []).find(p =>
+        p.mode === 'indoor' && p.indoor?.floor_id === id)
+      if (firstOnNewFloor) {
+        _floorStartPulse.value = {
+          x: firstOnNewFloor.indoor.x,
+          y: firstOnNewFloor.indoor.y,
+          color: t.color,
+        }
+        if (_startPulseTimer) clearTimeout(_startPulseTimer)
+        _startPulseTimer = setTimeout(() => { _floorStartPulse.value = null }, 1600)
+        break  // 只画第一个目标的起点
+      }
+    }
   }
   _prevFloorNum = newNum
 })
@@ -1978,6 +2081,21 @@ onUnmounted(() => {
   box-shadow: 0 0 8px var(--marker-color, #3b82f6),
               0 1px 4px rgba(0, 0, 0, 0.4);
 }
+/* Sprint 2C: A3 当前帧 marker 光圈 (仅 playing=true 时呼吸) */
+.history-marker.playing .hm-dot {
+  animation: marker-glow 1.4s ease-in-out infinite;
+}
+@keyframes marker-glow {
+  0%, 100% {
+    box-shadow: 0 0 8px var(--marker-color, #3b82f6),
+                0 1px 4px rgba(0, 0, 0, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 18px var(--marker-color, #3b82f6),
+                0 0 28px var(--marker-color, #3b82f6),
+                0 1px 4px rgba(0, 0, 0, 0.4);
+  }
+}
 .hm-label {
   position: absolute;
   bottom: 100%;
@@ -2016,4 +2134,63 @@ onUnmounted(() => {
 .floor-arrow-enter-active, .floor-arrow-leave-active { transition: opacity 0.3s, transform 0.3s; }
 .floor-arrow-enter-from { opacity: 0; transform: translateY(-50%) scale(0.8); }
 .floor-arrow-leave-to { opacity: 0; transform: translateY(-50%) scale(1.1); }
+
+/* Sprint 2C: A1 跨楼层 ghost toast */
+.indoor-ghost-toast {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-size: 12px;
+  border-radius: 6px;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+.igt-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ghost-fade-enter-active, .ghost-fade-leave-active {
+  transition: opacity 0.3s, transform 0.3s;
+}
+.ghost-fade-enter-from { opacity: 0; transform: translateY(-6px); }
+.ghost-fade-leave-to { opacity: 0; transform: translateX(-6px); }
+
+/* Sprint 2C: A2 跨楼层起点 pulse */
+@keyframes svg-start-pulse {
+  0% {
+    stroke-width: var(--pulse-stroke-w, 6);
+    opacity: 1.0;
+  }
+  100% {
+    stroke-width: 1;
+    opacity: 0;
+  }
+}
+.trajectory-start-pulse {
+  animation: svg-start-pulse 0.75s ease-out 2 forwards;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+
+/* Sprint 2C: A4 停留点时长 label */
+.stop-label {
+  font-size: 11px;
+  color: #fff;
+  background: var(--label-color, #3b82f6);
+  padding: 2px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  font-weight: 500;
+}
 </style>

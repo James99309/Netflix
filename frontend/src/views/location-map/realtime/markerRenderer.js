@@ -16,7 +16,11 @@
  *     - 'emoji:X'            → emoji 字符渲染
  *   无 icon_asset 时降级渲染 "?" 占位.
  *   (同 IconAssetThumb.vue 逻辑, 但此处输出纯 HTML 字符串以兼容 AMap.Marker content DOM).
+ *
+ * Sprint 2C (2026-05-27): rt-marker CSS 从 RealtimePositioning.vue 抽到 markerRenderer.css 独立文件 +
+ * 本 js 顶部 import — 让历史轨迹复用时 fresh load 也能正确显示 (而不依赖 RealtimePositioning.vue 先 mount).
  */
+import './markerRenderer.css'
 
 /**
  * 从 icon_asset 生成图标内层 HTML 字符串 (不带外层容器).

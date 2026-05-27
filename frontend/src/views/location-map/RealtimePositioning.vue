@@ -475,69 +475,8 @@ onUnmounted(() => {
 })
 </script>
 
-<style>
-/* 全局: marker DOM 样式 (因为是 createElement, 不能 scoped 命中) */
-.rt-marker {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  cursor: pointer;
-  transition: transform 0.1s ease;
-  pointer-events: auto;  /* Sprint 1: indoor-marker-layer 改 pointer-events:none 后, marker 自身显式 auto 保持可点击 */
-}
-.rt-marker:hover { transform: scale(1.1); }
-.rt-marker__icon {
-  position: absolute;
-  inset: 5px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #fff;
-  border-radius: 50%;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.2);
-  overflow: hidden;
-}
-.rt-marker__icon-img { display: block; }
-.rt-marker__icon-emoji { line-height: 1; }
-.rt-marker__icon-placeholder {
-  font-size: 12px;
-  color: #9ca3af;
-  font-weight: 700;
-}
-.rt-marker__status-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  border: 2px solid #10b981;
-  box-sizing: border-box;
-}
-.rt-marker__status-ring--online { border-color: #10b981; }
-.rt-marker__status-ring--alarm {
-  border-color: #ef4444;
-  animation: rt-pulse 1.5s infinite;
-}
-.rt-marker__status-ring--offline { border-color: #9ca3af; }
-.rt-marker--stale { opacity: 0.4; }
-.rt-marker--offline { opacity: 0.4; }
-
-.rt-marker__track-ring {
-  position: absolute;
-  inset: -4px;
-  border-radius: 50%;
-  border: 3px solid transparent;
-  pointer-events: none;
-}
-.rt-marker--selected .rt-marker__track-ring { border-color: #3b82f6; }
-.rt-marker--primary .rt-marker__track-ring {
-  border-color: #3b82f6;
-  box-shadow: inset 0 0 0 2px #fff;
-}
-
-@keyframes rt-pulse {
-  0%, 100% { transform: scale(1); }
-  50%      { transform: scale(1.15); opacity: 0.7; }
-}
-</style>
+<!-- Sprint 2C (2026-05-27): rt-marker CSS 抽到 markerRenderer.css 由 markerRenderer.js 顶部 import,
+     这样实时定位 / 历史轨迹 任一入口先 mount 都正确显示 marker. 本组件不再重复定义. -->
 
 <style scoped>
 .realtime-positioning {

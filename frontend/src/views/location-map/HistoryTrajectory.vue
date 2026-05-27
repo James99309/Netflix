@@ -25,6 +25,14 @@
       @query="onQuery"
     />
 
+    <!-- Sprint 2C: 历史轨迹工具栏 - 当前仅停留时长 toggle -->
+    <div class="history-toolbar">
+      <label class="toolbar-toggle">
+        <input type="checkbox" v-model="dwellLabelVisible" />
+        <span>显示停留时长</span>
+      </label>
+    </div>
+
     <div class="history__body">
       <DeviceListPanel
         :devices="enrichedDevices"
@@ -53,6 +61,8 @@
                              :initial-floor-id="currentIndoorFloorId"
                              :trajectories-map="trajectoriesMap"
                              :current-playback-ts="currentTs"
+                             :playing="playing"
+                             :dwell-label-visible="dwellLabelVisible"
                              @floor:change="onIndoorFloorChange"
                              @exit="onIndoorExit" />
         </transition>
@@ -125,6 +135,9 @@ const currentTs = ref(0)
 const windowStartTs = ref(0)
 const windowEndTs = ref(0)
 const toastMessage = ref('')
+
+// Sprint 2C: A4 停留时长 label 显示开关 (state lift 自子组件, prop 传给 HistoryIndoorView)
+const dwellLabelVisible = ref(true)
 
 // Sprint 2B Plan B: 模式 flip 状态
 const currentMode = ref('outdoor')  // 'outdoor' | 'indoor'
@@ -454,9 +467,33 @@ onUnmounted(() => {
 .toast-fade-enter-active, .toast-fade-leave-active { transition: opacity 0.2s; }
 .toast-fade-enter-from, .toast-fade-leave-to { opacity: 0; }
 
-/* Sprint 2B Plan B: mode flip transition */
-.mode-flip-enter-active, .mode-flip-leave-active {
+/* Sprint 2C: 工具栏 */
+.history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 4px 16px;
+  background: #fafbfc;
+  border-bottom: 1px solid #e5e7eb;
+  font-size: 12px;
+}
+.toolbar-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: #4b5563;
+  user-select: none;
+}
+.toolbar-toggle input { cursor: pointer; }
+.toolbar-toggle:hover { color: #1f2937; }
+
+/* Sprint 2C: A5 mode flip transition — leave-active 拉到 1.5s 实现幽灵渐隐感, enter-active 保持 0.3s 快速进入 */
+.mode-flip-enter-active {
   transition: opacity 0.3s ease;
+}
+.mode-flip-leave-active {
+  transition: opacity 1.5s ease;
 }
 .mode-flip-enter-from, .mode-flip-leave-to { opacity: 0; }
 </style>

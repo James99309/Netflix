@@ -4304,3 +4304,81 @@ dist hot-patch (跟 Sprint 1.5 同款). 累计 Sprint 2A 未 `make deploy`, **�
 - plan: `docs/plans/2026-05-27-location-map-stage1-sprint2b-plan-b-copy-plan.md` (Plan B, 实际执行的)
 - 废 plan: `docs/plans/2026-05-27-location-map-stage1-sprint2b-indoor-extract-plan.md` (Plan A, 翻车, 已贴 deprecated header 保留历史)
 - 上游: Sprint 2A `f32d2a2`, Sprint 1.5 `74bb2d0`, Sprint 1 `ce10d17` / `5777b0f`, Sprint 0 `4b29624`
+
+---
+
+## 2026-05-27 — 定位地图阶段 1 Sprint 2C (收尾): 历史轨迹 indoor 视觉打磨 + 阶段 1 ✅ 完整
+
+### 范围
+
+Sprint 2B Plan B 因故障域隔离明确简化掉的 5 项视觉打磨 (A1-A5), 本 sprint 全部补齐. 阶段 1 (业务呈现) ✅ 完整闭环, 准备切阶段 2 后端引擎设计.
+
+### 6 task 全交付 (inline 执行)
+
+1. **T1** HistoryTrajectory.vue 顶部 toolbar 加 "显示停留时长" toggle + dwellLabelVisible ref + 给 HistoryIndoorView 传 `:playing` + `:dwell-label-visible` props
+2. **T2** HistoryTrajectory.vue `.mode-flip-leave-active` 0.3s → 1.5s (A5: outdoor↔indoor 切换更柔和的"幽灵渐隐"折中-1 路线, 非 spec 严格"末点保留"); `.mode-flip-enter-active` 保持 0.3s 快速进入
+3. **T3** HistoryIndoorView.vue props (`playing` / `dwellLabelVisible`) + `.history-marker.playing .hm-dot { animation: marker-glow infinite }` (A3: 播放时呼吸光圈, 暂停静态)
+4. **T4** HistoryIndoorView.vue `ghostToast` ref + setTimeout 1.5s + watch(currentFloor) 切前快照旧楼层最后点 + 左上角 transition fade toast "从 Default1 (x=..., y=...) 切来" (A1)
+5. **T5** HistoryIndoorView.vue `_floorStartPulse` ref + SVG `<circle class="trajectory-start-pulse">` + `@keyframes svg-start-pulse` 0.75s × 2 次 (A2: 跨楼层新层起点引导视线 pulse)
+6. **T6** HistoryIndoorView.vue `formatDwellShort()` + `stopLabelStyle()` helpers + `.history-markers-layer` 内 HTML 层叠加彩色 stop-label (A4); 6 case 自测 pass (30秒/12min/1h5min/0秒/59秒/1min)
+
+### 用户验证发现的 3 个 hotfix
+
+**HF1 - Vue 3 `<template>` 同时用 v-if + v-for silent bug** (T6 后用户报 stop-label 完全不显示):
+- **根因**: Vue 3 编译时 `<template>` 标签上同时用 `v-if` + `v-for`, v-for 优先级高于 v-if 但 template 节点不渲染只透传, v-if 在 template 层级失效, 子节点全部不渲染. Vue 3 风格指南明确反对这种写法
+- **修法**: v-if 提到外层 `<template v-if="dwellLabelVisible">`, v-for 在内层 `<div>`
+
+**HF2 - device 选择导致 stop-label 数据空** (用户报 device 102 看不到 label):
+- **根因**: device 102 (Mock 对讲机-A-02, `out-in-out` 模板) indoor 段 x:50→150m 横穿整个楼面, 不会被 mock `_detectStopsInPoints` 识别为停留 (要求连续 ≥8 点在 ±3m 内). trajectory.stops = []
+- **结论**: 不是 bug 是 mock 数据特性. device 104 (`long-dwell`) ±1m 抖动 48+ 点必然产生 stop, 是验证 stop-label 的对象
+
+**HF3 - rt-marker DOM 复用 Sprint 1 CSS 时 scope trap** (用户报 outdoor marker 只剩 "?" 没外圈):
+- **根因**: `.rt-marker*` 全套 CSS (status ring / track ring / icon / placeholder) 之前放在 `RealtimePositioning.vue` 的 `<style>` (non-scoped global) 块. 这是 Vue SFC "全局样式" — 只有该组件 mount 时 Vue/vite 才把 CSS 注入 document.head. 用户 Ctrl+F5 强刷直接进历史轨迹, RealtimePositioning.vue 没 mount → CSS 没注入 → marker DOM (createElement) 拿不到样式, 只剩内部 `<span class="rt-marker__icon-placeholder">?</span>` 一个无样式字符
+- **修法**: rt-marker CSS 抽到 `realtime/markerRenderer.css` 独立文件, `realtime/markerRenderer.js` 顶部 `import './markerRenderer.css'`. 任何 import markerRenderer 的模块 (trajectoryRenderer / RealtimePositioning) 都自动注入 CSS, 不再依赖谁先 mount. RealtimePositioning.vue 删除 `<style>` 块避免重复
+
+### 关键决策实施
+
+- **A1+A2 同机触发**: 同一个 `watch(() => currentFloor.value?.id, (id, oldId) => {...})` 内做 3 件事 (箭头 / ghost toast / start pulse), 时间窗一致 (1.5-1.6s) 视觉一组
+- **A1 toast 路径选择**: spec 原意"末点保留半透明"在 view flip 架构下无法实现 (旧 view v-if 销毁), 用 toast 卡片表达"从哪来"的信息, 视觉位置不在原坐标但信息更清晰
+- **A3 仅 playing pulse**: 区分"静态查看 / 播放中", 暂停时光圈消失, 不喧宾夺主
+- **A4 toggle state lift**: 在父 HistoryTrajectory toolbar, prop 注入子, 后续视图也共享
+- **A5 折中-1 路线**: 不重做 mode flip 架构 (zoom-in 动画 + 单 view 内变形 跟当前 v-if 切 view 路径冲突), 仅 transition leave-active 拉到 1.5s, 视觉是整体 fade 不是"末点保留" — Self-Review 接受作为工程折中
+
+### 部署
+
+- dist hot-patch + 多轮迭代 (5 轮: 主体 + HF1 + HF3 + V-if/v-for 修 + marker CSS 抽件)
+- 服务器 `docker run node:20-slim` build 跟 Sprint 2A/2B 同款 (host node 太老)
+- 本次 commit 后 `make deploy` 固化进 image
+
+### 文件清单
+
+**新建**:
+- `frontend/src/views/location-map/realtime/markerRenderer.css` (60 行, Sprint 1 的 .rt-marker CSS 抽出 + HF3 修)
+- `docs/plans/2026-05-27-location-map-stage1-sprint2c-polish-spec.md` (Sprint 2C 设计 spec, 4 个决策签字)
+- `docs/plans/2026-05-27-location-map-stage1-sprint2c-polish-plan.md` (8 task 实施 plan)
+
+**修改**:
+- `frontend/src/views/location-map/HistoryTrajectory.vue` (T1 + T2: toolbar / props 传递 / mode-flip 1.5s)
+- `frontend/src/views/location-map/HistoryIndoorView.vue` (T3-T6: 2 新 props / 2 transient ref / 2 helpers / 1 SVG circle / 1 HTML label 层 + HF1 修)
+- `frontend/src/views/location-map/realtime/markerRenderer.js` (HF3 顶部 import css)
+- `frontend/src/views/location-map/RealtimePositioning.vue` (HF3 删 `<style>` 块, 注释说明)
+
+### 阶段 1 ✅ 完整闭环
+
+| Sprint | 内容 | commit |
+|---|---|---|
+| **Sprint 0** | 父子路由 + 2 二级 shell + LocationMapBase 抽取 + RBAC | `4b29624` |
+| **Sprint 1** | 实时定位 14 子组件 + Pinia tracking + Mock SSE | `ce10d17` + `5777b0f` |
+| **Sprint 1.5** | indoor 路线转向: 用大屏 IndoorView embed, 弃 Sprint 1 AMap-based indoor | `74bb2d0` |
+| **Sprint 2A** | 历史轨迹 outdoor 完整可用 (10 task) | `f32d2a2` |
+| **Sprint 2B Plan B** | 历史轨迹 indoor (复制路线, IndoorViewEmbedded 第 3 份独立副本) + 5 hotfix | `5738b09` |
+| **Sprint 2C** | 5 项视觉打磨 (A1-A5) + 3 hotfix + 阶段 1 收尾 | (本次) |
+
+阶段 1 (业务呈现) 完成. 准备进阶段 2 (后端引擎设计: 数据模型 / ingest / 推流 / Mock 推流器 / 算法落地).
+
+### 关联
+
+- spec: `docs/plans/2026-05-27-location-map-stage1-sprint2c-polish-spec.md`
+- plan: `docs/plans/2026-05-27-location-map-stage1-sprint2c-polish-plan.md`
+- 上游 commits: Sprint 2B `5738b09` / Sprint 2A `f32d2a2` / Sprint 1.5 `74bb2d0` / Sprint 1 `ce10d17`+`5777b0f` / Sprint 0 `4b29624`
+- 阶段 2 决策点: memory `project_location_engine_planning` § "阶段 2: 后端引擎设计"
