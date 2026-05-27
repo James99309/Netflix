@@ -12,7 +12,7 @@ from app import create_app
 from app.extensions import db
 from app.models.alarm import Alarm
 from app.models.device import Device
-from app.services import alarm_facade
+from app.services import alarm_facade, device_facade
 
 app = create_app()
 
@@ -127,6 +127,36 @@ def main():
                 'T8 admin codes >= user codes',
                 f'admin={admin_codes} user={user_codes}',
             ))
+
+        # ── T9: device_facade.list_devices admin >= user ──
+        dev_admin = device_facade.list_devices(pid, view_mode='admin')
+        dev_user = device_facade.list_devices(pid, view_mode='user')
+        results.append(assert_(
+            len(dev_admin) >= len(dev_user),
+            'T9 device_facade admin devices >= user',
+            f'admin={len(dev_admin)} user={len(dev_user)}',
+        ))
+
+        # ── T10: device_facade.device_stats KPI shape ──
+        stats_user = device_facade.device_stats(pid, view_mode='user')
+        expected_keys = {'total', 'online', 'offline', 'fault', 'online_rate', 'yesterday_online_rate'}
+        results.append(assert_(
+            set(stats_user.keys()) >= expected_keys,
+            'T10 device_stats KPI shape complete',
+            f'total={stats_user["total"]} online={stats_user["online"]} rate={stats_user["online_rate"]}',
+        ))
+
+        # ── T11: device_facade.device_detail by id ──
+        if dev_admin:
+            sample_did = dev_admin[0]['id']
+            detail = device_facade.device_detail(sample_did, view_mode='admin')
+            results.append(assert_(
+                detail is not None and detail.get('id') == sample_did,
+                'T11 device_detail returns valid dict',
+                f'sample_id={sample_did}',
+            ))
+        else:
+            results.append(assert_(False, 'T11 no device for detail test'))
 
         passed = sum(results)
         total = len(results)

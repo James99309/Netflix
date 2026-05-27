@@ -86,26 +86,23 @@ def _validate_department(department_id, project_id=None):
 
 @bp.route('/api/personnel', methods=['GET'])
 def list_personnel():
-    q = Personnel.query.filter(Personnel.deleted_at.is_(None))
-    if request.args.get('project_id'):
-        q = q.filter_by(project_id=int(request.args['project_id']))
-    q = apply_project_scope(q, Personnel.project_id)
-    if request.args.get('q'):
-        q = q.filter(Personnel.name.ilike(f"%{request.args['q']}%"))
-    if request.args.get('area_id'):
-        q = q.filter_by(area_id=int(request.args['area_id']))
-    # 部门过滤: department_id (数字); 同时兼容 unassigned=1 查未分配的
-    if request.args.get('department_id'):
-        q = q.filter_by(department_id=int(request.args['department_id']))
-    if request.args.get('unassigned') == '1':
-        q = q.filter(Personnel.department_id.is_(None))
-    if request.args.get('role'):
-        q = q.filter_by(role=request.args['role'])
-    if request.args.get('status'):
-        q = q.filter_by(status=request.args['status'])
-    if request.args.get('online') is not None:
-        q = q.filter_by(is_online=request.args['online'].lower() == 'true')
-    return jsonify([p.to_dict() for p in q.all()])
+    # DDP-S2: 下沉到 personnel_facade.list_personnel
+    from app.services import personnel_facade
+    online_param = request.args.get('online')
+    online = None
+    if online_param is not None:
+        online = online_param.lower() == 'true'
+    return jsonify(personnel_facade.list_personnel(
+        project_id=request.args.get('project_id', type=int),
+        view_mode=request.args.get('view_mode', personnel_facade.VIEW_USER),
+        q=request.args.get('q'),
+        area_id=request.args.get('area_id', type=int),
+        department_id=request.args.get('department_id', type=int),
+        unassigned=(request.args.get('unassigned') == '1'),
+        role=request.args.get('role'),
+        status=request.args.get('status'),
+        online=online,
+    ))
 
 
 @bp.route('/api/personnel', methods=['POST'])

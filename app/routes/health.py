@@ -665,69 +665,31 @@ def overview_area_compare(project_id):
 @bp.route('/api/overview/top-alarms/<int:project_id>', methods=['GET'])
 @login_required
 def overview_top_alarms(project_id):
-    """返回项目下告警次数最多的设备 TOP N (大屏运维区用).
+    """DDP-S2: 下沉到 alarm_facade.top_alarm_devices.
 
     Query params:
       - limit: int, 默认 10, 最大 20
       - hours: int, 时间窗口 (小时), 默认 24; 传 0 表示不限时间
+      - view_mode: 'user' (默认) | 'admin'
     返回: [{ device_id, device_name, count, latest_at }]
     """
-    from sqlalchemy import func
-    from app.models.alarm import Alarm
-    from app.models.device import Device
-
+    from app.services import alarm_facade
     try:
-        limit = min(max(1, int(request.args.get('limit', 10))), 20)
+        limit = int(request.args.get('limit', 10))
     except (TypeError, ValueError):
         limit = 10
     try:
         hours = int(request.args.get('hours', 24))
     except (TypeError, ValueError):
         hours = 24
-    # 5.13 area_id 过滤 (大屏地图模式选区域时缩小数据范围)
-    area_id = request.args.get('area_id', type=int)
-
-    q = (
-        db.session.query(
-            Alarm.device_id,
-            Device.name.label('device_name'),
-            func.count(Alarm.id).label('count'),
-            func.max(Alarm.created_at).label('latest_at'),
-        )
-        .join(Device, Device.id == Alarm.device_id)
-        .filter(
-            Device.deleted_at.is_(None),
-            Device.project_id == project_id,
-        )
-    )
-    if area_id is not None:
-        q = q.filter(Device.area_id == area_id)
-    # S1-2: system_id filter for device-center overview drill-down
-    system_id = request.args.get("system_id", type=int)
-    if system_id is not None:
-        q = q.filter(Device.system_id == system_id)
-    if hours > 0:
-        from datetime import datetime, timedelta
-        from_ts = datetime.utcnow() - timedelta(hours=hours)
-        q = q.filter(Alarm.created_at >= from_ts)
-
-    rows = (
-        q.group_by(Alarm.device_id, Device.name)
-         .order_by(func.count(Alarm.id).desc())
-         .limit(limit)
-         .all()
-    )
-
-    result = [
-        {
-            'device_id': r.device_id,
-            'device_name': r.device_name or f'设备 #{r.device_id}',
-            'count': int(r.count or 0),
-            'latest_at': r.latest_at.isoformat() if r.latest_at else None,
-        }
-        for r in rows
-    ]
-    return jsonify(result)
+    return jsonify(alarm_facade.top_alarm_devices(
+        project_id=project_id,
+        view_mode=request.args.get('view_mode', alarm_facade.VIEW_USER),
+        hours=hours,
+        limit=limit,
+        area_id=request.args.get('area_id', type=int),
+        system_id=request.args.get('system_id', type=int),
+    ))
 
 
 # 2+3 B3 (2026-05-11): 参数告警触发开发端点 (admin, 手动触发用于测试)

@@ -6,6 +6,100 @@
 
 ---
 
+## DDP-S2 设备数据中台 Sprint 2 阶段 2 — device/personnel facade + 7 endpoint 迁移
+
+**时间:** 2026-05-27
+**前置:** Sprint 2 阶段 1 (commit 3bf4f54)
+**实施模式:** inline (主线 Opus 连续, plan task 4-8 顺序完成, 本次提交阶段 2)
+
+### A. 新建 facade
+
+| 文件 | 行数 | 公开函数 |
+|---|---|---|
+| `app/services/device_facade.py` | 295 | list_devices / device_detail / device_stats / online_trend / devices_by_type / devices_by_system / alarms_by_device_type (7 函数) |
+| `app/services/personnel_facade.py` | 110 | list_personnel / personnel_stats (2 函数) |
+
+**view_mode 语义** (跟 alarm_facade 一致, 都默认 'user'):
+- `device_facade`: user 隐藏 status='pending' 待配对设备 + 软删; admin 含 pending, 仍隐藏软删
+- `personnel_facade`: user 隐藏 status='leave' 离职人员 + 软删; admin 含离职, 仍隐藏软删
+- 二者都默认 `view_mode='user'`, 跟 spec §3.2 + 业务原则一致
+
+### B. health_facade.py 决策: **跳过** (YAGNI)
+
+spec §4.3 原计划薄包一层 health_calculator.py. 实施时评估:
+- 现有 `app/services/health_calculator.py` 已经是 service 风格, 暴露 compute_project_score / compute_system_score / compute_device_score
+- 健康度计算前后台**无业务分层差异** (`view_mode` 是 no-op)
+- 加一层包装只增加间接性, 不产生业务价值
+
+决策: 不创建 health_facade.py. `health_calculator` 直接作为健康度 facade. 后续 ticket 如需统一 API 入口再加 (Sprint 3+).
+
+### C. 路由迁移 (7 个 handler)
+
+| Endpoint | 旧实现位置 | 现状 |
+|---|---|---|
+| `GET /api/devices` | devices.py:103-194 (90 行) | 非 edge_gateway 分支调 device_facade.list_devices; edge 路径保留 (G-017 Q1 特殊) |
+| `GET /api/devices/<id>` | devices.py:199-207 | 调 device_facade.device_detail |
+| `GET /api/devices/stats` | device_stats.py:50-58 | 调 device_facade.device_stats |
+| `GET /api/devices/online-trend` | device_stats.py:61-76 | 调 device_facade.online_trend |
+| `GET /api/devices/by-type-stats` | device_stats.py:79-95 | 调 device_facade.devices_by_type |
+| `GET /api/devices/by-system-stats` | device_stats.py:98-118 | 调 device_facade.devices_by_system |
+| `GET /api/alarms/by-device-type-stats` | device_stats.py:124-176 | 调 device_facade.alarms_by_device_type (跨 alarms+devices 聚合, 复用 alarm_facade._apply_user_filters 字典锚) |
+| `GET /api/personnel` | personnel.py:88-108 | 调 personnel_facade.list_personnel |
+| `GET /api/overview/top-alarms/<pid>` | health.py:665-730 | 调 alarm_facade.top_alarm_devices (跨 facade 路径) |
+
+**device_stats.py 178 → 84 行** (-53%), `personnel.py:88-108` 20 行 → 18 行薄 wrapper.
+
+### D. 不动 topology + overview/kpi-cards + project_health
+
+| Endpoint | 不动原因 |
+|---|---|
+| `/api/topology/canvas/<pid>` | TopologyCanvas/Node/Link 独立子系统, 不是 view-mode 概念, 跟 spec §4.2 device_topology 语义不匹配 |
+| `/api/overview/kpi-cards/<pid>` | 已是 alarm_stats + device_stats 的组合, 当前 handler 就是聚合调, 内部 sub-call 已走 facade |
+| `/api/overview/health/<pid>` (project_health) | 已直接调 health_calculator.compute_project_score, 是事实 facade 路径 |
+| `/api/health/history` | 直接查 HealthScoreHistory hypertable, 极简, 无业务分层 |
+
+### E. 验证
+
+- smoke `scripts/smoke_ddp_s2_facade.py` 11/11 PASS (T9 device admin=40/user=39, T10 KPI shape, T11 device_detail)
+- curl `/api/devices?view_mode=user` len=39, `view_mode=admin` len=40 (1 pending 设备被前台过滤)
+- curl `/api/devices/stats?project_id=1` total=39 online=0 rate=0.0 (符合数据库实际状态)
+- curl `/api/devices/by-type-stats?project_id=1` 9 个类型分布
+- curl `/api/alarms/by-device-type-stats?project_id=1&hours=168` total_alarms=12 across types
+- curl `/api/overview/top-alarms/1?hours=168&limit=3` user/admin first count=2 一致 (字典外野告警都不在 top)
+- curl `/api/personnel?view_mode=user|admin` len=13 (13 人全 active, 无 leave, user/admin 一致)
+- make deploy: image 重 build, hash host=container 6 文件全对齐, app create OK, beacons HTTP 200
+
+### F. B 问题进展
+
+- ✅ B5 (前台过滤 suppressed/affects_health) — alarm 链路 + 跨 device 类型告警分布 解决
+- ✅ B12 (字典锚) — admin 见全 + 标识 / user 锚字典
+- ⏳ B13 (时间窗口标准化) — top_alarm_devices/online_trend hours 必传, alarm_stats 保留 24h+7d 形状兼容
+
+### G. 不做的 (留阶段 3)
+
+- DeviceDetailDrawer.vue viewMode prop 透传 — Task 9
+- DeviceCenterList/Devices.vue 父 view 透传 + 字典外 badge — Task 10
+- AlarmRule 旧扁平模型 drop — Task 11
+- EXPLAIN ANALYZE + 索引检查 — Task 12
+
+### H. 文件清单
+
+新增:
+- `app/services/device_facade.py` (295 行)
+- `app/services/personnel_facade.py` (110 行)
+
+修改:
+- `app/routes/devices.py` (2299 → 2317 行, 净 +18, normal 路径下沉但 edge_gateway 分支保留)
+- `app/routes/device_stats.py` (178 → 84 行, -53%)
+- `app/routes/health.py` (936 → 893 行, overview_top_alarms 65 行 → 22 行)
+- `app/routes/personnel.py` (209 → 207 行, list_personnel 下沉)
+
+### I. 续作下一步
+
+阶段 3 plan task 9-13: DeviceDetailDrawer viewMode prop + 2 父 view 透传 + 字典外 badge + AlarmRule cleanup + EXPLAIN + 最终总结 changelog. 估 1 周.
+
+---
+
 ## DDP-S2 设备数据中台 Sprint 2 阶段 1 — alarm_facade 下沉 + alarms.py 5 handler 迁移
 
 **时间:** 2026-05-27

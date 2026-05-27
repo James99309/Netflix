@@ -168,10 +168,27 @@ def list_devices():
         if request.args.get('project_id'):
             q = q.filter_by(project_id=int(request.args['project_id']))
         q = apply_project_scope(q, Device.project_id)
+        # DDP-S2: 非 edge_gateway 路径下沉到 device_facade.list_devices
+        # 上面 q.filter(Device.deleted_at IS NULL + project_id) 已做, 但 facade 内部
+        # 重做一遍这些过滤更内聚, 不在 route 层兜底.
+        from app.services import device_facade
+        items = device_facade.list_devices(
+            project_id=request.args.get('project_id', type=int),
+            view_mode=request.args.get('view_mode', device_facade.VIEW_USER),
+            system_id=request.args.get('system_id', type=int),
+            gateway_id=request.args.get('gateway_id', type=int),
+            area_id=request.args.get('area_id', type=int),
+            device_type=request.args.get('type'),
+            status=request.args.get('status'),
+            source=request.args.get('source'),
+            capability=request.args.get('capability'),
+        )
+        return jsonify(items)
 
+    # ── edge_gateway 分支 (is_edge=True) 用 q 走原有 serialize 路径 ──
     if request.args.get('system_id'):
         q = q.filter_by(system_id=int(request.args['system_id']))
-    if request.args.get('gateway_id'):  # Sprint 0: filter by gateway
+    if request.args.get('gateway_id'):
         q = q.filter_by(gateway_id=int(request.args['gateway_id']))
     if request.args.get('area_id'):
         q = q.filter_by(area_id=int(request.args['area_id']))
@@ -179,12 +196,10 @@ def list_devices():
         q = q.filter_by(device_type=request.args['type'])
     if request.args.get('status'):
         q = q.filter_by(status=request.args['status'])
-    # Sprint B.1: 来源筛选 (driver_managed / manual_managed)
     src = request.args.get('source')
     if src:
         q = q.filter_by(source=src)
     items = [d.to_dict() for d in q.all()]
-    # Sprint B.1: capability 维度过滤
     cap = request.args.get('capability')
     if cap:
         pt_caps = {pt.id: (pt.capabilities or []) for pt in
@@ -199,12 +214,15 @@ def list_devices():
 @bp.route('/api/devices/<int:did>', methods=['GET'])
 @login_required
 def get_device(did):
-    q = Device.query.filter_by(id=did).filter(Device.deleted_at.is_(None))
-    q = apply_project_scope(q, Device.project_id)
-    d = q.first()
-    if not d:
+    # DDP-S2: 下沉到 device_facade.device_detail
+    from app.services import device_facade
+    detail = device_facade.device_detail(
+        did,
+        view_mode=request.args.get('view_mode', device_facade.VIEW_USER),
+    )
+    if detail is None:
         return jsonify({'error': 'device not found'}), 404
-    return jsonify(d.to_dict())
+    return jsonify(detail)
 
 
 @bp.route('/api/devices/positionable', methods=['GET'])
