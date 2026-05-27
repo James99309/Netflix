@@ -397,8 +397,9 @@
     :systems="projectStore.systems"
     :gateways="projectStore.gateways"
     :product-types="cachedProductTypes"
+    view-mode="admin"
     @edit="openDeviceDialog"
-    @refresh-device="refreshDetailDevice" />
+    @refresh-device="refreshDetailDevice" /><!-- DDP-S2: 系统管理 admin 视角, 抽屉显示所有告警含字典外 -->
 
   <RejectedAttemptDetailDrawer
     v-model:visible="rejectedDetailVisible"
@@ -693,6 +694,7 @@ async function loadDevices() {
     const params = new URLSearchParams()
     if (projectStore.currentProjectId) params.append('project_id', projectStore.currentProjectId)
     if (filters.system_id) params.append('system_id', filters.system_id)
+    params.append('view_mode', 'admin')  // DDP-S2: 系统管理含 pending 设备
     const qs = params.toString()
     allDevices.value = await api.get('/api/devices' + (qs ? '?' + qs : ''))
     selectedDeviceIds.value = []

@@ -6,6 +6,120 @@
 
 ---
 
+## DDP-S2 设备数据中台 Sprint 2 阶段 3 — 前端透传 + AlarmRule cleanup + 完结
+
+**时间:** 2026-05-27
+**前置:** Sprint 2 阶段 2 (commit 40e4c3e)
+**实施模式:** inline (主线 Opus 连续, task 9-13 顺序完成, 本次 Sprint 2 完结)
+
+### A. 前端 DeviceDetailDrawer.vue viewMode prop (Task 9)
+
+`frontend/src/components/DeviceDetailDrawer.vue` (2277 行):
+
+- 新增 `viewMode: { type: String, default: 'user' }` prop
+- `_fetchAlarms()` 调 `/api/devices/<id>/alarm-summary` 时透传 `view_mode={user|admin}` query param
+- 告警 tab 每条 code 渲染时, 若 `c.is_in_dict === false` 显示橙色 "字典外" 标识 (admin 模式才可见)
+- 新 CSS `.dict-out-chip` (color #92400e on #fef3c7 with #f59e0b border) 一致跟 level-chip 风格
+
+### B. 父 view 透传 (Task 10)
+
+| 父 view | 抽屉 view-mode prop | /api/devices view_mode 参数 |
+|---|---|---|
+| `DeviceCenterList.vue` (前台 - 我的项目) | `user` | `user` (显式) |
+| `Devices.vue` (后台 - 系统管理) | `admin` | `admin` (admin 视 pending 设备) |
+
+### C. AlarmRule legacy cleanup (Task 11)
+
+memory G-030 (2026-05-20) 已确认 `/api/alarm-rules` GET/PUT 0 调用. Sprint 2 阶段 3 安全 drop:
+
+| 文件 | 改动 |
+|---|---|
+| `app/models/alarm.py:189-217` | 删除 `class AlarmRule(db.Model)` (-30 行), 替换为 DDP-S2 注释 |
+| `app/models/__init__.py:12, 40` | import + `__all__` 移除 `AlarmRule` |
+| `app/__init__.py:40` | import 移除 `AlarmRule` |
+| `app/__init__.py:666-672` | `AlarmRule.__table__.create()` 改为 `DROP TABLE IF EXISTS alarm_rules` migration + 注释 |
+| `app/__init__.py:1019` | 老注释 "alarm_rules 表不动" 改为 "已 DROP, G-030 0 调用确认" |
+
+部署后服务器日志: `[migrate] DDP-S2: dropped legacy alarm_rules table`
+DB 验证: `\dt alarm_rules` → `Did not find any relation named "alarm_rules"` ✅
+
+### D. EXPLAIN ANALYZE 性能验证 (Task 12)
+
+list_alarms user 视角的 EXISTS 字典锚子查询 EXPLAIN:
+
+```
+Sort Key: alarms.updated_at DESC
+Sort Method: quicksort  Memory: 28kB
+Seq Scan on alarms  (rows=11 width=303) (actual time=0.064..0.076 rows=14)
+SubPlan 1: Seq Scan on driver_alarm_codes dac (rows=30 actual time=0.008..0.015)
+SubPlan 2: Seq Scan on alarm_codes ac (rows=30 actual time=0.006..0.008)
+Planning Time: 4.211 ms
+Execution Time: 0.259 ms
+```
+
+**结果**: 远低于 spec §7.2 上限 (5ms 增量, 200ms 列表). 当前数据量 (alarms ~15 行) Seq Scan 已最优, 不需要加索引. 已有索引 `idx_alarms_status_created` / `idx_alarms_visible` / `idx_alarms_device_created` / `idx_alarms_system_created` 充足应对数据量增长.
+
+driver_alarm_codes 有 `uq_driver_alarm_code_version` 覆盖 (driver_version_id, code), 字典锚 EXISTS 走 unique 索引高效.
+
+### E. 前端 build + deploy 验证
+
+- `make build-fe` host docker run node:20-slim, 输出新 dist `DeviceDetailDrawer-Bjax-Vtf.js` (35KB)
+- `make deploy` rebuild image (dist baked-in), container 容器内 dist 跟 host 对齐
+- smoke 11/11 PASS (T1-T11 全过)
+- area.py hash host=container, beacons HTTP 200, app create OK
+
+### F. Sprint 2 完结 B 问题状态
+
+| 编号 | 问题 | 状态 |
+|---|---|---|
+| B5 | 前台未过滤 suppressed_by/affects_health | ✅ 解决 (alarm_facade._apply_user_filters + 4 facade view_mode 透传) |
+| B12 | 字典外野告警显示一致 | ✅ 解决 (admin 见全 + is_in_dict=false 标识, user 锚字典) |
+| B13 | 时间窗口标准化 | ✅ 部分 (top_alarm_devices/online_trend hours 必传; alarm_stats 保留 24h+7d 形状兼容前端不动) |
+
+Sprint 4 待续 (规则引擎 + reactor + telemetry 真数据):
+- B8 dedup 严格匹配 status=triggered
+- B9 affects_health 改规则后历史告警重算
+- B10 参数告警只在 project 级评分触发
+- B11 device_telemetry_ts 接真数据
+- B14 三规则引擎共抽象
+
+Sprint 3 待续: SSE 事件总线统一 + 事件名规范.
+
+### G. Sprint 2 总账 (3 commit)
+
+| commit | 阶段 | 改动 |
+|---|---|---|
+| `3bf4f54` | 阶段 1 (task 1-3) | alarm_facade.py 新建 + alarms.py 908→493 |
+| `40e4c3e` | 阶段 2 (task 4-8) | device/personnel facade + 9 endpoint 迁移 |
+| (本 commit) | 阶段 3 (task 9-13) | 前端 viewMode prop + 字典外 badge + AlarmRule drop + EXPLAIN 验证 |
+
+净影响:
+- 新增 3 个 facade 文件 (alarm 673 / device 295 / personnel 110 = 1078 行)
+- 删除 alarm_rules 表 + AlarmRule 模型 (~30 行 + DB 表)
+- alarms.py 减少 415 行 (5 handler 下沉)
+- device_stats.py 减少 94 行 (-53%, 5 handler 全下沉)
+- 前端 1 通用组件 + 2 父 view 加 view_mode 透传
+
+### H. 跳过的项 (设计决策, 已记入 spec §6.4 / changelog 各阶段)
+
+- **health_facade.py 不建** — health_calculator.py 已是 facade 风格, 健康度无业务分层差异. spec §4.3 标记"薄包一层", 实施评估 YAGNI.
+- **/api/topology/canvas 不动** — 独立子系统 (TopologyCanvas/Node/Link), 不是 view-mode 概念.
+- **/api/overview/kpi-cards 不动** — 已是 alarm_stats + device_stats 组合调用, sub-call 已走 facade.
+- **/api/overview/health 不动** — 已直接调 health_calculator.compute_project_score.
+- **AlarmCenterAnalytics Analytics 数据层** — spec §6.4 推迟到独立 ticket, alarm_facade.py 文件末尾留 S3 占位注释.
+
+### I. 文件清单
+
+阶段 3 改动:
+- `app/models/alarm.py` (删 AlarmRule 30 行)
+- `app/models/__init__.py` (import + __all__ 移 AlarmRule)
+- `app/__init__.py` (DROP TABLE migration + 注释)
+- `frontend/src/components/DeviceDetailDrawer.vue` (viewMode prop + 字典外 badge + CSS)
+- `frontend/src/views/DeviceCenterList.vue` (view-mode="user" prop + 显式 view_mode 参数)
+- `frontend/src/views/Devices.vue` (view-mode="admin" prop + view_mode 参数)
+
+---
+
 ## DDP-S2 设备数据中台 Sprint 2 阶段 2 — device/personnel facade + 7 endpoint 迁移
 
 **时间:** 2026-05-27

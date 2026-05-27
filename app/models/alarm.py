@@ -186,34 +186,10 @@ class AlarmEvent(db.Model):
         }
 
 
-class AlarmRule(db.Model):
-    __tablename__ = 'alarm_rules'
-
-    id = db.Column(db.Integer, primary_key=True)
-    device_type = db.Column(db.String(50), nullable=False)
-    alarm_code = db.Column(db.String(20), nullable=False)
-    enabled = db.Column(db.Boolean, nullable=False, default=True)
-    threshold = db.Column(db.JSON)
-    notify_roles = db.Column(db.JSON)
-
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = db.Column(db.DateTime,
-                           default=lambda: datetime.now(timezone.utc),
-                           onupdate=lambda: datetime.now(timezone.utc))
-
-    __table_args__ = (
-        db.UniqueConstraint('device_type', 'alarm_code', name='uq_alarm_rules_type_code'),
-    )
-
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'device_type': self.device_type,
-            'alarm_code': self.alarm_code,
-            'enabled': self.enabled,
-            'threshold': self.threshold,
-            'notify_roles': self.notify_roles,
-        }
+# DDP-S2 (2026-05-27): AlarmRule 旧扁平模型已删除.
+# G-030 (2026-05-20) 已确认 /api/alarm-rules GET/PUT endpoints 0 调用,
+# G-028 重构后 AlarmRuleTemplate + AlarmRuleTemplateItem 取代了原扁平模型.
+# alarm_rules 表迁移 DROP 见 app/__init__.py.
 
 
 # ── 告警规则模板 (按型号分层 + 克隆/引用) ─────────────

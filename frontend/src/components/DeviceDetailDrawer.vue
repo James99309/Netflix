@@ -437,6 +437,8 @@
                         <span v-if="c.level" :class="['level-chip', 'level-' + c.level]">
                           {{ levelLabelV2(c.level) }}
                         </span>
+                        <!-- DDP-S2: 字典外野告警标识 (admin 模式才会出现 is_in_dict=false) -->
+                        <span v-if="c.is_in_dict === false" class="dict-out-chip" title="该告警码不在驱动字典也不在全局字典, 字典维护人员请补字典">字典外</span>
                         <span class="alarm-status-label"
                               :class="isActiveStatus(c.current_status) ? 'label-red' : 'label-gray'">
                           {{ statusLabelV2(c.current_status) }}
@@ -676,6 +678,10 @@ const props = defineProps({
   gateways: { type: Array, default: () => [] },  // Sprint 0 R2
   productTypes: { type: Array, default: () => [] },
   readonly: { type: Boolean, default: false },  // S2-1: 设备中心列表只读模式
+  // DDP-S2 (2026-05-27): view_mode 透传给 alarm-summary endpoint
+  // 'user' (默认, 前台 DeviceCenterList) 字典锚 + 过滤 suppressed/affects_health
+  // 'admin' (系统管理 Devices.vue) 显示所有告警含字典外, 字典外项 UI 加"字典外"标识
+  viewMode: { type: String, default: 'user' },
 })
 
 // 当前设备绑定的产品型号 (用于派生规格/描述)
@@ -1078,12 +1084,14 @@ async function _fetchDriverInfo() {
   lastUpdated.value = { ...lastUpdated.value, driver: t, params: t }
 }
 // G-031.2: 改调一次 /api/devices/<id>/alarm-summary 拿结构化数据
+// DDP-S2 (2026-05-27): 透传 view_mode 给后端 facade
 async function _fetchAlarms() {
   const r = ALARM_RANGES.find(x => x.key === alarmRange.value) || ALARM_RANGES[0]
   const since = r.seconds ? new Date(Date.now() - r.seconds * 1000).toISOString() : null
   const qs = new URLSearchParams()
   if (since) qs.append('since', since)
-  const url = `/api/devices/${props.device.id}/alarm-summary${qs.toString() ? '?' + qs : ''}`
+  qs.append('view_mode', props.viewMode || 'user')
+  const url = `/api/devices/${props.device.id}/alarm-summary?${qs.toString()}`
   const data = await api.get(url)
   alarmSummary.value = data
   lastUpdated.value = { ...lastUpdated.value, alarms: Date.now() }
@@ -2032,6 +2040,19 @@ onBeforeUnmount(clearAllPolls)
 .alarm-status-label.label-red { color: #b91c1c; background: #fee2e2; }
 .alarm-status-label.label-gray { color: #6b7280; background: #f3f4f6; }
 .ar-caret { color: var(--text-3, #9ca3af); font-size: 10px; flex-shrink: 0; }
+
+/* DDP-S2: 字典外告警码标识 (admin 模式可见, user 模式 facade 不返回字典外项) */
+.dict-out-chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: #92400e;
+  background: #fef3c7;
+  border: 1px solid #f59e0b;
+}
 
 .alarm-row-body {
   padding: 12px 16px 16px;

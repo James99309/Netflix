@@ -127,7 +127,8 @@
       :systems="systems"
       :gateways="gateways"
       :product-types="productTypes"
-      :readonly="true" />
+      :readonly="true"
+      view-mode="user" /><!-- DDP-S2: 前台抽屉走 user 视角 (字典锚+过滤 suppressed/affects_health) -->
   </PageLayout>
 </template>
 
@@ -363,7 +364,7 @@ function openDetail(d)   { drawerDevice.value = d; drawerVisible.value = true }
 // === 加载 ===
 async function loadDevices() {
   if (!currentProjectId.value) return
-  const params = new URLSearchParams({ project_id: String(currentProjectId.value) })
+  const params = new URLSearchParams({ project_id: String(currentProjectId.value), view_mode: 'user' })  // DDP-S2 显式 user
   try {
     const r = await api.get(`/api/devices?${params.toString()}`)
     allDevices.value = Array.isArray(r) ? r : (r.items || [])

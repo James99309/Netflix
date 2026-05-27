@@ -9,7 +9,7 @@ from app.models.patrol import (
 )
 from app.models.user import User
 from app.models.service_account import ServiceAccount
-from app.models.alarm import AlarmCode, Alarm, AlarmEvent, AlarmRule, AlarmRuleTemplate, AlarmRuleTemplateItem  # G-031: +AlarmEvent
+from app.models.alarm import AlarmCode, Alarm, AlarmEvent, AlarmRuleTemplate, AlarmRuleTemplateItem  # G-031: +AlarmEvent; DDP-S2: -AlarmRule (G-030 已 0 调用)
 from app.models.workorder import (
     WorkOrder, WorkOrderAlarmItem, WorkOrderMaintenanceItem, WorkOrderHistory,
 )
@@ -37,7 +37,7 @@ __all__ = [
     "Personnel", "ProductType", "Device",
     "DeviceBinding", "DeviceParamValue", "PatrolCheckpoint", "PatrolRoute",
     "PatrolRoutePoint", "PatrolPlan", "PatrolTask", "PatrolCheckin", "PatrolException",
-    "User", "ServiceAccount", "AlarmCode", "Alarm", "AlarmEvent", "AlarmRule",
+    "User", "ServiceAccount", "AlarmCode", "Alarm", "AlarmEvent",
     "AlarmRuleTemplate", "AlarmRuleTemplateItem",
     "WorkOrder", "WorkOrderAlarmItem", "WorkOrderMaintenanceItem", "WorkOrderHistory",
     "Notification", "Recording", "TalkieReport",

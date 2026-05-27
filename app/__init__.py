@@ -37,7 +37,7 @@ def _auto_migrate():
         ProductType, DeviceBinding, DeviceParamValue,
         PatrolCheckpoint, PatrolRoute,
         PatrolRoutePoint, PatrolPlan, PatrolTask, PatrolCheckin, PatrolException,
-        AlarmCode, Alarm, AlarmRule,
+        AlarmCode, Alarm,
         WorkUnit, Project, System, Department,
         LoginLog, OperationLog, CommLog, CachedRejectedAttempt,
     )
@@ -663,13 +663,16 @@ def _auto_migrate():
             ))
             db.session.commit()
 
-    # Alarm system: alarm_codes / alarms / alarm_rules
+    # Alarm system: alarm_codes / alarms
     if not insp.has_table('alarm_codes'):
         AlarmCode.__table__.create(db.engine)
     if not insp.has_table('alarms'):
         Alarm.__table__.create(db.engine)
-    if not insp.has_table('alarm_rules'):
-        AlarmRule.__table__.create(db.engine)
+    # DDP-S2 (2026-05-27): AlarmRule 旧扁平模型 G-030 已 0 调用, DROP 表
+    if insp.has_table('alarm_rules'):
+        db.session.execute(text('DROP TABLE IF EXISTS alarm_rules'))
+        db.session.commit()
+        print('[migrate] DDP-S2: dropped legacy alarm_rules table')
 
     # Alarm indexes (partial unique + composites). Use IF NOT EXISTS so it's idempotent.
     # v0.6 (2026-05-22): unique 索引谓词改 status='triggered' (新建未处理才 dedup,
@@ -1013,7 +1016,7 @@ def _auto_migrate():
 
     # 阶段(告警规则模板化 - V2): 按型号分层, 系统一对一引用/克隆
     # 旧扁平版表 (alarm_rule_templates + alarm_rule_bindings, 上一轮设计错) 直接 DROP 重建。
-    # 老 alarm_rules 表不动, 继续观察期保留。
+    # 老 alarm_rules 表 DDP-S2 (2026-05-27) 已 DROP, G-030 0 调用确认.
     insp = inspect(db.engine)
     # 先 DROP 绑定表 (依赖 templates FK)
     if insp.has_table('alarm_rule_bindings'):
