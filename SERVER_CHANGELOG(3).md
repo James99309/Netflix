@@ -4163,3 +4163,54 @@ dist hot-patch (docker cp), Sprint 1 + Sprint 1.5 累计未 `make deploy` 烘 im
 - 上游: Sprint 1 commit `ce10d17` (主体实现) + `5777b0f` (Round 2 7 个 fix)
 - 大屏入口: `/indoor-screen` (沿用 IndoorView 独立模式, 互不影响)
 - 后续: Sprint 2 历史轨迹 brainstorm 时启动 IndoorView 抽出件设计
+
+
+---
+
+## 2026-05-27 — 定位地图阶段 1 Sprint 2A: 历史轨迹 outdoor 完整可用
+
+### 范围
+
+HistoryTrajectory.vue 从 Sprint 0 占位 shell 重写为 spec §4 outdoor 完整业务页. 串联 5 个新子组件 (TrajectoryQueryBar / TrajectoryPlayer / TrajectoryStatsCard + 复用 LocationMapBase / DeviceListPanel) + 3 个 history/ 业务模块 (trajectoryRenderer / trajectoryStats / douglasPeucker) + mock 扩展 (4 device 轨迹模板 + getTrajectoriesBatch).
+
+indoor 段 Sprint 2A 不渲染: TrajectoryPlayer 时间轴标灰条 + marker hide + toast "Sprint 2B 渲染". 楼层切换次数 / 区域停留 Top 统计 留 Sprint 2B.
+
+### 10 个 task (subagent-driven 全程, 零 review 翻车)
+
+1. **T1** mock.js 扩展 — 4 device 轨迹模板 (`outdoor-loop` / `out-in-out` / `indoor-cross-floor` / `long-dwell`) + `getTrajectoriesBatch` + 6 helper (`_generateTemplate` / `_detectStopsInPoints` / `_computeStats` / `_haversine` 等). http.js 同步加 batch endpoint 占位. mock.js 212 → 424 行
+2. **T2** `history/douglasPeucker.js` — outdoor Haversine 抽稀 + indoor (x,y) 米抽稀 + 复合分段抽稀 (`simplifyOutdoor` / `simplifyIndoor` / `simplifyTrajectory`)
+3. **T3** `history/trajectoryStats.js` — `totalDistance` / `speedStats` / `detectStops` (5min/5m sliding window) / `computeFullStats` 一站式
+4. **T4** `history/trajectoryRenderer.js` — `createTrajectoryRenderer(map)` 工厂: AMap.Polyline 分段 (SEG_SIZE=8, 已播实线 / 未播虚线) + AMap.CircleMarker 停留点 + 当前位置 marker (复用 Sprint 1 markerRenderer.createMarkerEl, 颜色环重写为 device.color). indoor 段跳过
+5. **T5** `components/TrajectoryQueryBar.vue` — 多目标 ≤3 chip + 时间预设 (1h/6h/24h/7d) + 自定义 datetime + 查询按钮
+6. **T6** `components/TrajectoryPlayer.vue` — 底部 dock 播放控件: ▶/❚❚ + 0.5x/1x/2x/4x/8x 速度档 + 时间轴 (含 indoor 灰斜纹条) + 当前时间 + 逐帧 ⋘⋙ + hover tooltip
+7. **T7** `components/TrajectoryStatsCard.vue` — 右侧 320px 统计 + 多目标 tabs (色 chip + 名) + 总距离 (km/m 自适应) / 总时长 (HH:MM:SS) / 平均/最大速度 / 停留点数 + 详情列表 (前 5)
+8. **T8** `components/DeviceListPanel.vue` 修改 — 加 `clickAction: addToTrack | addToQuery` prop (default addToTrack 保 Sprint 1 行为). history 模式下 checkbox 走 emit(click-device) 而非 tracking store. **已知小 UX**: addToQuery 模式 checkbox 视觉态不反 selectedDeviceIds (Sprint 2B 改 — 改用父 selectedDeviceIds prop)
+9. **T9** `HistoryTrajectory.vue` 主整合 — 重写 Sprint 0 shell. 404 行: import 8 个子组件/模块, ghostDevices 合并 (复用 Sprint 1), 共享时间轴 requestAnimationFrame 播放循环, indoor toast 5s 节流, viewport fit outdoor 包围盒, 逐帧基于 statsActiveId 目标
+10. **T10** build (vite 1.80s 无 error) + docker cp dist + curl :5003 md5 一致 `ea66818c` + chunk `HistoryTrajectory-CPHNzQ9f.js` 20.47 KB (Sprint 0 shell 1.9 KB → +18 KB 真功能)
+
+### 关键决策实施 (跟 spec §2 + 用户 brainstorming 签字 一致)
+
+- **多目标颜色**: 按目标分色 (蓝 #3b82f6 / 紫 #a855f7 / 橙 #f59e0b) 替代 spec 原"时间渐变色" (颜色已用掉一维度, 时间靠 player 时间轴 + 已播/未播表达)
+- **混合布局**: 顶查询条 / 左设备列表 (Sprint 1 复用) / 中地图 / 右统计 + 目标卡片 / 底 Player
+- **indoor 段处理**: TrajectoryPlayer 灰斜纹条 + marker hide + toast (而非跳过 / 不渲染整段)
+- **数据源**: 先 mock 扩展, 阶段 2 后端接 trajectory API 时无缝切 (http.js 占位已就位)
+
+### 部署
+
+dist hot-patch (跟 Sprint 1.5 同款). 累计 Sprint 2A 未 `make deploy`, **下次容器重建会丢**. Sprint 2B 主体落地后一起烘 image.
+
+### Sprint 2B 待办 (单独 plan)
+
+- 抽 `IndoorMapRenderer.vue` 从 IndoorView 中央渲染 (image + 3D 透视 + markers + cluster + spider, ~800-900 行新件)
+- 三处接入: 大屏 IndoorView / Sprint 1 IndoorViewEmbedded / Sprint 2 HistoryTrajectory indoor 段 (全部从 IndoorView 中央改成 IndoorMapRenderer)
+- HistoryTrajectory indoor 段渲染 — 在 IndoorMapRenderer 的 overlay slot 上画轨迹 SVG/Canvas
+- 跨界 outdoor ↔ indoor 自动 flip (300ms fade + 末点 1-2s 幽灵延续)
+- 跨楼层垂直箭头 (FloorIndicator 复活)
+- 统计补齐 (floor_switches / area_dwell_top 接到 stats 面板)
+- 删旧 `Trajectory.vue`
+
+### 关联
+
+- spec: `docs/plans/2026-05-26-location-map-stage1-sprint2-design.md` (§2 Sprint 2A 详细)
+- plan: `docs/plans/2026-05-27-location-map-stage1-sprint2a-outdoor-plan.md` (10 task)
+- 上游: Sprint 1 commit `ce10d17` + Round 2 `5777b0f` + Sprint 1.5 `74bb2d0` (image `33d0c510`)

@@ -18,6 +18,7 @@ async function getSnapshot(projectId, params = {}) {
 
 function streamPositions(projectId, { onUpdate, onLost, onError } = {}) {
   const token = localStorage.getItem('netflex_token')
+  // EventSource 不支持自定义 header, 用 query 参数传 token (后端 SSE 路由要适配)
   const url = `/api/projects/${projectId}/positions/stream?token=${encodeURIComponent(token || '')}`
   const es = new EventSource(url)
 
@@ -39,6 +40,13 @@ async function getTrajectory(deviceId, params = {}) {
   return api.get(`/api/devices/${deviceId}/trajectory?${qs}`)
 }
 
+async function getTrajectoriesBatch(projectId, deviceIds, params) {
+  // Sprint 2A: 占位 HTTP 实现, 阶段 2 后端落地后真实 endpoint /api/projects/<pid>/trajectories/batch
+  const ids = (deviceIds || []).join(',')
+  const qs = new URLSearchParams({ device_ids: ids, ...params }).toString()
+  return api.get(`/api/projects/${projectId}/trajectories/batch?${qs}`)
+}
+
 async function getProjectStats(projectId) {
   return api.get(`/api/projects/${projectId}/positions/stats`)
 }
@@ -48,5 +56,6 @@ export const httpPositionsService = {
   getSnapshot,
   streamPositions,
   getTrajectory,
+  getTrajectoriesBatch,
   getProjectStats,
 }

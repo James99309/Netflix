@@ -102,8 +102,8 @@
           <input
             type="checkbox"
             class="device-list__checkbox"
-            :checked="tracking.isTracked(d.device_id)"
-            :disabled="!tracking.isTracked(d.device_id) && tracking.isFull"
+            :checked="isItemChecked(d)"
+            :disabled="!isItemChecked(d) && isItemDisabled(d)"
             @change="toggleTrack(d)"
             @click.stop
           />
@@ -129,6 +129,9 @@ const props = defineProps({
   systems: { type: Array, default: () => [] },
   areas: { type: Array, default: () => [] },
   collapsed: { type: Boolean, default: false },
+  // Sprint 2A: realtime 模式下 checkbox/单击 = addToTrack (Pinia useTrackingStore);
+  //           history 模式下 = addToQuery (父组件通过 click-device emit 接收, 加到查询目标)
+  clickAction: { type: String, default: 'addToTrack' }, // 'addToTrack' | 'addToQuery'
 })
 
 const emit = defineEmits(['update:collapsed', 'hover-device', 'click-device'])
@@ -158,12 +161,28 @@ function toggleFilter(kind, value) {
   ref_.value = next
 }
 
+// Sprint 2A: checkbox 状态因 clickAction 而异
+function isItemChecked(d) {
+  if (props.clickAction === 'addToTrack') return tracking.isTracked(d.device_id)
+  // addToQuery: 由父组件 selectedDeviceIds 决定, 通过 prop 暗示. 这里简化用 hover-device 不存; 真正状态在父组件
+  return false
+}
+function isItemDisabled(d) {
+  if (props.clickAction === 'addToTrack') return tracking.isFull
+  return false  // history 模式上限由父组件 (TrajectoryQueryBar) 判断 + 提示
+}
+
 function toggleTrack(d) {
-  if (tracking.isTracked(d.device_id)) {
-    tracking.untrack(d.device_id)
-  } else {
-    tracking.track(d.device_id)
-    // 满了由 store 触发 lastFullError, 父组件 watch 后弹 toast
+  if (props.clickAction === 'addToTrack') {
+    if (tracking.isTracked(d.device_id)) {
+      tracking.untrack(d.device_id)
+    } else {
+      tracking.track(d.device_id)
+      // 满了由 store 触发 lastFullError, 父组件 watch 后弹 toast
+    }
+  } else if (props.clickAction === 'addToQuery') {
+    // history 模式: checkbox 等价于 click-device emit, 父组件管理 selectedDeviceIds
+    emit('click-device', d.device_id)
   }
 }
 

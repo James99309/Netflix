@@ -1,0 +1,142 @@
+/**
+ * trajectoryStats.js — 轨迹统计 + 停留点检测.
+ *
+ * spec §4.5 + §2.5:
+ *   - 总距离: outdoor Haversine + indoor (x,y) 米, 跨段不连
+ *   - 总时长: end - start
+ *   - 平均/最大速度: 段内 (相邻点距/时长)
+ *   - 停留点: 连续 ≥ 5min 所有点位置在 < 5m radius (outdoor Haversine / indoor 米)
+ *
+ * Sprint 2A 不算: 楼层切换次数 / 区域停留 Top (留 Sprint 2B)
+ */
+
+const EARTH_R = 6371000
+
+const STOP_DURATION_MS = 5 * 60 * 1000  // 5min
+const STOP_RADIUS_M = 5
+
+/**
+ * 计算轨迹总距离 (米).
+ */
+export function totalDistance(points) {
+  let d = 0
+  for (let i = 1; i < points.length; i++) {
+    const p1 = points[i - 1], p2 = points[i]
+    if (p1.mode !== p2.mode) continue  // 跨段不连
+    d += _pairDist(p1, p2)
+  }
+  return d
+}
+
+/**
+ * 计算 avg/max 速度 (m/s).
+ * 段内: 距/时长. 跨段: 跳过.
+ */
+export function speedStats(points) {
+  let totalDist = 0, totalDt = 0, maxSpeed = 0
+  for (let i = 1; i < points.length; i++) {
+    const p1 = points[i - 1], p2 = points[i]
+    if (p1.mode !== p2.mode) continue
+    const d = _pairDist(p1, p2)
+    const dt = (new Date(p2.ts) - new Date(p1.ts)) / 1000
+    if (dt <= 0) continue
+    totalDist += d
+    totalDt += dt
+    maxSpeed = Math.max(maxSpeed, d / dt)
+  }
+  return {
+    avg_mps: totalDt ? totalDist / totalDt : 0,
+    max_mps: maxSpeed,
+  }
+}
+
+/**
+ * 客户端停留点检测.
+ * 用 sliding window: 找 ≥ STOP_DURATION_MS 跨度内, 所有点距首点 < STOP_RADIUS_M 的连续段.
+ */
+export function detectStops(points) {
+  const stops = []
+  let i = 0
+  while (i < points.length) {
+    const startP = points[i]
+    let j = i + 1
+    while (j < points.length) {
+      // 跨段或跨楼层中断
+      if (points[j].mode !== startP.mode) break
+      if (startP.mode === 'indoor' && points[j].indoor.floor_id !== startP.indoor.floor_id) break
+      const d = _pairDist(startP, points[j])
+      if (d > STOP_RADIUS_M) break
+      j++
+    }
+    const dur = j > i + 1 ? (new Date(points[j - 1].ts) - new Date(startP.ts)) : 0
+    if (dur >= STOP_DURATION_MS) {
+      const centroid = _centroid(points.slice(i, j))
+      stops.push({
+        start_ts: startP.ts,
+        end_ts: points[j - 1].ts,
+        duration_s: Math.floor(dur / 1000),
+        mode: startP.mode,
+        ...(startP.mode === 'outdoor'
+          ? { outdoor: centroid }
+          : { indoor: { ...startP.indoor, x: centroid.x, y: centroid.y } }
+        ),
+      })
+      i = j
+    } else {
+      i++
+    }
+  }
+  return stops
+}
+
+/**
+ * 通用一对点距 (米).
+ */
+function _pairDist(p1, p2) {
+  if (p1.mode === 'outdoor' && p1.outdoor && p2.outdoor) {
+    return _haversine(p1.outdoor, p2.outdoor)
+  }
+  if (p1.mode === 'indoor' && p1.indoor && p2.indoor) {
+    if (p1.indoor.floor_id !== p2.indoor.floor_id) return 0  // 跨楼层不算水平距
+    return Math.hypot(p2.indoor.x - p1.indoor.x, p2.indoor.y - p1.indoor.y)
+  }
+  return 0
+}
+
+function _haversine(a, b) {
+  const dLat = (b.lat - a.lat) * Math.PI / 180
+  const dLng = (b.lng - a.lng) * Math.PI / 180
+  const A = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * Math.PI / 180) * Math.cos(b.lat * Math.PI / 180) * Math.sin(dLng / 2) ** 2
+  return EARTH_R * 2 * Math.atan2(Math.sqrt(A), Math.sqrt(1 - A))
+}
+
+function _centroid(group) {
+  const mode = group[0].mode
+  if (mode === 'outdoor') {
+    let lng = 0, lat = 0
+    for (const p of group) { lng += p.outdoor.lng; lat += p.outdoor.lat }
+    return { lng: lng / group.length, lat: lat / group.length }
+  }
+  let x = 0, y = 0
+  for (const p of group) { x += p.indoor.x; y += p.indoor.y }
+  return { x: x / group.length, y: y / group.length }
+}
+
+/**
+ * 一站式: 给 trajectory points 返回完整 stats + stops (Sprint 2A 客户端算).
+ * 若 mock 已带 stats/stops, 调用方可优先用 mock 的, 此 helper 是兜底.
+ */
+export function computeFullStats(points, queryStartTs, queryEndTs) {
+  const totalDist = totalDistance(points)
+  const speed = speedStats(points)
+  const stops = detectStops(points)
+  return {
+    total_distance_m: totalDist,
+    total_duration_s: Math.floor((queryEndTs - queryStartTs) / 1000),
+    floor_switches: 0,    // Sprint 2B 计算
+    area_dwell_top: [],   // Sprint 2B 计算
+    avg_speed_mps: speed.avg_mps,
+    max_speed_mps: speed.max_mps,
+    _stops: stops,
+  }
+}
