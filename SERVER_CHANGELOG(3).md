@@ -6,6 +6,93 @@
 
 ---
 
+## DDP-S4 设备数据中台 Sprint 4 — B10 参数告警即时触发 (DDP roadmap 完结)
+
+**时间:** 2026-05-27
+**前置:** DDP-S3 完结 (commit `73d6780`)
+**实施模式:** inline (主线 Opus, 5 task 顺序完成, 单 commit, ~1.5 天工作量)
+**spec/plan:** `~/.claude/plans/2026-05-27-ddp-sprint4-b10-spec.md` + `~/.claude/plans/2026-05-27-ddp-sprint4-implementation.md`
+
+### A. Sprint 4 重定位 (启动前调研后)
+
+启动 Sprint 4 前重摸现状, 发现 memory B8/B9/B11 状态过时, 实际已 ✅:
+
+| 编号 | memory 说 | 实际代码状态 | 来源 |
+|---|---|---|---|
+| **B8** dedup 严格 status=triggered | 未解决 | ✅ G-031 已解决 | `uq_alarms_active_per_device WHERE status='triggered'` 索引谓词 |
+| **B9** affects_health reactor | 未解决 | ✅ G-031 R5 已解决 | `noise_engine.reevaluate_for_rule()` 376 行 + alarm_noise.py POST/PATCH/DELETE 都调用 |
+| **B11** telemetry 真数据 | 仍是 Mock | ✅ 已解决 | TimescaleStore 默认启用, `device_telemetry_ts` 表 59711 行真数据 |
+| **B14** 三引擎共抽象 | 未解决 | ❌ 废弃 | 三引擎语义差异大 (评估+应用 / 计算 / 触发), 强抽象产无价值的统一. 用户决策不做 |
+| **B10** 参数告警仅 project 级触发 | 未解决 | ❌ 真问题 | 本 Sprint 唯一目标 |
+
+Sprint 4 缩成 ticket-size 单一目标: B10。
+
+### B. 新建 trigger_for_device_metric() 单点函数
+
+`app/services/parameter_alarm_service.py`:
+- 签名 `trigger_for_device_metric(device_id, metric, value, *, project_id=None, system_id=None) -> int`
+- 内部: 反查 device + system + template, 找匹配 `AlarmRuleTemplateItem` (按 `device.system.alarm_template_id + product_type_id + alarm_code` 锚定), 对每条独立做阈值评估 + L1/L2 去重, 落 alarm 后调 `noise_engine.apply_to_alarm`
+- 复用 `_crosses_threshold` + `ACTIVE_STATUSES` + noise 联动逻辑 (跟 project 级触发函数一致)
+
+### C. 重构 trigger_parameter_alarms_for_project()
+
+内部循环改成调 `trigger_for_device_metric()` 单点函数 (DRY, 消除重复 ~80 行评估/去重逻辑).
+
+接口兼容: 返回 dict shape `{triggered, deduped, skipped}` 三 key 保留, admin endpoint 调用方零侵入. 重构后 `deduped` 计数合并入 `skipped` (单点函数内部去重决策不暴露), 这是文档化的行为微变化.
+
+### D. devices.py:1370 嵌入点
+
+telemetry INSERT commit 后加 try/except 包的批量 trigger:
+- 失败 log warn 不抛, 防止参数告警触发 bug 影响 device upsert 主路径
+- 每条 ts_row 调一次 `trigger_for_device_metric`
+- 5min 兑底自动复用 `_job_health_score_all` APScheduler (现有 + 不动)
+
+### E. 验证
+
+- smoke `scripts/smoke_ddp_s4_b10.py` 基础 4/4 PASS (T1 import / T2 nonexistent device / T3 unknown metric / T8 接口 shape)
+- 临时数据完整验证 7/7 PASS (T4 below threshold n=0 / T5 above threshold n=1 / T6 L1 dedup n2=0 / T7 SKIP no bound_event_code), 验完清理
+- DDP-S2 smoke 11/11 不回归
+- DDP-S3 smoke 7/7 不回归
+- 接口兼容: `trigger_parameter_alarms_for_project(1)` 返 `{triggered: 0, deduped: 0, skipped: 0}` shape 正确
+- make deploy: image 重 build, area.py hash host=container, beacons HTTP 200, app create OK
+
+注: T4-T7 在干净 DB 上 SKIP 是设计 — 业务尚未配置 parameter rule item, 配置后 smoke 自动跑完整路径。
+
+### F. B 问题状态 — Sprint 4 完结
+
+- ✅ B10 参数告警即时触发 (telemetry 写入路径单点 + 5min `_job_health_score_all` 兑底复用)
+
+### G. DDP roadmap 完结 ✅
+
+| Sprint | 状态 | commit |
+|---|---|---|
+| S0 摸现状 + 止血 | ✅ | `9123d6e` |
+| S1 字典统一 + level chain | ✅ | `44360f5` |
+| S2 视图层下沉 + 业务分层 (3 阶段) | ✅ | `3bf4f54` → `40e4c3e` → `4811665` |
+| S3 SSE 总线统一 + 事件名规范 | ✅ | `73d6780` |
+| **S4 B10 参数告警即时触发** | ✅ | **(本 commit)** |
+
+后续: AlarmCenterAnalytics 数据层 (alarm_facade S3 占位) 独立 ticket; 设备数据中台模块拆分 / 大屏新视觉 等业务排期决定.
+
+### H. 不做的 (设计划界)
+
+- B14 三引擎共抽象 (语义差异, 抽象价值低)
+- Celery / 消息队列异步触发 (同步触发 <30ms 足够)
+- 改 5min 调度 (现状 `_job_health_score_all` 间接兜底正确)
+- 加 SSE `parameter_alarm.triggered` 事件 (alarm.new 已经覆盖)
+- AlarmRuleTemplateItem 查询索引优化 (当前数据量足够, EXPLAIN 跑过没瓶颈)
+
+### I. 文件清单
+
+新增:
+- `scripts/smoke_ddp_s4_b10.py` (~165 行)
+
+修改:
+- `app/services/parameter_alarm_service.py` (136 → 202 行, 加 trigger_for_device_metric + 重构 project 函数)
+- `app/routes/devices.py:1370` 区 (+13 行 try/except 包 trigger)
+
+---
+
 ## DDP-S3 设备数据中台 Sprint 3 — SSE 总线统一 + 事件名规范
 
 **时间:** 2026-05-27

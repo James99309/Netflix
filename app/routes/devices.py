@@ -1379,6 +1379,21 @@ def upsert_device_params_by_code(code):
                 'device_telemetry_ts insert failed for device %s: %s', d.id, _e
             )
 
+        # DDP-S4 (2026-05-27): telemetry 写入后即时触发参数告警 (5min 兑底走 scheduler).
+        # try/except 包: 触发失败 log warn 但不影响 device upsert.
+        try:
+            from app.services.parameter_alarm_service import trigger_for_device_metric
+            for row in ts_rows:
+                trigger_for_device_metric(
+                    row['did'], row['code'], row['v'],
+                    project_id=d.project_id, system_id=d.system_id,
+                )
+        except Exception as _e:
+            import logging
+            logging.getLogger(__name__).warning(
+                'parameter alarm trigger failed for device %s: %s', d.id, _e
+            )
+
     return jsonify({'upserted': upserted, 'ts_rows': len(ts_rows)})
 
 
