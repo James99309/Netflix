@@ -1,14 +1,19 @@
 <!--
   RealtimePositioning.vue — 定位地图二级菜单 A: 实时定位.
   Sprint 1 (2026-05-26): 完整功能落地, 替换 Sprint 0 的占位 shell.
+  RTP-IMMERSIVE (2026-05-28): 沉浸式重构 S1-S4.1 — 玻璃浮窗 + 影院过渡 + 取消 auto-pan + ghost trail + Marker L1-L5.
 
   整合:
-    - LocationMapBase                        (Sprint 0)
-    - ModeSwitcher / DeviceListPanel / DeviceDetailDrawer / DeviceMarkerTooltip
-    - OutdoorStatsPanel / FloorElevation     (Sprint 1 子组件)
-    - markerRenderer / markerCluster / trailRenderer / smartFollow  (Sprint 1 模块)
-    - useTrackingStore                       (Sprint 1 store)
-    - positionsService Mock SSE              (Sprint 0 service)
+    - LocationMapBase                          (Sprint 0, 始终 mount, AMap 状态保留)
+    - ModeCapsule (左上) / OverviewPanel (右上, mode-aware)
+    - DeviceListPanel (左, 分组+视图+filter popover+收起 36px) / DeviceDetailDrawer (右, 重排+主操作+折叠+tabs)
+    - TrackingChipBar (左下, 永久) / MapToolbar (右下, 复位/跟随/全屏+zoom)
+    - DeviceMarkerTooltip (钉 marker 上方, 富信息)
+    - markerRenderer / markerCluster / trailRenderer (cyan 幽灵)
+    - cinematicTransition (outdoor↔indoor 过渡, 不动 AMap 视野)
+    - IndoorViewEmbedded (overlay, floatingLayout=true)
+    - useTrackingStore (Pinia)
+    - positionsService Mock SSE
 -->
 <template>
   <div class="realtime-positioning">

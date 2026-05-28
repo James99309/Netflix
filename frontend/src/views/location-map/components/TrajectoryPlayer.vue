@@ -121,62 +121,151 @@ function fmtTime(ts) {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 16px;
-  background: #fff;
-  border-top: 1px solid #e5e7eb;
-  box-shadow: 0 -2px 8px rgba(0,0,0,0.04);
+  padding: 12px 16px;
+  /* HT-S4.3 (2026-05-28): 0.96 不透明 — 时间轴信息核心, 跟 tooltip 同优先级要求高可读 */
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--lmg-panel-border);
+  border-radius: var(--lmg-panel-radius);
+  box-shadow: var(--lmg-panel-shadow);
   font-size: 12px;
+  color: var(--lmg-text-primary);
 }
 
+/* 播放按钮 */
 .tp-play {
-  width: 36px; height: 36px;
-  border-radius: 50%; border: 0;
-  background: #2563eb; color: #fff; cursor: pointer;
-  font-size: 14px; flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--lmg-accent);
+  color: var(--lmg-text-on-accent);
+  cursor: pointer;
+  font-size: 14px;
+  flex-shrink: 0;
+  transition: background 0.15s;
 }
+.tp-play:hover { background: var(--lmg-accent-strong); }
 
-.tp-speeds { display: inline-flex; gap: 2px; background: #f3f4f6; border-radius: 4px; padding: 2px; }
+/* 速度切换 */
+.tp-speeds {
+  display: inline-flex;
+  gap: 2px;
+  background: var(--lmg-hover-bg);
+  border-radius: 4px;
+  padding: 2px;
+}
 .tp-speed {
-  padding: 4px 8px; border: 0; background: transparent; cursor: pointer; font-size: 11px;
-  color: #4b5563; border-radius: 3px;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--lmg-text-secondary);
+  border-radius: 3px;
 }
-.tp-speed.active { background: #fff; color: #2563eb; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.tp-speed:hover { color: var(--lmg-text-primary); }
+.tp-speed.active {
+  background: #fff;
+  color: var(--lmg-accent-strong);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
 
+/* 时间轴 */
 .tp-track {
-  flex: 1; height: 22px; position: relative; cursor: pointer;
-  display: flex; align-items: center;
+  flex: 1;
+  height: 22px;
+  position: relative;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
 }
 .tp-track-bg {
-  position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);
-  height: 6px; background: #e5e7eb; border-radius: 3px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 6px;
+  background: rgba(15,23,42,0.08);
+  border-radius: 3px;
 }
 .tp-track-played {
-  position: absolute; left: 0; top: 50%; transform: translateY(-50%);
-  height: 6px; background: #2563eb; border-radius: 3px; transition: width 0.05s linear;
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 6px;
+  background: var(--lmg-accent);
+  border-radius: 3px;
+  transition: width 0.05s linear;
 }
+/* indoor 段灰条 (业务标记, 用 muted text 色) */
 .tp-track-indoor {
-  position: absolute; top: 50%; transform: translateY(-50%);
-  height: 6px; background: repeating-linear-gradient(45deg, #9ca3af, #9ca3af 3px, #d1d5db 3px, #d1d5db 6px);
-  border-radius: 3px; opacity: 0.7;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 6px;
+  background: repeating-linear-gradient(45deg, var(--lmg-text-muted), var(--lmg-text-muted) 3px, rgba(15,23,42,0.08) 3px, rgba(15,23,42,0.08) 6px);
+  border-radius: 3px;
+  opacity: 0.7;
 }
 .tp-track-head {
-  position: absolute; top: 50%; transform: translate(-50%, -50%);
-  width: 14px; height: 14px; border-radius: 50%; background: #2563eb;
-  border: 2px solid #fff; box-shadow: 0 0 0 1px #2563eb;
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--lmg-accent);
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px var(--lmg-accent);
 }
 .tp-hover-tip {
-  position: absolute; bottom: 24px; transform: translateX(-50%);
-  padding: 2px 6px; background: rgba(17,24,39,0.9); color: #fff;
-  font-size: 10px; border-radius: 3px; pointer-events: none; white-space: nowrap;
+  position: absolute;
+  bottom: 24px;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  background: rgba(15,23,42,0.9);
+  color: #fff;
+  font-size: 10px;
+  border-radius: 3px;
+  pointer-events: none;
+  white-space: nowrap;
 }
 
-.tp-time { font-family: monospace; color: #1f2937; font-size: 13px; min-width: 90px; }
-.tp-time small { color: #9ca3af; font-size: 11px; }
+/* 时间显示 */
+.tp-time {
+  font-family: var(--font-mono, monospace);
+  color: var(--lmg-text-primary);
+  font-size: 13px;
+  min-width: 90px;
+}
+.tp-time small {
+  color: var(--lmg-text-muted);
+  font-size: 11px;
+}
 
-.tp-frame { display: inline-flex; gap: 2px; }
+/* 逐帧按钮 */
+.tp-frame {
+  display: inline-flex;
+  gap: 2px;
+}
 .tp-frame-btn {
-  width: 28px; height: 28px; border: 1px solid #d1d5db; background: #fff;
-  border-radius: 4px; cursor: pointer; font-size: 14px;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(15,23,42,0.08);
+  background: rgba(255,255,255,0.6);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--lmg-text-primary);
+  transition: background 0.12s, color 0.12s;
 }
-.tp-frame-btn:hover { background: #f3f4f6; }
+.tp-frame-btn:hover {
+  background: var(--lmg-hover-bg);
+  color: var(--lmg-accent-strong);
+}
 </style>

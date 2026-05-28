@@ -128,48 +128,138 @@ function fmtDwellDuration(s) {
 <style scoped>
 .trajectory-stats-card {
   width: 320px;
-  background: #fff;
-  border-left: 1px solid #e5e7eb;
-  display: flex; flex-direction: column;
-  flex-shrink: 0;
+  background: var(--lmg-panel-bg);
+  backdrop-filter: var(--lmg-panel-backdrop);
+  -webkit-backdrop-filter: var(--lmg-panel-backdrop);
+  border: 1px solid var(--lmg-panel-border);
+  border-radius: var(--lmg-panel-radius);
+  box-shadow: var(--lmg-panel-shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--lmg-text-primary);
 }
 
+/* Tabs (跟踪 3 目标) */
 .tsc-tabs {
-  display: flex; gap: 4px;
-  padding: 8px; border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  gap: 4px;
+  padding: 8px;
+  border-bottom: 1px solid rgba(15,23,42,0.06);
   overflow-x: auto;
 }
 .tsc-tab {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 6px 10px; border: 1px solid #e5e7eb; background: #f9fafb;
-  border-radius: 4px; cursor: pointer; font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid rgba(15,23,42,0.08);
+  background: rgba(255,255,255,0.6);
+  border-radius: 14px;
+  cursor: pointer;
+  font-size: 12px;
   white-space: nowrap;
+  color: var(--lmg-text-primary);
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
-.tsc-tab.active { background: #fff; color: #1f2937; border-color: #2563eb; box-shadow: 0 0 0 1px #2563eb; }
-.tsc-tab-dot { width: 8px; height: 8px; border-radius: 50%; }
+.tsc-tab:hover { background: var(--lmg-hover-bg); }
+.tsc-tab.active {
+  background: var(--lmg-accent);
+  color: var(--lmg-text-on-accent);
+  border-color: var(--lmg-accent);
+  box-shadow: none;
+}
+/* 业务色: tsc-tab-dot 的 background 来自 t.color 内联 style, 不动 */
+.tsc-tab-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
-.tsc-body { padding: 12px 16px; flex: 1; overflow-y: auto; font-size: 13px; }
-.row { display: flex; padding: 8px 0; border-bottom: 1px solid #f3f4f6; }
-.row__label { width: 80px; color: #6b7280; font-size: 12px; }
-.row__value { flex: 1; color: #1f2937; }
+/* Body */
+.tsc-body {
+  padding: 12px 16px;
+  flex: 1;
+  overflow-y: auto;
+  font-size: 13px;
+}
 
+.row {
+  display: flex;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(15,23,42,0.04);
+}
+.row__label {
+  width: 80px;
+  color: var(--lmg-text-muted);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.row__value {
+  flex: 1;
+  color: var(--lmg-text-primary);
+}
+
+/* 停留点详情折叠 */
 .stops { margin-top: 12px; }
-.stops summary { cursor: pointer; color: #6b7280; font-size: 12px; padding: 6px 0; }
+.stops summary {
+  cursor: pointer;
+  color: var(--lmg-text-secondary);
+  font-size: 12px;
+  padding: 6px 0;
+  user-select: none;
+}
+.stops summary:hover { color: var(--lmg-text-primary); }
 .stops-list { list-style: none; margin: 0; padding: 0; }
-.stops-item { display: flex; gap: 8px; padding: 4px 0; font-size: 12px; }
-.stops-dur { color: #d97706; font-weight: 600; min-width: 50px; }
-.stops-loc { color: #4b5563; font-size: 11px; }
-.stops-loc code { font-family: monospace; font-size: 11px; }
+.stops-item {
+  display: flex;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+.stops-dur {
+  color: var(--lmg-status-warning);
+  font-weight: 600;
+  min-width: 50px;
+}
+.stops-loc {
+  color: var(--lmg-text-secondary);
+  font-size: 11px;
+}
+.stops-loc code {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
 
-/* Sprint 2B Plan B: 区域停留 Top 列表 */
-.row-block { flex-direction: column; align-items: flex-start; gap: 4px; }
-.dwell-list { margin: 0; padding: 0 0 0 10px; font-size: 12px; list-style: none; width: 100%; }
-.dwell-list li { display: flex; justify-content: space-between; padding: 2px 0; }
-.dwell-name { color: #4b5563; }
-.dwell-time { color: #6b7280; font-family: 'JetBrains Mono', monospace; font-size: 11px; }
+/* 区域停留 Top */
+.row-block {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.dwell-list {
+  margin: 0;
+  padding: 0 0 0 10px;
+  font-size: 12px;
+  list-style: none;
+  width: 100%;
+}
+.dwell-list li {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+.dwell-name { color: var(--lmg-text-secondary); }
+.dwell-time {
+  color: var(--lmg-text-muted);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
 
 .tsc-empty {
-  flex: 1; display: flex; align-items: center; justify-content: center;
-  color: #9ca3af; font-size: 13px;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--lmg-text-muted);
+  font-size: 13px;
+  padding: 24px;
 }
 </style>

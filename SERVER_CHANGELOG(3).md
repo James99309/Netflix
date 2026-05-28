@@ -6,6 +6,111 @@
 
 ---
 
+## HT-IMMERSIVE 历史轨迹沉浸式重构 + RTP-S4.4 cleanup 打包
+
+**时间:** 2026-05-28
+**前置:** RTP-IMMERSIVE 完结 (commit 867402b)
+**实施模式:** subagent-driven (主线 Opus 1M 主持决策+review diff, Sonnet 派单实施; 9 task + 多轮反馈调优)
+**spec/plan:**
+- `docs/superpowers/specs/2026-05-28-history-trajectory-immersive-redesign.md` (449 行, 18 节)
+- `docs/superpowers/plans/2026-05-28-history-trajectory-immersive-redesign.md` (1373 行, 12 task)
+
+### A. 历史轨迹沉浸式重构 (HT-IMMERSIVE)
+
+把 `/location-map/history` 按 RTP-IMMERSIVE (commit 867402b) 同样的沉浸式 + 玻璃浮窗范式重构, 保留独有的时间轴回放 + 自动 mode-flip + 多目标统计。三方独立: 大屏 IndoorView / 实时定位 IndoorViewEmbedded / 历史轨迹 HistoryIndoorView 各自演化。
+
+### B. 8 浮窗位布局 (跟 RTP-IMMERSIVE 7 浮窗 + 底部 player)
+
+| 区位 | 浮窗 | RTP-IMMERSIVE 对应 |
+|---|---|---|
+| 左上 | TitleCapsule (历史专用, 无手动切 mode + 强制室外应急按钮) | ModeCapsule (实时专用) |
+| 右上 | TrajectoryQueryBar 浮窗化 + head 折叠 + 查询后自动 collapse | OverviewPanel |
+| 左中 | DeviceListPanel (复用, clickAction='addToQuery') | 同 |
+| 右中 | TrajectoryStatsCard 浮窗化 (3 目标 tabs + 距离/时长/速度/停留) | DeviceDetailDrawer |
+| 右下 | MapToolbar 简化版 (3 icon: 复位/回到当前播放点/全屏) | MapToolbar 5 icon |
+| 底部全宽 | TrajectoryPlayer 浮窗化 0.96 不透明 (信息核心可读) | (无) |
+| overlay | HistoryIndoorView 浅色+浮窗化 (overlay 模式, LocationMapBase 始终 mount) | IndoorViewEmbedded |
+
+### C. 新建 (1 个)
+
+- `frontend/src/views/location-map/components/TitleCapsule.vue` (历史轨迹专用左上, 模式指示器 + 区域 select + indoor 时含"⤴ 强制室外"应急按钮)
+
+### D. 修改 (7 个)
+
+| 文件 | 改动 |
+|---|---|
+| `HistoryTrajectory.vue` | 主框架沉浸式重排 + LocationMapBase 始终 mount + HistoryIndoorView 改 overlay + 7 浮窗位 + 删 chrome bars + 强制室外 handler (`onForceOutdoor` + `manualOutdoorAt` 防 auto-flip 立刻 revert) + MapToolbar handlers (`onResetView` / `onFollowPlayback` / `onToggleFullscreen`) + TitleCapsule area select watch + currentZoom 监听 |
+| `HistoryIndoorView.vue` | 浅色化 (~45+ 处 token 替换跟 IndoorViewEmbedded 同表 + linear-gradient / cf-popover / floor-controls / hr-* / hm-label / ghost-toast / cf-overlay 等 plan 外细节也覆盖) + 浮窗化 (`floatingLayout` prop + `.indoor-screen.indoor-floating` 系列 override: 三栏拆为左 280px + 右 320px 浮窗, 中央 100%, 退出按钮悬右上) |
+| `components/MapToolbar.vue` | 加 3 个跨页面 props: `showLayers/showRuler` (默认 true, 历史传 false) + `followLabel` (默认 '跟随', 历史传 '回到当前播放点'); 默认值保实时定位 0 感知 |
+| `components/TrajectoryQueryBar.vue` | chrome 横条 → 内部浮窗 (320px, .lmg-panel 玻璃) + head 折叠 button + body 含 chip wrap + preset/custom + ▶ 查询; `defineExpose({ collapse })` 给父组件查询后自动折叠 |
+| `components/TrajectoryStatsCard.vue` | 内部 style 重写: chrome 风格 → 玻璃主题 token (`--lmg-panel-bg` + tabs 改胶囊形 cyan accent); 业务色 `t.color` 内联 (蓝/紫/橙 3 目标编码) 保留 |
+| `components/TrajectoryPlayer.vue` | 内部 style 重写: chrome 风格 → 0.96 不透明玻璃 (信息核心) + cyan 主题 + indoor 灰条/播放头/速度切换 全用 token; tp-frame-btn hover 变 accent |
+| `RealtimePositioning.vue` (RTP-S4.4 cleanup) | 头部注释更新 (反映 RTP-IMMERSIVE 新结构) |
+
+### E. 删除 (3 个, RTP-S4.4 cleanup)
+
+- `components/ModeSwitcher.vue` (S1.3 起被 ModeCapsule 替代)
+- `components/OutdoorStatsPanel.vue` (S1.4 起被 OverviewPanel 替代)
+- `realtime/smartFollow.js` (Sprint 1.5 起被 cinematicTransition 接管, S2.4 移除 import)
+
+### F. 关键技术决策 / 用户反馈调优
+
+1. **D1 范围: 适中** — HistoryIndoorView 浅色+浮窗化 + HistoryTrajectory 主框架重排 + Trajectory* 3 件浮窗位调整 + outdoor 玻璃主题; 不接 cinematicTransition / Marker L1-L5 / TrackingChipBar / DeviceMarkerTooltip 富化 (历史无对应场景)
+2. **D3 mode 切换驱动: 自动 flip 不允许手动** — 历史轨迹 mode 由播放进度自动 flip, 不加 ModeCapsule 手动 toggle (会跟 auto-flip 打架)
+3. **D4 过渡: 保留现状 1.5s opacity** — 历史 flip 是被动播放触发, 不需要 cinematic 用户体感
+4. **D5 MapToolbar 简化** — 删图层/测距 placeholder; 改"跟随"→"回到当前播放点"语义
+5. **D7 DeviceListPanel 不动** — RTP-IMMERSIVE 已升级, 历史轨迹自动跟齐
+6. **用户反馈 "怎么退出室内?"** — TitleCapsule 加 "⤴ 强制室外" 按钮 (indoor 时可见, cyan 玻璃胶囊), 点击暂停播放 + 强制 outdoor + `manualOutdoorAt = currentTs` 防 auto-flip 立刻 revert; 用户 play 或 scrub 时间轴 → 解锁, auto-flip 重新接管
+
+### G. Sprint 进度
+
+| Sprint | 状态 | 备注 |
+|---|---|---|
+| **HT-S1.1** TitleCapsule.vue | ✅ | |
+| **HT-S1.2** MapToolbar 加 3 props | ✅ | 默认值保实时定位无感知 |
+| **HT-S1.3** HistoryTrajectory 主框架 | ✅ | 删 chrome + 7 浮窗位 + LocationMapBase 始终 mount + overlay |
+| **HT-S1.X** 强制室外 (用户反馈补) | ✅ | TitleCapsule + onForceOutdoor + manualOutdoorAt |
+| **HT-S2.1** HistoryIndoorView 浅色化 | ✅ | ~45+ token 替换 (含 plan 外细节) |
+| **HT-S3.1** HistoryIndoorView 浮窗化 | ✅ | floatingLayout prop + 三栏拆浮窗 |
+| **HT-S4.1** TrajectoryQueryBar 浮窗化 | ✅ | head 折叠 + 查询后自动 collapse |
+| **HT-S4.2** TrajectoryStatsCard 浮窗化 | ✅ | 玻璃主题 + tabs 胶囊形 |
+| **HT-S4.3** TrajectoryPlayer 浮窗化 | ✅ | 0.96 不透明 + cyan 主题 |
+
+### H. 未完成 sprint (后续 ticket)
+
+- HT-S4.4 打磨循环 (用户无反馈, 跳过)
+- HT-S4.5 commit (本 commit)
+- S4.2 性能 / 兼容性 (deferred)
+- S4.3 图层/测距 polish (deferred, MapToolbar placeholder)
+
+### I. 不做的 (设计划界)
+
+- 大屏 `/overview-screen` 和 `/indoor-screen` 不动
+- 实时定位 `/location-map/realtime` 本轮不动 (除 MapToolbar 加默认值 = 旧 props 行为不变, 无视觉变化)
+- 历史轨迹独有: cinematicTransition / Marker L1-L5 / TrackingChipBar / DeviceMarkerTooltip 富化 (不适用场景)
+- 后端 API 不动
+- 移动端深度适配 (deferred)
+
+### J. 验证 (deploy 后)
+
+- bundle hash 切到 `index-Djg4pRJu.js` ✓
+- HT-IMMERSIVE 新 class 全部命中: `title-capsule` / `history__map-wrap--immersive` / `history__indoor-overlay` / `history__queryBar` / `indoor-floating` / `qb-head` / `qb-body` / `tsc-tab` / `tp-track-head` / `tp-track-indoor` 等 ✓
+- 三方独立验证: 大屏 `IndoorView-Djal2oUT.css` 仍含 `#0a0e1a` (未被传染) ✓; 实时定位 IndoorViewEmbedded 不在浅色化清单 ✓; 实时定位 MapToolbar 5 icon + "跟随" label 保持 (props 默认值) ✓
+- 用户截图验证: HT-S1.3 / HT-S2.1 / HT-S3.1 / HT-S4.1 / HT-S4.2 / HT-S4.3 各轮 ✓
+
+### K. 累计提交链
+
+```
+73d6780 refactor(ddp-s3): SSE 总线统一
+8d7c6e3 refactor(ddp-s4): B10 参数告警即时触发 (DDP roadmap 完结)
+867402b feat(realtime-positioning): 沉浸式重构 S1-S4.1 (玻璃浮窗+影院过渡)
+(本 commit) feat(history-trajectory): 沉浸式重构 HT-S1-S4.3 + RTP-S4.4 cleanup
+```
+
+至此 location-map 模块 (实时定位 + 历史轨迹) 全部完成沉浸式重构, 大屏不变保持独立。
+
+---
+
 ## RTP-IMMERSIVE 实时定位沉浸式重构 (S1-S4.1 完结)
 
 **时间:** 2026-05-28

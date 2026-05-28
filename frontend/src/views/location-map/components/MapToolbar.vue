@@ -23,15 +23,15 @@
     <button
       class="mt-btn"
       :disabled="!canFollow"
-      :title="canFollow ? '跟随主目标 (飞至当前位置)' : '需先勾选跟踪目标'"
+      :title="canFollow ? `${followLabel} (飞至当前位置)` : '需先勾选/查询目标'"
       @click="$emit('follow-primary')"
     >
-      <span class="mt-icon">⌖</span><span class="mt-lbl">跟随</span>
+      <span class="mt-icon">⌖</span><span class="mt-lbl">{{ followLabel }}</span>
     </button>
-    <button class="mt-btn" @click="$emit('open-layers')" title="图层 (S4 接入)">
+    <button v-if="showLayers" class="mt-btn" @click="$emit('open-layers')" title="图层 (S4 接入)">
       <span class="mt-icon">┃</span><span class="mt-lbl">图层</span>
     </button>
-    <button class="mt-btn" @click="$emit('open-ruler')" title="测距 (S4 接入)">
+    <button v-if="showRuler" class="mt-btn" @click="$emit('open-ruler')" title="测距 (S4 接入)">
       <span class="mt-icon">📏</span><span class="mt-lbl">测距</span>
     </button>
     <button class="mt-btn" @click="$emit('toggle-fullscreen')" title="全屏">
@@ -46,6 +46,11 @@ defineProps({
   mode: { type: String, default: 'outdoor' },
   zoomLevel: { type: Number, default: null },
   canFollow: { type: Boolean, default: false },
+  // HT-S1.2 (2026-05-28): 跨页面复用 — 历史轨迹传 false 隐藏图层+测距 placeholder
+  showLayers: { type: Boolean, default: true },
+  showRuler: { type: Boolean, default: true },
+  // 历史轨迹用 "回到当前播放点" 语义, 实时定位用 "跟随主目标"
+  followLabel: { type: String, default: '跟随' },
 })
 defineEmits(['reset-view', 'follow-primary', 'toggle-fullscreen', 'open-layers', 'open-ruler'])
 </script>

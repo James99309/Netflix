@@ -18,22 +18,56 @@
 -->
 <template>
   <div class="history-trajectory">
-    <TrajectoryQueryBar
-      v-model:selected-device-ids="selectedDeviceIds"
-      v-model:time-range="timeRange"
-      :devices="enrichedDevices"
-      @query="onQuery"
-    />
+    <!-- HT-S1 (2026-05-28): 沉浸式重构 — LocationMapBase 始终 mount, HistoryIndoorView 仅作 overlay
+         切 indoor/outdoor 时 AMap 实例/zoom/center/pitch 都不动 → 无加载提示无飞入 -->
+    <div class="history__map-wrap history__map-wrap--immersive">
+      <LocationMapBase
+        ref="baseRef"
+        :project-id="projectId"
+        :read-only="false"
+        :external-indoor-mount="true"
+        @map:ready="onMapReady"
+        @area:dblclick="onAreaDblclick"
+      />
 
-    <!-- Sprint 2C: 历史轨迹工具栏 - 当前仅停留时长 toggle -->
-    <div class="history-toolbar">
-      <label class="toolbar-toggle">
-        <input type="checkbox" v-model="dwellLabelVisible" />
-        <span>显示停留时长</span>
-      </label>
-    </div>
+      <!-- Indoor overlay: 仅 indoor 模式挂载, 覆盖 LocationMapBase -->
+      <transition name="mode-flip">
+        <div v-if="currentMode === 'indoor'" class="history__indoor-overlay">
+          <HistoryIndoorView
+            :project-id="projectId"
+            :initial-area-id="currentIndoorAreaId"
+            :initial-floor-id="currentIndoorFloorId"
+            :trajectories-map="trajectoriesMap"
+            :current-playback-ts="currentTs"
+            :playing="playing"
+            :dwell-label-visible="dwellLabelVisible"
+            :floating-layout="true"
+            @floor:change="onIndoorFloorChange"
+            @exit="onIndoorExit"
+          />
+        </div>
+      </transition>
 
-    <div class="history__body">
+      <!-- 浮窗 1: 左上标题胶囊 (无手动切 mode, indoor 时含 "强制室外" 应急按钮) -->
+      <TitleCapsule
+        :mode="currentMode"
+        v-model:selected-area-id="selectedAreaIdForCapsule"
+        :areas="areas"
+        page-title="历史轨迹"
+        @force-outdoor="onForceOutdoor"
+      />
+
+      <!-- 浮窗 2: 右上 — 查询配置 (HT-S4.1 内部浮窗化, ref 供查询后自动折叠) -->
+      <TrajectoryQueryBar
+        ref="queryBarRef"
+        v-model:selected-device-ids="selectedDeviceIds"
+        v-model:time-range="timeRange"
+        :devices="enrichedDevices"
+        @query="onQuery"
+        class="history__queryBar lmg-z-overview"
+      />
+
+      <!-- 左侧设备列表 (HT-S1 沿用旧, addToQuery 模式) -->
       <DeviceListPanel
         :devices="enrichedDevices"
         :mode="'outdoor'"
@@ -43,53 +77,58 @@
         v-model:collapsed="listCollapsed"
         :click-action="'addToQuery'"
         @click-device="onClickDeviceListItem"
+        class="history__list lmg-z-list"
       />
 
-      <div class="history__map-wrap">
-        <transition name="mode-flip" mode="out-in">
-          <LocationMapBase v-if="currentMode === 'outdoor'"
-                           key="outdoor"
-                           ref="baseRef"
-                           :project-id="projectId"
-                           :read-only="false"
-                           @map:ready="onMapReady"
-                           @area:dblclick="onAreaDblclick" />
-          <HistoryIndoorView v-else
-                             key="indoor"
-                             :project-id="projectId"
-                             :initial-area-id="currentIndoorAreaId"
-                             :initial-floor-id="currentIndoorFloorId"
-                             :trajectories-map="trajectoriesMap"
-                             :current-playback-ts="currentTs"
-                             :playing="playing"
-                             :dwell-label-visible="dwellLabelVisible"
-                             @floor:change="onIndoorFloorChange"
-                             @exit="onIndoorExit" />
-        </transition>
-
-        <div v-if="!hasQueried" class="history__placeholder">
-          <p>选择目标 + 时间范围, 点击"查询"按钮开始</p>
-        </div>
-      </div>
-
+      <!-- 右侧统计 (HT-S4 才浮窗化, HT-S1 暂时挂这里) -->
       <TrajectoryStatsCard
+        v-if="trajectoriesMap.size > 0"
         :trajectories="trajectoriesMap"
         v-model:active-id="statsActiveId"
         :mode="'outdoor'"
+        class="history__stats lmg-z-drawer"
       />
-    </div>
 
-    <TrajectoryPlayer
-      v-if="hasQueried"
-      :start-ts="windowStartTs"
-      :end-ts="windowEndTs"
-      v-model:current-ts="currentTs"
-      v-model:playing="playing"
-      v-model:speed="speed"
-      :indoor-segments="indoorSegments"
-      @frame:prev="onFramePrev"
-      @frame:next="onFrameNext"
-    />
+      <!-- 浮窗 7: 右下 MapToolbar (简化版, 历史轨迹专用 props) -->
+      <MapToolbar
+        :mode="'outdoor'"
+        :zoom-level="currentZoom"
+        :can-follow="canFollowPlayback"
+        :show-layers="false"
+        :show-ruler="false"
+        :follow-label="'回到当前播放点'"
+        @reset-view="onResetView"
+        @follow-primary="onFollowPlayback"
+        @toggle-fullscreen="onToggleFullscreen"
+        @open-layers="() => {}"
+        @open-ruler="() => {}"
+      />
+
+      <!-- 浮窗 8: 底部全宽 TrajectoryPlayer (HT-S4 才浮窗化, HT-S1 暂时挂这里) -->
+      <TrajectoryPlayer
+        v-if="hasQueried"
+        :start-ts="windowStartTs"
+        :end-ts="windowEndTs"
+        v-model:current-ts="currentTs"
+        v-model:playing="playing"
+        v-model:speed="speed"
+        :indoor-segments="indoorSegments"
+        @frame:prev="onFramePrev"
+        @frame:next="onFrameNext"
+        class="history__player lmg-z-tracking"
+      />
+
+      <!-- Placeholder (查询前) -->
+      <div v-if="!hasQueried" class="history__placeholder lmg-panel">
+        <p>选择目标 + 时间范围, 点击"查询"按钮开始</p>
+      </div>
+
+      <!-- 停留时长 toggle: HT-S1 暂时挂左下角 (代替原 history-toolbar chrome) -->
+      <label class="history__dwell-toggle lmg-panel">
+        <input type="checkbox" v-model="dwellLabelVisible" />
+        <span>显示停留时长</span>
+      </label>
+    </div>
 
     <transition name="toast-fade">
       <div v-if="toastMessage" class="ht-toast">{{ toastMessage }}</div>
@@ -111,6 +150,8 @@ import TrajectoryQueryBar from './components/TrajectoryQueryBar.vue'
 import TrajectoryStatsCard from './components/TrajectoryStatsCard.vue'
 import TrajectoryPlayer from './components/TrajectoryPlayer.vue'
 import HistoryIndoorView from './HistoryIndoorView.vue'
+import TitleCapsule from './components/TitleCapsule.vue'
+import MapToolbar from './components/MapToolbar.vue'
 
 import { createTrajectoryRenderer } from './history/trajectoryRenderer'
 import { simplifyTrajectory } from './history/douglasPeucker'
@@ -139,6 +180,13 @@ const toastMessage = ref('')
 // Sprint 2C: A4 停留时长 label 显示开关 (state lift 自子组件, prop 传给 HistoryIndoorView)
 const dwellLabelVisible = ref(true)
 
+// HT-S1.3: TitleCapsule 用的 area select (跟 query selectedDeviceIds 是独立概念, 仅用于 outdoor 时 panTo 区域 / indoor 时切区域)
+const selectedAreaIdForCapsule = ref(null)
+const currentZoom = ref(null)
+
+// HT-S4.1: TrajectoryQueryBar ref, 查询后自动折叠
+const queryBarRef = ref(null)
+
 // Sprint 2B Plan B: 模式 flip 状态
 const currentMode = ref('outdoor')  // 'outdoor' | 'indoor'
 const currentIndoorAreaId = ref(null)
@@ -160,6 +208,9 @@ const productTypes = ref([])
 const systems = ref([])
 /** @type {Map<number, {device_id, color, points, stats, stops, _device}>} */
 const trajectoriesMap = ref(new globalThis.Map())
+
+// HT-S1.3: MapToolbar "回到当前播放点" 按钮 enable 条件
+const canFollowPlayback = computed(() => trajectoriesMap.value.size > 0 && hasQueried.value)
 let trajectoryRenderer = null
 let playLoopRaf = null
 let lastFrameTime = 0
@@ -232,6 +283,10 @@ function onClickDeviceListItem(deviceId) {
 function onMapReady(mapInst) {
   map.value = mapInst
   trajectoryRenderer = createTrajectoryRenderer(mapInst)
+  // HT-S1.3: MapToolbar zoom 数值显示
+  currentZoom.value = mapInst.getZoom()
+  mapInst.on('zoomend', () => { currentZoom.value = mapInst.getZoom() })
+  mapInst.on('zoomchange', () => { currentZoom.value = mapInst.getZoom() })
 }
 
 // ===== 查询 =====
@@ -286,6 +341,8 @@ async function onQuery() {
     trajectoryRenderer?.setPlaybackProgress(windowStartTs.value)
     // viewport fit (粗略: outdoor 段 lng/lat 包围盒)
     _fitOutdoorBounds()
+    // HT-S4.1: 查询成功后自动折叠 QueryBar, 让用户专注地图
+    queryBarRef.value?.collapse?.()
   } catch (e) {
     console.error('[HistoryTrajectory] batch query failed', e)
     toast('查询失败')
@@ -343,9 +400,27 @@ watch(currentTs, (ts) => {
   trajectoryRenderer?.setPlaybackProgress(ts)
 })
 
+// 2026-05-28: "强制室外" 应急: 用户在 indoor 模式点 TitleCapsule 按钮 → 暂停播放 + currentMode='outdoor' + manualOutdoorAt 锁定当前 ts
+// 直到 currentTs 变 (用户 scrub 时间轴 或 重新 play) 才解除锁, 避免 auto-flip 立刻 revert
+const manualOutdoorAt = ref(null)
+
+function onForceOutdoor() {
+  playing.value = false
+  manualOutdoorAt.value = currentTs.value
+  currentMode.value = 'outdoor'
+  currentIndoorAreaId.value = null
+  currentIndoorFloorId.value = null
+}
+
 // Sprint 2B Plan B: mode flip 提取成 helper, watch + play-loop 都调用 (避免 RAF 内 watch 调度时机问题)
 function _evaluateModeFlip(ts) {
   if (!trajectoriesMap.value.size) return
+  // 2026-05-28: manualOutdoorAt 锁: 用户在该 ts 强制了室外, 同一 ts 下不要 auto-flip revert
+  if (manualOutdoorAt.value !== null && ts === manualOutdoorAt.value) return
+  // ts 变了 (用户 play 或 scrub) → 解除锁
+  if (manualOutdoorAt.value !== null && ts !== manualOutdoorAt.value) {
+    manualOutdoorAt.value = null
+  }
   let anyIndoor = null
   for (const [, t] of trajectoriesMap.value) {
     const points = t.points
@@ -418,6 +493,40 @@ function onFrameNext() {
   }
 }
 
+// HT-S1.3: MapToolbar handlers
+function onResetView() {
+  _fitOutdoorBounds()
+}
+function onFollowPlayback() {
+  // 用户主动飞跟随: panTo active 目标在 currentTs 的当前 position
+  const active = trajectoriesMap.value.get(statsActiveId.value) || trajectoriesMap.value.values().next().value
+  if (!active?.points || !map.value) return
+  const ts = currentTs.value
+  // 找出 ≤ currentTs 的最新点 (outdoor 模式优先)
+  let target = null
+  for (const p of active.points) {
+    const pTs = new Date(p.ts).getTime()
+    if (pTs > ts) break
+    target = p
+  }
+  if (target?.mode === 'outdoor' && target.outdoor) {
+    map.value.panTo([target.outdoor.lng, target.outdoor.lat])
+  }
+}
+function onToggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.()
+  else document.documentElement.requestFullscreen?.()
+}
+
+// HT-S1.3: TitleCapsule area select 处理 (跟 query 的 selectedDeviceIds 独立)
+watch(selectedAreaIdForCapsule, (areaId) => {
+  if (!areaId || !map.value) return
+  const area = areas.value.find(a => a.id === areaId)
+  if (area && Number.isFinite(area.center_lng)) {
+    map.value.panTo([area.center_lng, area.center_lat])
+  }
+})
+
 // ===== 生命周期 =====
 onMounted(async () => {
   await loadInitial()
@@ -431,30 +540,101 @@ onUnmounted(() => {
 
 <style scoped>
 .history-trajectory {
-  display: flex; flex-direction: column;
-  width: 100%; height: 100%;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
-}
-.history__body {
-  flex: 1; display: flex; overflow: hidden; position: relative;
-}
-.history__map-wrap {
-  flex: 1; position: relative; overflow: hidden;
+  position: relative;
 }
 
+.history__map-wrap--immersive {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* HT-S1 (2026-05-28): Indoor overlay 覆盖 LocationMapBase, LocationMapBase 始终 mount 不销毁 */
+.history__indoor-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  overflow: hidden;
+}
+.history__indoor-overlay :deep(.indoor-screen) {
+  width: 100%;
+  height: 100%;
+}
+
+/* HT-S4.1: QueryBar 外层定位 (组件内部已浮窗化, 此处仅做 position/top/right) */
+.history__queryBar {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 30;
+}
+.history__list {
+  position: absolute;
+  top: 72px;
+  left: 16px;
+  bottom: 90px;  /* 留 player 高度 */
+  height: auto;
+}
+.history__stats {
+  position: absolute;
+  top: 72px;
+  right: 16px;
+  bottom: 90px;
+  height: auto;
+  width: 320px;
+}
+.history__player {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 45;
+}
+
+/* HT-S1: 旧 DeviceListPanel 内部 absolute 定位需让位浮窗外层 */
+.history__list :deep(.device-list-panel) {
+  position: relative !important;
+  height: 100%;
+}
+
+/* HT-S1: placeholder (查询前) */
 .history__placeholder {
-  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   padding: 20px 32px;
-  background: rgba(255,255,255,0.95);
-  border: 1px dashed #d1d5db;
-  border-radius: 8px;
-  color: #6b7280; font-size: 14px;
+  color: var(--lmg-text-muted);
+  font-size: 14px;
   pointer-events: none;
   z-index: 10;
 }
 
+/* HT-S1: 停留时长 toggle 浮窗化 (代替原 history-toolbar chrome) */
+.history__dwell-toggle {
+  position: absolute;
+  left: 16px;
+  bottom: 70px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  color: var(--lmg-text-secondary);
+  user-select: none;
+  z-index: 45;
+}
+.history__dwell-toggle:hover { color: var(--lmg-text-primary); }
+.history__dwell-toggle input { cursor: pointer; }
+
 .ht-toast {
-  position: absolute; top: 72px; left: 50%;
+  position: absolute;
+  top: 72px;
+  left: 50%;
   transform: translateX(-50%);
   background: rgba(17,24,39,0.92);
   color: #fff;
@@ -467,33 +647,8 @@ onUnmounted(() => {
 .toast-fade-enter-active, .toast-fade-leave-active { transition: opacity 0.2s; }
 .toast-fade-enter-from, .toast-fade-leave-to { opacity: 0; }
 
-/* Sprint 2C: 工具栏 */
-.history-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 4px 16px;
-  background: #fafbfc;
-  border-bottom: 1px solid #e5e7eb;
-  font-size: 12px;
-}
-.toolbar-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  color: #4b5563;
-  user-select: none;
-}
-.toolbar-toggle input { cursor: pointer; }
-.toolbar-toggle:hover { color: #1f2937; }
-
-/* Sprint 2C: A5 mode flip transition — leave-active 拉到 1.5s 实现幽灵渐隐感, enter-active 保持 0.3s 快速进入 */
-.mode-flip-enter-active {
-  transition: opacity 0.3s ease;
-}
-.mode-flip-leave-active {
-  transition: opacity 1.5s ease;
-}
+/* HT-S1: mode-flip transition (保留现状 1.5s opacity, 不接 cinematicTransition) */
+.mode-flip-enter-active { transition: opacity 0.3s ease; }
+.mode-flip-leave-active { transition: opacity 1.5s ease; }
 .mode-flip-enter-from, .mode-flip-leave-to { opacity: 0; }
 </style>
