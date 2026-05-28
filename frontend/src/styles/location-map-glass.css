@@ -1,0 +1,80 @@
+/* location-map-glass.css — 实时定位/历史轨迹 浮窗玻璃拟态主题 token
+ * Spec §3.1
+ * 仅 location-map/ 下组件使用; 大屏不引用
+ */
+
+:root {
+  /* 浮窗基线 */
+  --lmg-panel-bg: rgba(255,255,255,0.72);
+  --lmg-panel-bg-strong: rgba(255,255,255,0.88);
+  --lmg-panel-border: rgba(255,255,255,0.45);
+  --lmg-panel-radius: 14px;
+  --lmg-panel-shadow:
+    0 6px 28px rgba(8,15,40,0.10),
+    0 1px 0 rgba(255,255,255,0.55) inset;
+  --lmg-panel-backdrop: blur(14px) saturate(140%);
+
+  /* 文字 */
+  --lmg-text-primary: #0f172a;
+  --lmg-text-secondary: #475569;
+  --lmg-text-muted: #94a3b8;
+  --lmg-text-on-accent: #ffffff;
+
+  /* 强调色 (跟现有 area-pin cyan 系呼应) */
+  --lmg-accent: #06b6d4;
+  --lmg-accent-soft: rgba(6,182,212,0.15);
+  --lmg-accent-ring: rgba(6,182,212,0.5);
+  --lmg-accent-strong: #0891b2;
+
+  /* 状态色 */
+  --lmg-status-online: #10b981;
+  --lmg-status-offline: #94a3b8;
+  --lmg-status-alarm: #ef4444;
+  --lmg-status-tracking: #06b6d4;
+  --lmg-status-primary: #0891b2;
+  --lmg-status-warning: #f59e0b;
+
+  /* hover / active 叠加 */
+  --lmg-hover-bg: rgba(15,23,42,0.04);
+  --lmg-active-bg: rgba(6,182,212,0.10);
+}
+
+.lmg-panel {
+  background: var(--lmg-panel-bg);
+  backdrop-filter: var(--lmg-panel-backdrop);
+  -webkit-backdrop-filter: var(--lmg-panel-backdrop);
+  border: 1px solid var(--lmg-panel-border);
+  border-radius: var(--lmg-panel-radius);
+  box-shadow: var(--lmg-panel-shadow);
+  color: var(--lmg-text-primary);
+}
+
+.lmg-panel--strong {
+  background: var(--lmg-panel-bg-strong);
+}
+
+/* backdrop-filter 不支持时降级 (Spec §3.1) */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .lmg-panel,
+  .lmg-panel--strong { background: rgba(255,255,255,0.95); }
+}
+
+/* 浮窗共用过渡 */
+.lmg-panel--slide-enter-active,
+.lmg-panel--slide-leave-active {
+  transition: transform 0.22s ease-out, opacity 0.18s;
+}
+.lmg-panel--slide-enter-from { transform: translateX(-12px); opacity: 0; }
+.lmg-panel--slide-leave-to   { transform: translateX(-12px); opacity: 0; }
+
+/* 浮窗共用 z-index (Spec §2.3, 单一来源) */
+.lmg-z-overview     { z-index: 30; }
+.lmg-z-capsule      { z-index: 40; }
+.lmg-z-tracking     { z-index: 45; }
+.lmg-z-toolbar      { z-index: 45; }
+.lmg-z-list         { z-index: 50; }
+.lmg-z-drawer       { z-index: 60; }
+.lmg-z-tooltip      { z-index: 80; }
+.lmg-z-popover      { z-index: 100; }
+.lmg-z-toast        { z-index: 200; }
+.lmg-z-transition   { z-index: 999; }

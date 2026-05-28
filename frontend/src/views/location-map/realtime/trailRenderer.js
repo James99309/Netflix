@@ -60,17 +60,20 @@ export function createTrailManager({ map }) {
       return
     }
 
-    // 分段画, 每段 opacity = i / total (越新越亮)
+    // 分段画 "幽灵拖尾" — 越靠近当前位置越亮越粗, 越旧越淡越细
+    // (2026-05-28) 改成 cyan 跟主题一致, 加 round lineCap/Join 让端头柔和, 整体更"幽灵"
     for (let i = 0; i < outdoorPoints.length - 1; i++) {
-      const opacity = (i + 1) / outdoorPoints.length
+      const t = (i + 1) / outdoorPoints.length  // 0..1, 末段=1 最新
       const seg = new window.AMap.Polyline({
         path: [
           [outdoorPoints[i].lng, outdoorPoints[i].lat],
           [outdoorPoints[i + 1].lng, outdoorPoints[i + 1].lat],
         ],
-        strokeColor: '#3b82f6',
-        strokeWeight: 3,
-        strokeOpacity: opacity,
+        strokeColor: '#06b6d4',                  // cyan, 跟主题 --lmg-accent 一致
+        strokeWeight: 1.5 + t * 1.8,             // 1.5px (旧) → 3.3px (新), 透视感
+        strokeOpacity: 0.15 + t * 0.65,          // 0.15 (旧) → 0.80 (新), 幽灵淡入
+        lineCap: 'round',
+        lineJoin: 'round',
         zIndex: 50,
       })
       map.add(seg)

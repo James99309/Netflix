@@ -26,7 +26,9 @@
     <div ref="mapEl" class="map-container"></div>
 
     <!-- 室内态雾覆盖 (盖住外部地图) -->
-    <div ref="mapFogEl" class="map-fog" :class="{ visible: indoorMode }"></div>
+    <div ref="mapFogEl" class="map-fog"
+         :class="{ visible: indoorMode || fogOpacity > 0 }"
+         :style="{ opacity: fogOpacity > 0 ? fogOpacity : null }"></div>
 
     <!-- 室内楼层边界 / 平面图 / 室内标记层 -->
     <div ref="floorBoundaryEl" class="floor-boundary"
@@ -54,6 +56,9 @@ import { api } from '../../../api'
 const props = defineProps({
   projectId: { type: Number, required: true },
   readOnly: { type: Boolean, default: false },
+  // Sprint 2 (2026-05-28): 业务层 (RealtimePositioning) 自己用 cinematicTransition + IndoorViewEmbedded 接管 indoor 模式时设 true.
+  // 设 true 时 dblclick polygon 只 emit area:dblclick, 不做内部 setZoomAndCenter + enterIndoor (避免飞入动画 + AMap 加载提示).
+  externalIndoorMount: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['area:dblclick', 'indoor:enter', 'indoor:exit', 'floor:change', 'floor:resize', 'map:ready'])
@@ -64,6 +69,13 @@ const mapFogEl = ref(null)
 const floorBoundaryEl = ref(null)
 const floorPlanOverlayEl = ref(null)
 const indoorMarkerLayerEl = ref(null)
+
+// Sprint 2: 影院过渡 — 允许业务层 (RealtimePositioning + cinematicTransition.js) 编程式设 fog opacity
+const fogOpacity = ref(0)  // 0..1, 默认 0 不显示
+function setFogOpacity(v) {
+  fogOpacity.value = Math.max(0, Math.min(1, v))
+}
+
 let map = null
 const polygons = []
 const markers = []
@@ -666,6 +678,8 @@ function enterIndoorViaPolygon(area) {
 
   // readOnly: 通知父组件但不切入室内模式
   if (props.readOnly) return
+  // Sprint 2: 业务层接管 indoor 模式 (cinematicTransition + IndoorViewEmbedded), 不走内部 setZoomAndCenter + enterIndoor
+  if (props.externalIndoorMount) return
 
   const building = buildings.value.find(b => b.id === 'cfg_' + area.id)
   if (!building) {
@@ -819,6 +833,10 @@ defineExpose({
   getMapInstance,
   floorWorldToPixel,
   getCurrentFloor,
+  setFogOpacity,                                  // Sprint 2: 影院过渡 fog 控制
+  getMapContainer() { return mapEl.value },       // Sprint 2: marker 钉位 (Tooltip 用)
+  getCachedAreas() { return _cachedAreas.value }, // Sprint 2 调优: 业务层 preload floor image 用 (含 floors/bounds)
+  fitMapToAreas,                                  // Sprint 3.2: MapToolbar "复位" 按钮用
 })
 </script>
 

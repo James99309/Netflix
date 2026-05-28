@@ -12,18 +12,54 @@
 -->
 <template>
   <div class="realtime-positioning">
-    <!-- Sprint 1.5: mode 切换决定渲染 outdoor 完整 layout 或 indoor 全屏接管 (IndoorViewEmbedded) -->
-    <template v-if="mode === 'outdoor'">
-      <ModeSwitcher
-        v-model="mode"
-        v-model:selected-area-id="selectedAreaId"
-        :areas="areas"
-        :live="liveOn"
-        :tracked-count="tracking.tracked.length"
-        @fit-all="fitAllTracked"
+    <!-- Sprint 2 (2026-05-28 v3): LocationMapBase 始终 mount, IndoorViewEmbedded 仅作 overlay
+         切 indoor/outdoor 时 AMap 实例 / zoom / center / pitch 都不动 → 无加载提示无飞入 -->
+    <div class="realtime__map-wrap realtime__map-wrap--immersive">
+      <LocationMapBase
+        ref="baseRef"
+        :project-id="projectId"
+        :read-only="false"
+        :external-indoor-mount="true"
+        @area:dblclick="onAreaDblclick"
+        @indoor:enter="onIndoorEnter"
+        @indoor:exit="onIndoorExit"
+        @map:ready="onMapReady"
       />
 
-      <div class="realtime__body">
+      <!-- Indoor overlay: 仅 indoor 模式挂载, 覆盖 LocationMapBase (LocationMapBase 不被销毁, AMap 状态保留) -->
+      <div v-if="mode === 'indoor'" class="realtime__indoor-overlay">
+        <IndoorViewEmbedded
+          :project-id="projectId"
+          :initial-area-id="selectedAreaId"
+          :initial-floor-id="currentFloorId"
+          :embedded="true"
+          :floating-layout="true"
+          @exit="onIndoorViewExit"
+        />
+      </div>
+
+      <!-- 浮窗 1: 左上模式胶囊 — 始终可见 (含 indoor 模式, 让用户能切回 outdoor) -->
+      <ModeCapsule
+        v-model:mode="mode"
+        v-model:selected-area-id="selectedAreaId"
+        :areas="areas"
+        page-title="实时定位"
+        @request-enter-indoor="onRequestEnterIndoor"
+        @request-exit-indoor="onRequestExitIndoor"
+      />
+
+      <!-- 浮窗 2: 右上概览 — 始终可见 (mode-aware: outdoor 显项目统计, indoor 显当前区域楼层) -->
+      <OverviewPanel
+        :mode="mode"
+        :outdoor-stats="projectStats"
+        :indoor-context="indoorContext"
+        :live="liveOn"
+        @fly-to-area="flyToArea"
+      />
+
+      <!-- 以下浮窗 outdoor 模式才显示 -->
+      <template v-if="mode === 'outdoor'">
+        <!-- 左侧设备列表 (S3 升级为新浮窗形态; S1 沿用旧 DeviceListPanel, 外层强制浮窗定位) -->
         <DeviceListPanel
           :devices="enrichedDevices"
           :mode="mode"
@@ -33,56 +69,53 @@
           v-model:collapsed="listCollapsed"
           @hover-device="onHoverDevice"
           @click-device="onClickDevice"
+          class="realtime__list lmg-z-list"
         />
 
-        <div class="realtime__map-wrap">
-          <LocationMapBase
-            ref="baseRef"
-            :project-id="projectId"
-            :read-only="false"
-            @area:dblclick="onAreaDblclick"
-            @indoor:enter="onIndoorEnter"
-            @indoor:exit="onIndoorExit"
-            @map:ready="onMapReady"
-          />
-
-          <OutdoorStatsPanel
-            :stats="projectStats"
-            v-model:collapsed="statsCollapsed"
-            @fly-to-area="flyToArea"
-          />
-
-          <DeviceMarkerTooltip
-            :device="hoverDevice"
-            :position="hoverPosition"
-            :status="hoverDevice?._status || 'online'"
-          />
-        </div>
-
+        <!-- 右侧详情抽屉 (S3 升级; S1 沿用旧 DeviceDetailDrawer) -->
         <DeviceDetailDrawer
           v-model:open="drawerOpen"
           :devices="trackedDevices"
           v-model:active-id="drawerActiveId"
           :mode="mode"
+          @set-primary="onSetPrimary"
           @track="onTrack"
           @untrack="onUntrack"
           @jump-history="onJumpHistory"
           @jump-floor="onJumpFloor"
           @open-device="onOpenDeviceCenter"
+          class="realtime__drawer lmg-z-drawer"
         />
-      </div>
-    </template>
 
-    <template v-else>
-      <!-- Sprint 1.5: indoor 模式整页交给大屏 IndoorView 同款 (embedded), exit 切回 outdoor -->
-      <IndoorViewEmbedded
-        :project-id="projectId"
-        :initial-area-id="selectedAreaId"
-        :initial-floor-id="currentFloorId"
-        :embedded="true"
-        @exit="onIndoorViewExit"
-      />
-    </template>
+        <DeviceMarkerTooltip
+          :device="hoverDevice"
+          :pin-position="hoverPosition"
+          :status="hoverDevice?._status || 'online'"
+          :is-primary="hoverDevice && tracking.isPrimary(hoverDevice.device_id)"
+        />
+
+        <!-- 浮窗 6: 左下跟踪芯片条 (Sprint 3 §9) -->
+        <TrackingChipBar
+          :devices="trackedDevices"
+          :primary-id="tracking.primaryId"
+          @set-primary="onSetPrimary"
+          @untrack="onUntrack"
+          @open-list="onOpenList"
+        />
+
+        <!-- 浮窗 7: 右下地图工具栏 (Sprint 3 §10) -->
+        <MapToolbar
+          :mode="mode"
+          :zoom-level="currentZoom"
+          :can-follow="tracking.tracked.length > 0"
+          @reset-view="onResetView"
+          @follow-primary="onFollowPrimary"
+          @toggle-fullscreen="onToggleFullscreen"
+          @open-layers="() => {}"
+          @open-ruler="() => {}"
+        />
+      </template>
+    </div>
 
     <transition name="toast-fade">
       <div v-if="toastMessage" class="rt-toast">{{ toastMessage }}</div>
@@ -100,17 +133,19 @@ import { getMockDeviceMeta } from '../../services/positions/mock'
 import { api } from '../../api'
 
 import LocationMapBase from './components/LocationMapBase.vue'
-import ModeSwitcher from './components/ModeSwitcher.vue'
+import ModeCapsule from './components/ModeCapsule.vue'
 import DeviceListPanel from './components/DeviceListPanel.vue'
 import DeviceDetailDrawer from './components/DeviceDetailDrawer.vue'
 import DeviceMarkerTooltip from './components/DeviceMarkerTooltip.vue'
-import OutdoorStatsPanel from './components/OutdoorStatsPanel.vue'
+import OverviewPanel from './components/OverviewPanel.vue'
+import TrackingChipBar from './components/TrackingChipBar.vue'
+import MapToolbar from './components/MapToolbar.vue'
 import IndoorViewEmbedded from './IndoorViewEmbedded.vue'
 
 import { createMarkerEl, updateMarkerEl, deriveStatus } from './realtime/markerRenderer'
 import { createCluster } from './realtime/markerCluster'
 import { createTrailManager } from './realtime/trailRenderer'
-import { makeSmartFollow } from './realtime/smartFollow'
+import { enterIndoorWithTransition, exitIndoorWithTransition } from './realtime/cinematicTransition'
 
 // ===== 路由 / store =====
 const route = useRoute()
@@ -126,8 +161,11 @@ const projectId = computed(() =>
 const mode = ref('outdoor')
 const selectedAreaId = ref(null)
 const listCollapsed = ref(false)
-const statsCollapsed = ref(false)
 const liveOn = ref(true)
+const currentZoom = ref(null)
+
+// Sprint 2: 影院过渡进行中标志, 防止用户连点
+const transitionInFlight = ref(false)
 
 // ===== 业务数据 =====
 const baseRef = ref(null)
@@ -143,7 +181,6 @@ const systems = ref([])
 const outdoorMarkers = new globalThis.Map()
 let cluster = null
 let trail = null
-let smart = null
 let sseHandle = null
 
 // ===== 详情抽屉 / hover =====
@@ -192,6 +229,25 @@ const trackedDevices = computed(() =>
 // Sprint 1.5: indoor 模式由 IndoorViewEmbedded 接管. currentFloorId 仅留作"outdoor 选了 indoor 设备时的 initialFloorId 暗示"
 const currentFloorId = ref(null)
 
+// Sprint 2.6: indoor 模式给 OverviewPanel 显示 "区域名 · 楼层名"
+// areaName 来自 areas.value (已加载), floorLabel 来自 LocationMapBase._cachedAreas (含 floors 字段)
+const indoorContext = computed(() => {
+  if (mode.value !== 'indoor') return null
+  const area = areas.value.find(a => a.id === selectedAreaId.value)
+  let floorLabel = ''
+  if (currentFloorId.value && baseRef.value?.getCachedAreas) {
+    const cachedAreas = baseRef.value.getCachedAreas()
+    const cachedArea = cachedAreas.find(a => a.id === selectedAreaId.value)
+    const floor = cachedArea?.floors?.find(f => f.id === currentFloorId.value)
+    floorLabel = floor?.name || `F${currentFloorId.value}`
+  }
+  return {
+    areaName: area?.name || '',
+    floorLabel,
+    areaStats: null,  // 后续 sprint 接 areaStats API
+  }
+})
+
 // ===== 初始加载 =====
 async function loadInitial() {
   if (!projectId.value) return
@@ -236,8 +292,12 @@ async function onMapReady(mapInst) {
   map.value = mapInst
   cluster = createCluster(mapInst)
   trail = createTrailManager({ map: mapInst })
-  smart = makeSmartFollow({ baseRef, trackingStore: tracking, toast })
+  // 2026-05-28: smartFollow 是 Sprint 1.5 之前 mode 切换的辅助, S2.4 cinematicTransition 接管后已 dead code, 不再实例化
   refreshOutdoorMarkers()
+  // Sprint 3.2: MapToolbar zoom 数值显示
+  currentZoom.value = mapInst.getZoom()
+  mapInst.on('zoomend', () => { currentZoom.value = mapInst.getZoom() })
+  mapInst.on('zoomchange', () => { currentZoom.value = mapInst.getZoom() })
   startStream()
 }
 
@@ -259,7 +319,8 @@ function startStream() {
       }
       refreshOutdoorMarkers()
       refreshIndoorMarkers()
-      followPrimary()
+      // 2026-05-28 用户规则: 跟踪时地图不动 (除用户手动拖动/缩放/旋转), 不再 followPrimary auto-pan.
+      // 主目标移动效果由 marker 自更新 + trail 幽灵拖尾呈现.
       liveOn.value = true
     },
     onLost: ({ device_id, last_known }) => {
@@ -270,6 +331,11 @@ function startStream() {
     onError: () => { liveOn.value = false },
   })
 }
+
+// Sprint 1.6 修 pre-existing bug: refreshIndoorMarkers 被 SSE handler 调用但从未定义,
+// 每次 SSE tick 都抛 ReferenceError 打断 followPrimary/liveOn 更新.
+// indoor markers 由 IndoorViewEmbedded 自管, 这里留 no-op 兜底即可.
+function refreshIndoorMarkers() { /* no-op: indoor markers managed by IndoorViewEmbedded */ }
 
 // ===== Outdoor markers 刷新 =====
 function refreshOutdoorMarkers() {
@@ -296,9 +362,21 @@ function refreshOutdoorMarkers() {
     if (!mk) {
       const el = createMarkerEl({ device: d, status, selected, isPrimary, stale })
       el.addEventListener('click', () => selectDevice(d.device_id, { addToTrack: true }))
-      el.addEventListener('mouseenter', (ev) => {
+      el.addEventListener('mouseenter', () => {
         hoverDevice.value = d
-        hoverPosition.value = { x: ev.clientX, y: ev.clientY }
+        // Sprint 3.3: 钉 marker 屏幕坐标 (取代旧 mouse-follow)
+        if (map.value && d._position?.outdoor) {
+          try {
+            const pixel = map.value.lngLatToContainer(
+              new window.AMap.LngLat(d._position.outdoor.lng, d._position.outdoor.lat)
+            )
+            const mapElNode = baseRef.value?.getMapContainer?.()
+            if (mapElNode && pixel) {
+              const rect = mapElNode.getBoundingClientRect()
+              hoverPosition.value = { x: rect.left + pixel.x, y: rect.top + pixel.y }
+            }
+          } catch (_) { hoverPosition.value = null }
+        }
       })
       el.addEventListener('mouseleave', () => { hoverDevice.value = null })
       mk = new window.AMap.Marker({
@@ -349,6 +427,19 @@ function onHoverDevice(deviceId) {
 function onTrack(id) { selectDevice(id, { addToTrack: true }) }
 function onUntrack(id) { tracking.untrack(id); trail?.removeDevice(id) }
 
+// Sprint 3.1: TrackingChipBar handler
+// 2026-05-28 用户规则: 设为主目标时**不**自动 panTo, 地图视野仅受用户手动控制.
+function onSetPrimary(id) {
+  tracking.setPrimary(id)
+  // 打开抽屉切到该 device tab
+  drawerOpen.value = true
+  drawerActiveId.value = id
+}
+function onOpenList() {
+  listCollapsed.value = false
+  // 后续可加: 让搜索框 autoFocus, 通过 ref
+}
+
 watch(() => tracking.lastFullError, (t) => {
   if (t) toast(`已达 ${tracking.MAX_TRACKED} 个上限, 请先取消其他`)
 })
@@ -371,13 +462,13 @@ watch(selectedAreaId, (id) => {
 })
 
 function onAreaDblclick(area) {
-  mode.value = 'indoor'
-  selectedAreaId.value = area.id
+  onRequestEnterIndoor(area.id)
 }
 
-// Sprint 1.5: indoor 由 IndoorViewEmbedded 接管, 这里只触发模式切换 + 给 IndoorView 暗示初始楼层
+// Sprint 2: indoor 进入由 onRequestEnterIndoor 走 cinematic transition 处理.
+// 这个 LocationMapBase 的 indoor:enter emit 现在只做 building → defaultFloor 同步
+// (S1 LocationMapBase 内部 enterIndoor 仍 emit 此事件)
 function onIndoorEnter(building) {
-  mode.value = 'indoor'
   const floors = building.floors || []
   const basis = floors.find(f => f.is_basis)
   const sortedPositive = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((x, y) => (x.floor_num || 0) - (y.floor_num || 0))
@@ -389,21 +480,104 @@ function onIndoorExit() {
   mode.value = 'outdoor'
   currentFloorId.value = null
 }
-// IndoorViewEmbedded 退出 → 切回 outdoor
-function onIndoorViewExit() {
-  mode.value = 'outdoor'
-  currentFloorId.value = null
+
+// 工具: 预加载图片 (Promise, 失败/超时不阻塞继续)
+function _preloadImage(url, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    const img = new Image()
+    let done = false
+    const finish = () => { if (!done) { done = true; resolve() } }
+    img.onload = finish
+    img.onerror = finish
+    setTimeout(finish, timeoutMs)
+    img.src = url
+  })
 }
 
-function followPrimary() {
-  const id = tracking.primaryId
-  if (!id) return
-  const pos = positions.value[id]
-  if (!pos) return
-  if (mode.value === 'outdoor' && pos.mode === 'outdoor' && pos.outdoor) {
-    map.value?.panTo([pos.outdoor.lng, pos.outdoor.lat])
+// Sprint 2 (v3): cinematic transition enter
+// 设计原则: outdoor 地图视野从头到尾**不动** (不调 setZoomAndCenter/setPitch).
+// 进入前先 preload 默认楼层图片, 避免 IndoorView mount 后 <img> progressive 半图.
+async function onRequestEnterIndoor(areaId) {
+  if (transitionInFlight.value) return
+  if (!areaId) return
+  const area = areas.value.find(a => a.id === areaId)
+  if (!area) return
+
+  transitionInFlight.value = true
+  selectedAreaId.value = areaId
+
+  // outdoor markers 集体淡出 (走 CSS class)
+  const fadeOutdoor = (v) => {
+    for (const [, mk] of outdoorMarkers) {
+      const el = mk.getExtData?.()?.el
+      if (el) el.classList.toggle('rt-marker--faded', v < 1)
+    }
   }
+
+  // Preload 默认楼层图片: 从 LocationMapBase 拿带 floors 的完整 area, 找 is_basis 或首楼, /api/floors/<id>/image
+  // 加载完再走 transition, 让 IndoorView mount 时图已 cache 完整显示 (避免 progressive 半图)
+  const cachedAreas = baseRef.value?.getCachedAreas?.() || []
+  const fullArea = cachedAreas.find(a => a.id === areaId)
+  if (fullArea) {
+    const floors = fullArea.floors || []
+    const basis = floors.find(f => f.is_basis)
+    const sortedPositive = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((x, y) => (x.floor_num || 0) - (y.floor_num || 0))
+    const defaultFloor = basis || sortedPositive[0] || floors[0]
+    if (defaultFloor?.id) {
+      await _preloadImage(`/api/floors/${defaultFloor.id}/image`, 2000)
+    }
+  }
+
+  await enterIndoorWithTransition({
+    setFogOpacity: (v) => baseRef.value?.setFogOpacity?.(v),
+    setOutdoorMarkerOpacity: fadeOutdoor,
+    onMidpoint: async () => {
+      // mount IndoorViewEmbedded (mode='indoor' 触发 v-if)
+      currentFloorId.value = null
+      mode.value = 'indoor'
+      await nextTick()
+    },
+    onComplete: async () => {
+      transitionInFlight.value = false
+    },
+  })
 }
+
+// Sprint 2 (v3): cinematic transition exit
+// outdoor 视野从未被修改, 无需复位; 仅 fog/markers 复现 + IndoorView unmount.
+async function onRequestExitIndoor() {
+  if (transitionInFlight.value) return
+  if (mode.value !== 'indoor') return
+  transitionInFlight.value = true
+
+  const fadeOutdoor = (v) => {
+    for (const [, mk] of outdoorMarkers) {
+      const el = mk.getExtData?.()?.el
+      if (el) el.classList.toggle('rt-marker--faded', v < 1)
+    }
+  }
+
+  await exitIndoorWithTransition({
+    setFogOpacity: (v) => baseRef.value?.setFogOpacity?.(v),
+    setOutdoorMarkerOpacity: fadeOutdoor,
+    onMidpoint: async () => {
+      mode.value = 'outdoor'
+      currentFloorId.value = null
+      await nextTick()
+    },
+    onComplete: async () => {
+      transitionInFlight.value = false
+    },
+  })
+}
+
+// IndoorViewEmbedded 退出 → 走 cinematic exit
+function onIndoorViewExit() {
+  onRequestExitIndoor()
+}
+
+// 2026-05-28 用户规则: 取消 followPrimary auto-pan, 跟踪不主动改地图视野.
+// fitAllTracked (用户主动点 "全部框选") 仍保留, flyToArea (用户主动点区域) 也保留.
 
 // Sprint 1.5: fitAllTracked 仅 outdoor 有效 (indoor 由 IndoorViewEmbedded 自管视图)
 function fitAllTracked() {
@@ -416,6 +590,32 @@ function fitAllTracked() {
   map.value.setFitView(pts.map(([lng, lat]) =>
     new window.AMap.Marker({ position: new window.AMap.LngLat(lng, lat), content: '' })
   ), false, [60, 60, 60, 60])
+}
+
+// Sprint 3.2: MapToolbar handlers (用户主动触发的视野改动, 跟"跟踪不动" 不矛盾)
+function onResetView() {
+  baseRef.value?.fitMapToAreas?.()
+}
+function onFollowPrimary() {
+  const id = tracking.primaryId
+  if (!id) return
+  const pos = positions.value[id]
+  if (!pos) return
+  if (mode.value === 'outdoor' && pos.mode === 'outdoor' && pos.outdoor && map.value) {
+    // 多目标用 fitAllTracked, 单目标 panTo
+    if (tracking.tracked.length >= 2) {
+      fitAllTracked()
+    } else {
+      map.value.panTo([pos.outdoor.lng, pos.outdoor.lat])
+    }
+  }
+}
+function onToggleFullscreen() {
+  if (document.fullscreenElement) {
+    document.exitFullscreen?.()
+  } else {
+    document.documentElement.requestFullscreen?.()
+  }
 }
 
 function flyToArea(areaId) {
@@ -480,27 +680,71 @@ onUnmounted(() => {
 
 <style scoped>
 .realtime-positioning {
-  display: flex;
-  flex-direction: column;
   width: 100%;
   height: 100%;
   overflow: hidden;
-}
-.realtime__body {
-  flex: 1;
-  display: flex;
-  overflow: hidden;
   position: relative;
 }
-.realtime__map-wrap {
-  flex: 1;
-  position: relative;
+
+.realtime__map-wrap--immersive {
+  position: absolute;
+  inset: 0;
   overflow: hidden;
+}
+
+/* Sprint 2 v3: Indoor overlay 覆盖 LocationMapBase, LocationMapBase 始终 mount 不销毁 */
+.realtime__indoor-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;        /* > LocationMapBase 内 fog (z=5), < ModeCapsule (z=40) */
+  overflow: hidden;
+}
+/* 让 IndoorViewEmbedded 根撑满 overlay 容器 (它内部 .indoor-screen 默认 100vh, 这里用 100% 让位 overlay 容器) */
+.realtime__indoor-overlay :deep(.indoor-screen) {
+  width: 100%;
+  height: 100%;
+}
+
+/* 左侧设备列表浮窗: S1 暂用旧 DeviceListPanel, 但浮起来 */
+.realtime__list {
+  position: absolute;
+  top: 72px;     /* 避开顶部胶囊 (16+40+16) */
+  left: 16px;
+  bottom: 16px;
+  height: auto;  /* 覆盖旧 panel 的固定 100% */
+}
+
+/* 右侧抽屉浮窗: 同理 */
+.realtime__drawer {
+  position: absolute;
+  top: 72px;
+  right: 16px;
+  bottom: 16px;
+  height: auto;
+}
+
+/* 旧 DeviceListPanel 内部 absolute 定位需让位浮窗外层 */
+.realtime__list :deep(.device-list-panel) {
+  position: relative !important;
+  height: 100%;
+}
+/* 旧 DeviceDetailDrawer 内部 absolute 定位需让位浮窗外层, 同时玻璃化 */
+.realtime__drawer :deep(.device-detail-drawer) {
+  position: relative !important;
+  top: auto; right: auto; bottom: auto;
+  width: 100%;
+  height: 100%;
+  border-left: 0;
+  border-radius: var(--lmg-panel-radius);
+  box-shadow: none;
+  background: var(--lmg-panel-bg);
+  backdrop-filter: var(--lmg-panel-backdrop);
+  -webkit-backdrop-filter: var(--lmg-panel-backdrop);
 }
 
 .rt-toast {
   position: absolute;
-  top: 64px;
+  top: 72px;
   left: 50%;
   transform: translateX(-50%);
   background: rgba(17,24,39,0.92);

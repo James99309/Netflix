@@ -68,3 +68,86 @@
   0%, 100% { transform: scale(1); }
   50%      { transform: scale(1.15); opacity: 0.7; }
 }
+
+/* Sprint 2 (2026-05-28): 影院过渡时 outdoor markers 集体淡出
+ * 覆盖原 .rt-marker transition 增加 opacity 通道, 跟 cinematicTransition.js 时序匹配 (0.35s ≈ ENTER_T1 400ms) */
+.rt-marker { transition: transform 0.1s ease, opacity 0.35s ease; }
+.rt-marker--faded {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ============================================================
+ * Sprint 4.1 (2026-05-28): Marker 视觉 5 档 (Spec §11)
+ *   L1 在线  = 基线 (无加成)
+ *   L2 跟踪  = cyan track-ring (用主题色, 取代旧 #3b82f6 蓝)
+ *   L3 主目标 = cyan halo pulse + icon scale 1.12 + 高 z-index
+ *   L4 告警   = red halo pulse 在 icon 周围 (status-ring 原 rt-pulse scale 仍保留)
+ *   L5 离线/stale = 灰度 65% + opacity 0.5 + 虚线 status ring + 停 pulse
+ * 优先级 (CSS cascade): L4 alarm 跟 L3 primary 视觉叠加 (告警+主目标同时显示); L5 离线压制其他
+ * ============================================================ */
+
+/* L2 跟踪中 — 用 cyan 主题色覆盖旧蓝色 */
+.rt-marker--selected .rt-marker__track-ring {
+  border-color: var(--lmg-accent, #06b6d4);
+}
+
+/* L3 主目标 — cyan halo pulse + icon scale + 高 z-index */
+.rt-marker--primary {
+  z-index: 200;
+}
+.rt-marker--primary .rt-marker__track-ring {
+  border-color: var(--lmg-accent, #06b6d4);
+  box-shadow:
+    0 0 0 3px rgba(6, 182, 212, 0.30),
+    0 0 12px rgba(6, 182, 212, 0.55);
+  animation: rt-primary-halo 1.6s ease-in-out infinite;
+}
+.rt-marker--primary .rt-marker__icon {
+  transform: scale(1.12);
+}
+@keyframes rt-primary-halo {
+  0%, 100% {
+    box-shadow:
+      0 0 0 3px rgba(6, 182, 212, 0.30),
+      0 0 12px rgba(6, 182, 212, 0.55);
+  }
+  50% {
+    box-shadow:
+      0 0 0 8px rgba(6, 182, 212, 0),
+      0 0 20px rgba(6, 182, 212, 0.70);
+  }
+}
+
+/* L4 告警 — red halo pulse 在 icon 周围
+ * (status-ring 原 rt-pulse scale 仍保留, 双层加强警示) */
+.rt-marker[data-status="alarm"] .rt-marker__icon {
+  box-shadow:
+    0 0 0 3px rgba(239, 68, 68, 0.30),
+    0 0 12px rgba(239, 68, 68, 0.55);
+  animation: rt-alarm-halo 1.2s ease-in-out infinite;
+}
+@keyframes rt-alarm-halo {
+  0%, 100% {
+    box-shadow:
+      0 0 0 3px rgba(239, 68, 68, 0.30),
+      0 0 12px rgba(239, 68, 68, 0.55);
+  }
+  50% {
+    box-shadow:
+      0 0 0 7px rgba(239, 68, 68, 0),
+      0 0 16px rgba(239, 68, 68, 0.70);
+  }
+}
+
+/* L5 离线 / stale — 灰度 + 虚线 status ring + 停 pulse */
+.rt-marker--stale,
+.rt-marker[data-status="offline"] {
+  opacity: 0.50;
+  filter: grayscale(0.65);
+}
+.rt-marker[data-status="offline"] .rt-marker__status-ring,
+.rt-marker--stale .rt-marker__status-ring {
+  border-style: dashed;
+  animation: none !important;
+}

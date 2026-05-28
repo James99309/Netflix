@@ -6,6 +6,127 @@
 
 ---
 
+## RTP-IMMERSIVE 实时定位沉浸式重构 (S1-S4.1 完结)
+
+**时间:** 2026-05-28
+**前置:** 阶段 1 完结 (commit Sprint 2C, `SERVER_CHANGELOG(3).md` 中段)
+**实施模式:** subagent-driven (主线 Opus 1M 主持决策+review diff, Sonnet 派单实施; 14 task; 多轮用户反馈调优)
+**spec/plan:** `docs/superpowers/specs/2026-05-28-realtime-positioning-immersive-redesign.md` + `docs/superpowers/plans/2026-05-28-realtime-positioning-immersive-redesign.md`
+
+### A. 目标与原则
+
+把 `/location-map/realtime` 从"顶栏+左列表+地图+右栏+抽屉"分段布局重构为**地图 100% 视口铺底 + 玻璃拟态浮窗叠加 + outdoor↔indoor 影院过渡**的沉浸式形态。三方独立: 大屏 IndoorView / 实时定位 IndoorViewEmbedded / 历史轨迹 HistoryIndoorView 各自演化, 本轮**仅改实时定位**, 大屏完全不动。
+
+### B. 7 浮窗布局体系 (沉浸式分区)
+
+| 区位 | 浮窗 | 默认状态 |
+|---|---|---|
+| 左上 | ModeCapsule (室外/室内 + 区域) | 永久显示 |
+| 右上 | OverviewPanel (mode-aware: outdoor 项目统计 / indoor 区域楼层) | 展开, 折叠记 localStorage |
+| 左中 | DeviceListPanel (320px, 升级版) | outdoor 默认收起 36px 竖条 |
+| 右中 | DeviceDetailDrawer (400px) | 选中跟踪目标时滑入 |
+| 左下 | TrackingChipBar (永久) | 永久 (无跟踪显空提示) |
+| 右下 | MapToolbar (5 icon + zoom) | 永久 |
+| (室内) | IndoorViewEmbedded 浮窗化 | 仅 indoor 模式 |
+
+z-index 体系 (单一来源 `styles/location-map-glass.css`): overview=30, capsule=40, tracking/toolbar=45, list=50, drawer=60, tooltip=80, popover=100.
+
+### C. 新建文件 (6 个)
+
+| 文件 | 责任 |
+|---|---|
+| `frontend/src/styles/location-map-glass.css` | 玻璃拟态 CSS 变量 + `.lmg-panel` 基线 + `.lmg-z-*` z-index 类 |
+| `frontend/src/views/location-map/components/ModeCapsule.vue` | 左上模式胶囊 (替代 ModeSwitcher) |
+| `frontend/src/views/location-map/components/OverviewPanel.vue` | 右上概览 mode-aware (替代 OutdoorStatsPanel) |
+| `frontend/src/views/location-map/components/TrackingChipBar.vue` | 左下跟踪芯片条 |
+| `frontend/src/views/location-map/components/MapToolbar.vue` | 右下地图工具栏 (复位/跟随/图层/测距/全屏 + zoom) |
+| `frontend/src/views/location-map/realtime/cinematicTransition.js` | outdoor↔indoor 过渡 orchestrator (zoom/center/pitch 全不动, 仅 fog+markers fade+mount/unmount) |
+
+### D. 修改文件 (9 个)
+
+| 文件 | 主要改动 |
+|---|---|
+| `LocationMapLayout.vue` | 去面包屑 + import 玻璃主题 css |
+| `RealtimePositioning.vue` | 模板重构沉浸式 + cinematic transition 接入 + indoorContext computed + LocationMapBase 始终 mount + IndoorViewEmbedded 改 overlay + 7 浮窗布局 + 修 `refreshIndoorMarkers` pre-existing bug + 移除 followPrimary auto-pan + 删 smartFollow dead code |
+| `components/LocationMapBase.vue` | 加 `externalIndoorMount` prop (业务接管时 dblclick 只 emit) + expose `setFogOpacity` / `getMapContainer` / `getCachedAreas` / `fitMapToAreas` |
+| `IndoorViewEmbedded.vue` | 主题浅色化 (~45 处 token 深色→`var(--lmg-*)`) + 浮窗化 (`floatingLayout` prop, 三栏拆为左右浮窗+中央 100%) + 退出按钮悬右上 + 入场动画关 |
+| `components/DeviceListPanel.vue` | 分组方式 dropdown (扁平/区域/楼层/类型/系统) + 视图模式 toggle (列表/卡片) + filter chip popover + 收起态 36px 竖条 (≡N+跟踪头像 stack) + 折叠按钮加大 22px 玻璃化 |
+| `components/DeviceDetailDrawer.vue` | 主操作上移 (互斥大按钮"开始跟踪/设为主目标/取消跟踪") + 关键指标分区 + 详细字段折叠 + 多目标 tabs 溢出 `+N ▾` popover + 信号 0-1→dBm 估算 + set-primary emit |
+| `components/DeviceMarkerTooltip.vue` | 富信息化 (类型/状态/位置/电量/信号 mini bar + 主目标 ★ 角标) + 钉位 marker 上方 (取代鼠标跟随) + 96% 不透明 (用户反馈穿透干扰) |
+| `realtime/markerRenderer.css` | 加 `.rt-marker--faded` 过渡 + Marker L1-L5 视觉档 (L2 cyan ring / L3 cyan halo pulse+scale / L4 red halo pulse / L5 灰度+虚线) |
+| `realtime/trailRenderer.js` | 颜色 #3b82f6→`#06b6d4` cyan + 幽灵渐变 (新段 3.3px@0.8 → 旧段 1.5px@0.15) + round 端头 |
+
+### E. 关键技术决策 / 用户反馈调优 (按时间)
+
+1. **沉浸式 + 玻璃 + 影院过渡 + 三方独立 + 范围 C** — brainstorming 收口 7 项决策 (D1-D7)
+2. **面包屑合并入 ModeCapsule** — 去独立 chrome bar
+3. **`make build-fe` prod 容器无效** — memory `feedback_make_deploy_not_build_fe` 沉淀, 全 plan 改用 `make deploy` / `docker compose build --no-cache app`
+4. **影院过渡多轮调优** — 总时长 800→500ms; 退出**不复位**视野; cinematicTransition 移除所有 AMap 操作 (zoom/center/pitch 完全静止); 进入前 preload 默认楼层图片避免 progressive 半图; LocationMapBase 始终 mount, IndoorViewEmbedded 改 overlay 避免重 init "加载中" 提示
+5. **跟踪不动地图** — 移除 SSE auto-pan (followPrimary) + chip 单击不 panTo; 用户主动飞跟随走 MapToolbar 跟随按钮
+6. **幽灵拖尾** — cyan 渐变 + round 端头 + 透视感粗细
+7. **MapToolbar "跟随"** — 单目标 panTo / 多目标 fitAllTracked; "复位" 调 LocationMapBase.fitMapToAreas
+8. **Tooltip 透明度** — 用户反馈 72% 穿透字, 抬到 96% (其他浮窗保 72% 玻璃感, tooltip 单独抬)
+9. **DeviceListPanel 折叠按钮** — 14px → 22px 玻璃化 + 移除 `overflow:hidden` (按钮被裁), z-index 提到 51
+
+### F. Marker 视觉 5 档
+
+| L | 触发 | 视觉 |
+|---|---|---|
+| L1 | online | 基线 |
+| L2 | selected | cyan track-ring (替原蓝) |
+| L3 | isPrimary | cyan halo pulse + icon 1.12x + z=200 |
+| L4 | status=alarm | red halo pulse 在 icon 周围 (status-ring 原 rt-pulse 保留) |
+| L5 | offline/stale | 灰度 65% + opacity 0.5 + 虚线 ring + 停 pulse |
+
+### G. Sprint 进度
+
+| Sprint | 状态 | 备注 |
+|---|---|---|
+| **S1 主题与浮窗壳子** | ✅ | 玻璃 token + ModeCapsule + OverviewPanel + 浮窗化 outdoor |
+| **S2.1 cinematicTransition** | ✅ | orchestrator 模块 |
+| **S2.2 LocationMapBase hooks** | ✅ | setFogOpacity + getMapContainer expose |
+| **S2.3 marker fade class** | ✅ | `.rt-marker--faded` |
+| **S2.4 cinematic 接入** | ✅ | 含 3 轮调优 (时长/不复位/LocationMapBase 始终 mount) |
+| **S2.5 IndoorView 浅色化** | ✅ | ~45 处 token 替换 |
+| **S2.6 IndoorView 浮窗化** | ✅ | floatingLayout prop + 三栏拆浮窗 + indoorContext |
+| **S2.7 FloorRibbon** | ⊘ | 跳过 (indoor-left 浮窗已含楼层) |
+| **S3.1 TrackingChipBar** | ✅ | 含取消 auto-pan + ghost trail + DIAG 诊断+清理 |
+| **S3.2 MapToolbar** | ✅ | 5 icon + zoom + LocationMapBase.fitMapToAreas expose |
+| **S3.3 Tooltip 富化** | ✅ | 钉位 + 96% 不透明 |
+| **S3.4 Drawer 重排** | ✅ | 信息分区 + 主操作上移 + dBm + tabs 溢出 |
+| **S3.5 List 升级** | ✅ | 分组+视图+filter popover+收起 36px |
+| **S4.1 Marker L1-L5** | ✅ | CSS-only (JS 不动) |
+
+### H. 未完成 sprint (后续 ticket)
+
+| Sprint | 内容 |
+|---|---|
+| S4.2 | 性能测试 (backdrop-filter fps 影响) + mobile/<768px 适配评估 |
+| S4.3 | 图层 popover + AMap.MouseTool ruler (S3.2 留的 placeholder) |
+| S4.4 | cleanup 旧文件: `ModeSwitcher.vue` / `OutdoorStatsPanel.vue` / dead `smartFollow` import 已删 / `followPrimary` 函数已删 |
+| S4.5 | 历史轨迹按本 spec 重构 (DeviceListPanel 升级已自动流到历史轨迹, 框架重构需后续 ticket) |
+
+### I. 不做的 (设计划界)
+
+- 大屏 `/indoor-screen` 和 `/overview-screen` 不动 (本 spec §1.3 + 用户原则)
+- 历史轨迹本轮不动 (除 DeviceListPanel 因共享自动流过去)
+- 后端 API 不动 (positionsService / SSE 协议保持)
+- 移动端深度适配 (S4.2 仅评估)
+- 自动 commit / 自动 Playwright 验证 (用户标准规则)
+
+### J. 验证 (deploy 后)
+
+- bundle 含全部 9 个新 class (rt-primary-halo / tracking-bar / map-toolbar / mode-capsule / overview-panel / indoor-floating / realtime__indoor-overlay / dlp-filter-popover / cinematicTransition) ✓
+- 三方独立验证: 大屏 IndoorView-Djal2oUT.css 仍含 `#0a0e1a` 深色 (未被误伤) ✓
+- 用户截图验证: S1.5 / S2.4 / S2.5 / S2.6 / S3.1 / S3.2 / S3.3 / S3.4 / S3.5 / S4.1 各轮 ✓
+- 性能: cinematic transition 顺滑 (用户感官报"流畅"), tracking 时地图静止 (DIAG 拦截器验证, 已清理诊断 patch)
+
+### K. memory 沉淀
+
+- `feedback_make_deploy_not_build_fe` (★★ 新增): prod 容器下 `make build-fe` 无效, 必须 `make deploy` 或 `docker compose build --no-cache`. 含 Vite Rolldown CSS 合并陷阱 (IndoorViewEmbedded CSS 在 `RealtimePositioning-*.css` 不在 `IndoorView-*.css`)
+
+---
+
 ## DDP-S4 设备数据中台 Sprint 4 — B10 参数告警即时触发 (DDP roadmap 完结)
 
 **时间:** 2026-05-27

@@ -1,20 +1,47 @@
 <!--
-  DeviceMarkerTooltip.vue — hover marker 简略 tooltip.
-  spec §3.5: 设备名 + 状态 两行, ~150ms 延迟.
+  DeviceMarkerTooltip.vue — hover marker 富 tooltip (Spec §12)
+  Sprint 3.3 (2026-05-28): 升级 — 钉位 marker 上方, 富信息 (类型/位置/楼层/电量/信号)
 
   Props:
-    device: Object | null    — null 时不显示
-    position: {x:number, y:number}  — 屏幕像素 (相对 viewport), null 时跟随鼠标
+    device: Object | null    (含 _position / _status / battery_percent / signal_strength / product_type_name)
+    pinPosition: { x:number, y:number } | null
+       — marker 在 viewport 的屏幕坐标 (取代旧 mouse-follow position)
+    status: 'online' | 'alarm' | 'offline'
+    isPrimary: boolean
 -->
 <template>
   <transition name="tooltip-fade">
     <div
       v-if="device"
-      class="marker-tooltip"
+      class="marker-tooltip lmg-panel lmg-z-tooltip"
       :style="style"
     >
-      <div class="marker-tooltip__name">{{ device.name }}</div>
-      <div class="marker-tooltip__status" :class="`is-${status}`">{{ statusLabel }}</div>
+      <div class="mt-head">
+        <span class="mt-name">{{ device.name }}</span>
+        <span v-if="isPrimary" class="mt-badge mt-badge--primary">★主目标</span>
+      </div>
+      <div class="mt-row">
+        <span class="mt-key">类型</span>
+        <span class="mt-val">{{ device.product_type_name || '-' }}</span>
+      </div>
+      <div class="mt-row">
+        <span class="mt-key">状态</span>
+        <span :class="`mt-val mt-status mt-status--${status}`">{{ statusLabel }}</span>
+      </div>
+      <div class="mt-row" v-if="device._position">
+        <span class="mt-key">位置</span>
+        <span class="mt-val mt-pos">{{ posText }}</span>
+      </div>
+      <div class="mt-row mt-bars" v-if="device.battery_percent != null || device.signal_strength != null">
+        <div class="mt-bar" v-if="device.battery_percent != null">
+          <span class="mt-bar-lbl">电量 {{ device.battery_percent }}%</span>
+          <div class="mt-bar-track"><div class="mt-bar-fill" :style="{ width: device.battery_percent + '%' }"></div></div>
+        </div>
+        <div class="mt-bar" v-if="device.signal_strength != null">
+          <span class="mt-bar-lbl">信号</span>
+          <div class="mt-bar-track"><div class="mt-bar-fill mt-bar-fill--info" :style="{ width: (device.signal_strength * 100) + '%' }"></div></div>
+        </div>
+      </div>
     </div>
   </transition>
 </template>
@@ -24,42 +51,95 @@ import { computed } from 'vue'
 
 const props = defineProps({
   device: { type: Object, default: null },
-  position: { type: Object, default: null },
+  pinPosition: { type: Object, default: null },
   status: { type: String, default: 'online' },
+  isPrimary: { type: Boolean, default: false },
 })
 
 const STATUS_LABEL = { online: '在线', alarm: '告警', offline: '离线' }
 const statusLabel = computed(() => STATUS_LABEL[props.status] || props.status)
 
 const style = computed(() => {
-  if (!props.position) return {}
+  if (!props.pinPosition) return { display: 'none' }
+  // 钉 marker 上方: marker 高度 ~36px (含 offset), tooltip 在 marker 上方 12px gap
   return {
-    left: `${props.position.x + 12}px`,
-    top: `${props.position.y - 28}px`,
+    left: `${props.pinPosition.x}px`,
+    top: `${props.pinPosition.y - 48}px`,
+    transform: 'translate(-50%, -100%)',
   }
+})
+
+const posText = computed(() => {
+  const p = props.device?._position
+  if (!p) return '-'
+  if (p.mode === 'outdoor' && p.outdoor) {
+    return `${p.outdoor.lng.toFixed(5)}, ${p.outdoor.lat.toFixed(5)}`
+  }
+  if (p.mode === 'indoor' && p.indoor) {
+    const xy = `(${p.indoor.x?.toFixed(1)}, ${p.indoor.y?.toFixed(1)})m`
+    return `${p.indoor.area_name || ''} ${p.indoor.floor_label || ''} ${xy}`.trim()
+  }
+  return '-'
 })
 </script>
 
 <style scoped>
 .marker-tooltip {
   position: fixed;
-  z-index: 1100;
-  background: rgba(17,24,39,0.92);
-  color: #fff;
-  padding: 6px 10px;
-  border-radius: 6px;
+  min-width: 220px;
+  max-width: 280px;
+  padding: 10px 12px;
   font-size: 12px;
+  color: var(--lmg-text-primary);
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-  max-width: 200px;
+  /* 2026-05-28 用户反馈: tooltip 透明度过高让地图文字穿透干扰阅读, 提高到 0.96 接近不透明
+   * 仍保留 backdrop-blur 和细描边, 视觉上跟其他浮窗呼应但信息可读性优先 */
+  background: rgba(255, 255, 255, 0.96) !important;
 }
-.marker-tooltip__name { font-weight: 600; }
-.marker-tooltip__status { margin-top: 2px; opacity: 0.85; }
-.marker-tooltip__status.is-alarm { color: #fca5a5; }
-.marker-tooltip__status.is-offline { color: #9ca3af; }
 
-.tooltip-fade-enter-active, .tooltip-fade-leave-active {
-  transition: opacity 0.12s;
+.mt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(15,23,42,0.06);
+  margin-bottom: 6px;
 }
+.mt-name { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+}
+.mt-badge--primary { background: var(--lmg-accent); color: var(--lmg-text-on-accent); }
+
+.mt-row {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 11px;
+}
+.mt-key { width: 36px; color: var(--lmg-text-muted); flex-shrink: 0; }
+.mt-val { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-pos { font-family: var(--font-mono, monospace); font-size: 11px; }
+
+.mt-status--online  { color: var(--lmg-status-online); }
+.mt-status--alarm   { color: var(--lmg-status-alarm); font-weight: 600; }
+.mt-status--offline { color: var(--lmg-status-offline); }
+
+.mt-bars {
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid rgba(15,23,42,0.06);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.mt-bar { display: flex; flex-direction: column; gap: 2px; }
+.mt-bar-lbl { font-size: 10px; color: var(--lmg-text-muted); }
+.mt-bar-track { height: 4px; background: rgba(15,23,42,0.06); border-radius: 2px; overflow: hidden; }
+.mt-bar-fill { height: 100%; background: var(--lmg-status-online); transition: width 0.2s; }
+.mt-bar-fill--info { background: var(--lmg-accent); }
+
+.tooltip-fade-enter-active, .tooltip-fade-leave-active { transition: opacity 0.15s; }
 .tooltip-fade-enter-from, .tooltip-fade-leave-to { opacity: 0; }
 </style>
