@@ -151,3 +151,12 @@
   border-style: dashed;
   animation: none !important;
 }
+
+/* S4.3 (2026-05-28): 全局关闭 alarm 脉冲动画 (LayerPopover 控) */
+.alarm-pulse-off .rt-marker[data-status="alarm"] .rt-marker__icon {
+  animation: none !important;
+  box-shadow: none !important;
+}
+.alarm-pulse-off .rt-marker__status-ring--alarm {
+  animation: none !important;
+}

@@ -116,8 +116,14 @@
           @reset-view="onResetView"
           @follow-primary="onFollowPrimary"
           @toggle-fullscreen="onToggleFullscreen"
-          @open-layers="() => {}"
-          @open-ruler="() => {}"
+          @open-layers="layerPopoverOpen = !layerPopoverOpen"
+        />
+
+        <!-- S4.3: 图层 popover -->
+        <LayerPopover
+          v-if="layerPopoverOpen"
+          v-model="layerVisibility"
+          @close="layerPopoverOpen = false"
         />
       </template>
     </div>
@@ -145,6 +151,7 @@ import DeviceMarkerTooltip from './components/DeviceMarkerTooltip.vue'
 import OverviewPanel from './components/OverviewPanel.vue'
 import TrackingChipBar from './components/TrackingChipBar.vue'
 import MapToolbar from './components/MapToolbar.vue'
+import LayerPopover from './components/LayerPopover.vue'
 import IndoorViewEmbedded from './IndoorViewEmbedded.vue'
 
 import { createMarkerEl, updateMarkerEl, deriveStatus } from './realtime/markerRenderer'
@@ -168,6 +175,15 @@ const selectedAreaId = ref(null)
 const listCollapsed = ref(false)
 const liveOn = ref(true)
 const currentZoom = ref(null)
+
+// S4.3: 图层 visibility (localStorage 持久化)
+const STORAGE_LAYERS = 'lmg.layers'
+const layerVisibility = ref({ device: true, cluster: true, trail: true, alarmPulse: true })
+try {
+  const _v = localStorage.getItem(STORAGE_LAYERS)
+  if (_v) Object.assign(layerVisibility.value, JSON.parse(_v))
+} catch (_) {}
+const layerPopoverOpen = ref(false)
 
 // Sprint 2: 影院过渡进行中标志, 防止用户连点
 const transitionInFlight = ref(false)
@@ -202,6 +218,34 @@ function toast(msg, ms = 2500) {
   if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => { toastMessage.value = '' }, ms)
 }
+
+// S4.3: 持久化 + 应用 layer visibility (单 watch, deep)
+function applyLayerVisibility() {
+  const v = layerVisibility.value
+  // alarmPulse: toggle class on the map-wrap container
+  const wrap = document.querySelector('.realtime__map-wrap--immersive')
+  if (wrap) wrap.classList.toggle('alarm-pulse-off', !v.alarmPulse)
+  // device marker: toggle each marker el display
+  for (const [, mk] of outdoorMarkers) {
+    const el = mk.getExtData?.()?.el
+    if (el) el.style.display = v.device ? '' : 'none'
+  }
+  // cluster: setMarkers([]) to hide / refreshOutdoorMarkers to rebuild
+  if (!v.cluster) {
+    cluster?.setMarkers([])
+  } else {
+    refreshOutdoorMarkers()
+  }
+  // trail: clear if off
+  if (!v.trail) {
+    trail?.clear?.()
+  }
+}
+
+watch(layerVisibility, (v) => {
+  try { localStorage.setItem(STORAGE_LAYERS, JSON.stringify(v)) } catch (_) {}
+  applyLayerVisibility()
+}, { deep: true })
 
 // ===== Derived =====
 // Sprint 1 修订: mock 模式下设备 ID (101-104) 跟真实 devices 不重合, 合成 ghost device meta
@@ -304,6 +348,8 @@ async function onMapReady(mapInst) {
   mapInst.on('zoomend', () => { currentZoom.value = mapInst.getZoom() })
   mapInst.on('zoomchange', () => { currentZoom.value = mapInst.getZoom() })
   startStream()
+  // S4.3: 应用初始 layer visibility
+  applyLayerVisibility()
 }
 
 // ===== SSE 接入 =====
@@ -622,6 +668,9 @@ function onToggleFullscreen() {
     document.documentElement.requestFullscreen?.()
   }
 }
+
+// S4.3 v5 (2026-05-28): 彻底删除测距功能 (AMap MouseTool/RangingTool 在浅色 3D 底图严重卡顿,
+// 用户决策放弃). MapToolbar 同步删 showRuler/open-ruler/测距 button.
 
 function flyToArea(areaId) {
   const area = areas.value.find(a => a.id === areaId)

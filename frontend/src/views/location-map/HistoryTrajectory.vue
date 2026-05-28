@@ -95,13 +95,11 @@
         :zoom-level="currentZoom"
         :can-follow="canFollowPlayback"
         :show-layers="false"
-        :show-ruler="false"
         :follow-label="'回到当前播放点'"
         @reset-view="onResetView"
         @follow-primary="onFollowPlayback"
         @toggle-fullscreen="onToggleFullscreen"
         @open-layers="() => {}"
-        @open-ruler="() => {}"
       />
 
       <!-- 浮窗 8: 底部全宽 TrajectoryPlayer (HT-S4 才浮窗化, HT-S1 暂时挂这里) -->

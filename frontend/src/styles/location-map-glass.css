@@ -59,6 +59,7 @@
   .lmg-panel--strong { background: rgba(255,255,255,0.95); }
 }
 
+
 /* 浮窗共用过渡 */
 .lmg-panel--slide-enter-active,
 .lmg-panel--slide-leave-active {

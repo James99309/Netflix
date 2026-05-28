@@ -6,6 +6,88 @@
 
 ---
 
+## S4.3 v5 LayerPopover + 测距试错弃用 + MapToolbar 紧凑重排
+
+**时间:** 2026-05-29
+**前置:** HT-IMMERSIVE 完结 (commit b935bd1, 2026-05-28)
+**范围:** 仅实时定位 (RTP-IMMERSIVE S4.3 收尾), 历史轨迹 MapToolbar 同步去 showRuler
+
+### A. LayerPopover (新建) — 图层切换 popover
+
+- `components/LayerPopover.vue` 新建: 4 toggle (设备 marker / 聚合 cluster / 跟踪拖尾 / 告警脉冲动画)
+- localStorage 持久化 `lmg.layers`, 刷新页面恢复
+- 接入 MapToolbar ┃图层 button: `@open-layers="layerPopoverOpen = !layerPopoverOpen"`
+- RealtimePositioning `applyLayerVisibility()` 控:
+  - 设备 marker: `el.style.display = 'none'/''`
+  - cluster: `cluster?.setMarkers([])` / `refreshOutdoorMarkers()` 重建
+  - trail: `trail?.clear?.()`
+  - alarmPulse: `.realtime__map-wrap--immersive` toggle `.alarm-pulse-off` class
+- `markerRenderer.css` 加 `.alarm-pulse-off .rt-marker[data-status="alarm"] .rt-marker__icon { animation:none; box-shadow:none }` 等 2 条
+
+### B. 测距试错弃用 (v1→v5 4 轮迭代)
+
+| 轮次 | 实现 | 失败原因 |
+|---|---|---|
+| v1 (subagent 实施) | AMap.MouseTool.rule() + draw 事件清状态 | 点击落点后线没跟鼠标 + 距离不显示 |
+| v2 (诊断) | 加显式 strokeColor cyan 防浅底看不清 | 仍无效 |
+| v3 (换 RangingTool) | AMap.RangingTool.turnOn() + end 事件 + 浮窗加 .ruler-active 关 backdrop-filter | 卡顿 + 删除后再启失败 (老实例累积) |
+| v4 (单实例复用) | MouseTool 单实例 + close(true) 清残留 + cleanup helper | 仍卡顿 + 残留 |
+| v5 (**用户决策放弃**) | 彻底删除测距功能 | AMap MouseTool/RangingTool 在浅色 3D 底图固有性能问题, 投入产出比低 |
+
+**清理范围**:
+- `MapToolbar.vue` 删 `showRuler` prop + `open-ruler` emit + 测距 button
+- `RealtimePositioning.vue` 删 `rulerTool/rulerActive/_ensureRulerTool/_setRulerActiveClass/onToggleRuler` + onUnmounted ruler 清理
+- `HistoryTrajectory.vue` 删 `:show-ruler="false"` + `@open-ruler="() => {}"`
+- `location-map-glass.css` 删 `.ruler-active .lmg-panel { backdrop-filter: none }` 全局 override
+
+### C. MapToolbar 紧凑重排
+
+- 用户反馈"重排不要把文字删了, 紧凑一下"
+- 试错过程: 先 icon-only (用户否决) → 回归 icon+文字 + 紧凑 padding/gap/font
+- 当前布局: `[⟲ 复位] [⌖ 跟随] [┃ 图层] │ [⛶ 全屏] │ 17x`
+  - padding: 6-10px → 4-8px
+  - gap: 4px → 3px
+  - icon size: 14px → 13px
+  - 加分组 divider (视图组 / 系统组)
+  - zoom 数字保留, border-left 跟 divider 视觉一致
+
+### D. 影响文件 (6 个)
+
+| 文件 | 改动 |
+|---|---|
+| `components/LayerPopover.vue` (新建) | popover + 4 toggle + localStorage |
+| `components/MapToolbar.vue` | 删测距 button/showRuler prop/open-ruler emit + 紧凑文字布局 + 分组 divider |
+| `RealtimePositioning.vue` | 加 layerVisibility/layerPopoverOpen state + applyLayerVisibility + LayerPopover mount; 删 ruler 全部代码 |
+| `HistoryTrajectory.vue` | 删 :show-ruler + @open-ruler |
+| `styles/location-map-glass.css` | 删 .ruler-active 全局 override (跟 ruler 一起删) |
+| `realtime/markerRenderer.css` | 末尾加 .alarm-pulse-off 2 rule (LayerPopover 控告警脉冲动画) |
+
+### E. 验证 (deploy 后)
+
+- bundle hash 切到 `index-CdDpBusL.js` ✓
+- container chunks 含: `layer-popover` (RealtimePositioning-dWzjvJ-Y.css) / `map-toolbar` + `mt-lbl` (markerRenderer-F2n-J1C0.css) / `alarm-pulse-off` (markerRenderer-F2n-J1C0.css) ✓
+- 实时定位 MapToolbar: 4 button (复位/跟随/图层/全屏) + 17x zoom, 紧凑 ✓
+- 历史轨迹 MapToolbar: 3 button (复位/跟随/全屏, 无图层), 同样紧凑 ✓
+- 测距彻底删, 无残留代码
+
+### F. memory 沉淀
+
+(无 — AMap 测距投入产出比低的教训不写 memory, 跟 location-map 后端引擎/项目业务无关联)
+
+### G. 累计提交链
+
+```
+73d6780 refactor(ddp-s3): SSE 总线统一
+8d7c6e3 refactor(ddp-s4): B10 参数告警即时触发
+867402b feat(realtime-positioning): 沉浸式重构 S1-S4.1
+b935bd1 feat(history-trajectory): 沉浸式重构 HT-S1-S4.3 + RTP-S4.4 cleanup
+(本 commit) feat(realtime-positioning): S4.3 LayerPopover + 测距弃用 + MapToolbar 紧凑重排
+```
+
+至此 RTP-IMMERSIVE 全部 S1-S4.x 已完结 (S4.2 性能测试用户自测后再决定是否优化, deferred).
+
+---
+
 ## HT-IMMERSIVE 历史轨迹沉浸式重构 + RTP-S4.4 cleanup 打包
 
 **时间:** 2026-05-28
