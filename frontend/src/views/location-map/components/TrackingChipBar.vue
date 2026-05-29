@@ -28,7 +28,7 @@
         class="tb-chip"
         :class="[
           { 'is-primary': c.isPrimary },
-          `is-${c.status || 'online'}`,
+          `is-${effectiveStatus(c)}`,
           `is-kind-${c.kind}`,
         ]"
         :title="`单击设为主目标, Ctrl+单击取消跟踪`"
@@ -36,7 +36,7 @@
         @click.stop="onChipClick($event, c)"
         @contextmenu.prevent="onChipContext($event, c)"
       >
-        <span class="tb-chip-dot" :class="`is-${c.status || 'online'}`"></span>
+        <span class="tb-chip-dot" :class="`is-${effectiveStatus(c)}`"></span>
         <span class="tb-chip-icon">{{ c.kind === 'person' ? '👤' : '📻' }}</span>
         <span class="tb-chip-name">{{ c.name }}</span>
         <span v-if="c.badge" class="tb-chip-badge">{{ c.badge }}</span>
@@ -50,13 +50,21 @@
 </template>
 
 <script setup>
-defineProps({
+const props = defineProps({
   chips: { type: Array, default: () => [] },
   // MAX_TRACKED 显示用 (跟 store 一致)
   MAX_TRACKED: { type: Number, default: 5 },
+  // T9: 当 true 时将 alarm 状态视为 online, 隐藏告警样式 (RealtimePositioning 用)
+  suppressAlarmStyle: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['set-primary', 'untrack'])
+
+function effectiveStatus(c) {
+  const s = c.status || 'online'
+  if (props.suppressAlarmStyle && s === 'alarm') return 'online'
+  return s
+}
 
 function onChipClick(ev, c) {
   if (ev.ctrlKey || ev.metaKey) {

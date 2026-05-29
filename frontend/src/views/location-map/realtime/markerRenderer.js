@@ -53,13 +53,15 @@ function _iconAssetHtml(iconAsset, size) {
  * @param {boolean} opts.isPrimary          - 是否 primary follow
  * @param {boolean} opts.stale              - 是否 stale (心跳超时)
  * @param {number}  [opts.iconSize=18]      - 图标区域边长 px
+ * @param {boolean} [opts.suppressAlarm=false] - T9: 当 true 时将 alarm 状态视为 online (RealtimePositioning 用)
  * @returns {HTMLDivElement}
  */
-export function createMarkerEl({ device, status, selected, isPrimary, stale, iconSize = 18 }) {
+export function createMarkerEl({ device, status, selected, isPrimary, stale, iconSize = 18, suppressAlarm = false }) {
+  const visualStatus = (suppressAlarm && status === 'alarm') ? 'online' : status
   const root = document.createElement('div')
   root.className = 'rt-marker'
   root.dataset.deviceId = String(device.device_id)
-  root.dataset.status = status
+  root.dataset.status = visualStatus
   if (selected) root.classList.add('rt-marker--selected')
   if (isPrimary) root.classList.add('rt-marker--primary')
   if (stale) root.classList.add('rt-marker--stale')
@@ -68,7 +70,7 @@ export function createMarkerEl({ device, status, selected, isPrimary, stale, ico
   // CSS 在 RealtimePositioning.vue 内统一定义 (style not scoped 部分, 见 Task 11)
   root.innerHTML = `
     <div class="rt-marker__track-ring"></div>
-    <div class="rt-marker__status-ring rt-marker__status-ring--${status}"></div>
+    <div class="rt-marker__status-ring rt-marker__status-ring--${visualStatus}"></div>
     <div class="rt-marker__icon">${_iconAssetHtml(device.icon_asset, iconSize)}</div>
   `
   return root
@@ -76,16 +78,18 @@ export function createMarkerEl({ device, status, selected, isPrimary, stale, ico
 
 /**
  * 增量更新已有 marker 的状态 (避免重建 DOM).
+ * @param {boolean} [suppressAlarm=false] - T9: 当 true 时将 alarm 状态视为 online (RealtimePositioning 用)
  */
-export function updateMarkerEl(el, { status, selected, isPrimary, stale }) {
+export function updateMarkerEl(el, { status, selected, isPrimary, stale, suppressAlarm = false }) {
   if (!el) return
-  el.dataset.status = status
+  const visualStatus = (suppressAlarm && status === 'alarm') ? 'online' : status
+  el.dataset.status = visualStatus
   el.classList.toggle('rt-marker--selected', !!selected)
   el.classList.toggle('rt-marker--primary', !!isPrimary)
   el.classList.toggle('rt-marker--stale', !!stale)
   const ring = el.querySelector('.rt-marker__status-ring')
   if (ring) {
-    ring.className = `rt-marker__status-ring rt-marker__status-ring--${status}`
+    ring.className = `rt-marker__status-ring rt-marker__status-ring--${visualStatus}`
   }
 }
 

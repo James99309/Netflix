@@ -36,7 +36,7 @@
       </div>
       <div class="mt-row">
         <span class="mt-key">状态</span>
-        <span :class="`mt-val mt-status mt-status--${status}`">{{ statusLabel }}</span>
+        <span :class="`mt-val mt-status mt-status--${effectiveStatus}`">{{ effectiveStatusLabel }}</span>
       </div>
       <div class="mt-row" v-if="device._position">
         <span class="mt-key">位置</span>
@@ -66,10 +66,14 @@ const props = defineProps({
   isPrimary: { type: Boolean, default: false },
   // S2 T10: 反查 device 绑定的人员 (一人多绑时取第一个), 用于 tooltip 顶部显示
   boundPersonnel: { type: Object, default: null },
+  // T9: 当 true 时将 alarm 状态视为 online, 隐藏告警高亮样式 (RealtimePositioning 用)
+  hideAlarm: { type: Boolean, default: false },
 })
 
 const STATUS_LABEL = { online: '在线', alarm: '告警', offline: '离线' }
-const statusLabel = computed(() => STATUS_LABEL[props.status] || props.status)
+// T9: hideAlarm 时将 alarm 降级为 online (视觉静默)
+const effectiveStatus = computed(() => (props.hideAlarm && props.status === 'alarm') ? 'online' : props.status)
+const effectiveStatusLabel = computed(() => STATUS_LABEL[effectiveStatus.value] || effectiveStatus.value)
 
 const style = computed(() => {
   if (!props.pinPosition) return { display: 'none' }
