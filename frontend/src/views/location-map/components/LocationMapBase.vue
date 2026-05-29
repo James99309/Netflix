@@ -59,6 +59,8 @@ const props = defineProps({
   // Sprint 2 (2026-05-28): 业务层 (RealtimePositioning) 自己用 cinematicTransition + IndoorViewEmbedded 接管 indoor 模式时设 true.
   // 设 true 时 dblclick polygon 只 emit area:dblclick, 不做内部 setZoomAndCenter + enterIndoor (避免飞入动画 + AMap 加载提示).
   externalIndoorMount: { type: Boolean, default: false },
+  // RTP 定位分布 (2026-05-29): true 时区域 polygon + 标签不显示 alarm_severity 视觉, 统一按 normal 渲染
+  suppressAlarm: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['area:dblclick', 'indoor:enter', 'indoor:exit', 'floor:change', 'floor:resize', 'map:ready'])
@@ -472,7 +474,8 @@ function drawAreas(fit = false) {
 
   for (const a of areas.value) {
     if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
-    const style = SEVERITY_STYLE[a.alarm_severity] || SEVERITY_STYLE.normal
+    const effSeverity = props.suppressAlarm ? 'normal' : a.alarm_severity
+    const style = SEVERITY_STYLE[effSeverity] || SEVERITY_STYLE.normal
     const poly = new window.AMap.Polygon({
       path: a.boundary_polygon,
       strokeColor: style.strokeColor,
@@ -494,7 +497,7 @@ function drawAreas(fit = false) {
     polygons.push(poly)
 
     if (a.center_lng != null && a.center_lat != null) {
-      const sevLabel = a.alarm_severity === 'normal'
+      const sevLabel = (props.suppressAlarm || a.alarm_severity === 'normal')
         ? ''
         : `<span class="sev-dot ${a.alarm_severity}"></span>`
       const mk = new window.AMap.Marker({

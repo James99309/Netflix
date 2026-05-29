@@ -33,8 +33,10 @@
         <line v-if="hover" :x1="hover.x" :x2="hover.x" y1="0" y2="30" stroke="#06b6d4" stroke-width="0.5" stroke-dasharray="2,2" opacity="0.4" />
         <circle v-if="hover" :cx="hover.x" :cy="hover.y" r="1.6" fill="#06b6d4" />
       </svg>
-      <div v-if="hover" class="psl-tip">{{ hover.label }}</div>
     </template>
+    <Teleport to="body">
+      <div v-if="hover" class="psl-tip" :style="hover.tipStyle">{{ hover.label }}</div>
+    </Teleport>
   </div>
 </template>
 
@@ -103,10 +105,20 @@ function onMove(ev) {
     const d = Math.abs(p.x - xV)
     if (d < minD) { minD = d; nearest = p }
   }
+  // tooltip 用 Teleport 挂 body + fixed: 完全跳出 overflow 容器, 永远最上层
+  // 把 svg viewBox 坐标 (nearest.x/y, viewBox 是 100×30) 转成 viewport 像素
+  const screenX = svgRect.left + (nearest.x / 100) * svgRect.width
+  const screenY = svgRect.top + (nearest.y / 30) * svgRect.height
   hover.value = {
     x: nearest.x,
     y: nearest.y,
     label: `${relativeTime(nearest.raw.ts)} · ${nearest.raw.online} 人`,
+    tipStyle: {
+      position: 'fixed',
+      left: `${screenX}px`,
+      top: `${screenY - 28}px`,
+      transform: 'translateX(-50%)',
+    },
   }
 }
 
@@ -124,17 +136,19 @@ function onLeave() {
   color: var(--lmg-text-muted); font-size: 10px;
   font-style: italic;
 }
+/* tooltip teleport 到 body, fixed 定位 + 样式由下方 unscoped 块控制 */
+</style>
+
+<style>
+/* Teleport 到 body → 必须 unscoped 才作用. fixed 位置由 inline style 控制 */
 .psl-tip {
-  position: absolute;
-  top: -22px;
-  right: 0;
-  background: rgba(15,23,42,0.92);
+  background: rgba(15, 23, 42, 0.92);
   color: #fff;
   font-size: 11px;
   padding: 3px 7px;
   border-radius: 4px;
   pointer-events: none;
   white-space: nowrap;
-  z-index: 5;
+  z-index: 99999;
 }
 </style>

@@ -25,6 +25,7 @@
         :project-id="projectId"
         :read-only="false"
         :external-indoor-mount="true"
+        :suppress-alarm="true"
         @area:dblclick="onAreaDblclick"
         @indoor:enter="onIndoorEnter"
         @indoor:exit="onIndoorExit"

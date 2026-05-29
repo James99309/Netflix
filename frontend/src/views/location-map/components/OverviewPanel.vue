@@ -9,16 +9,22 @@
     fly-to-area (area_id)   仅 area_id != null 时触发
 -->
 <template>
-  <div class="overview-panel lmg-panel lmg-z-overview">
-    <header class="ov-head">
+  <div class="overview-panel lmg-panel lmg-z-overview" :class="{ 'is-collapsed': collapsed }">
+    <header class="ov-head" @click="toggle">
       <span class="ov-head-title">定位分布</span>
-      <span class="ov-live" :class="{ 'is-live': live }">
+      <span v-if="collapsed" class="ov-head-inline">
+        <span class="ov-head-num is-online">{{ presence?.overview?.online ?? '-' }}</span><span class="ov-head-lbl">在线</span>
+        <span class="ov-head-sep">·</span>
+        <span class="ov-head-num is-offline">{{ presence?.overview?.offline ?? '-' }}</span><span class="ov-head-lbl">离线</span>
+      </span>
+      <span v-else class="ov-live" :class="{ 'is-live': live }">
         <span class="ov-live-dot"></span>
         <span class="ov-live-text">{{ live ? '1Hz live' : '已断开' }}</span>
       </span>
+      <span class="ov-chev">{{ collapsed ? '▼' : '▲' }}</span>
     </header>
 
-    <div class="ov-body">
+    <div v-if="!collapsed" class="ov-body">
       <!-- 顶部 2 大指标: 在线 / 离线 -->
       <div class="ov-overview">
         <div class="ov-cell is-online">
@@ -58,6 +64,7 @@
 </template>
 
 <script setup>
+import { ref, onMounted } from 'vue'
 import PresenceSparkline from './PresenceSparkline.vue'
 
 defineProps({
@@ -66,6 +73,20 @@ defineProps({
 })
 
 defineEmits(['fly-to-area'])
+
+const STORAGE_KEY = 'lmg.overview.collapsed'
+const collapsed = ref(false)
+
+onMounted(() => {
+  try {
+    if (localStorage.getItem(STORAGE_KEY) === '1') collapsed.value = true
+  } catch (_) {}
+})
+
+function toggle() {
+  collapsed.value = !collapsed.value
+  try { localStorage.setItem(STORAGE_KEY, collapsed.value ? '1' : '0') } catch (_) {}
+}
 </script>
 
 <style scoped>
@@ -73,27 +94,58 @@ defineEmits(['fly-to-area'])
   position: absolute;
   top: 16px;
   right: 16px;
-  width: 280px;
+  width: 300px;
   font-size: 12px;
   color: var(--lmg-text-primary);
-  overflow: hidden;
+  overflow: visible;
 }
+
+/* 收起态: 整个 panel 仅 head, 40px 高与其他顶部浮窗一致 */
+.overview-panel.is-collapsed { height: 40px; }
 
 .ov-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 10px 14px;
   user-select: none;
+  cursor: pointer;
   border-bottom: 1px solid rgba(0,0,0,0.06);
   height: 40px;
   box-sizing: border-box;
 }
-.ov-head-title { flex: 1; font-weight: 600; }
+.overview-panel.is-collapsed .ov-head { border-bottom: 0; }
+.ov-head-title { font-weight: 600; flex-shrink: 0; }
+
+/* 收起态 inline 在线/离线 简略 */
+.ov-head-inline {
+  flex: 1;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--lmg-text-secondary);
+  justify-content: flex-end;
+  margin-right: 4px;
+}
+.ov-head-num { font-weight: 700; font-size: 14px; line-height: 1; }
+.ov-head-num.is-online  { color: #047857; }
+.ov-head-num.is-offline { color: #4b5563; }
+.ov-head-lbl { font-size: 11px; opacity: 0.7; margin-left: 1px; }
+.ov-head-sep { color: var(--lmg-text-muted); margin: 0 2px; }
+
+.ov-chev {
+  color: var(--lmg-text-muted);
+  font-size: 9px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.ov-head-inline + .ov-chev { margin-left: 0; }
 
 .ov-live {
   display: inline-flex; align-items: center; gap: 4px;
   color: var(--lmg-text-muted);
+  margin-left: auto;
 }
 .ov-live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--lmg-text-muted); }
 .ov-live.is-live .ov-live-dot {
@@ -136,13 +188,11 @@ defineEmits(['fly-to-area'])
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: calc(100vh - 320px);
-  overflow-y: auto;
 }
 .ov-list-row {
   display: grid;
-  grid-template-columns: 124px 1fr;
-  gap: 10px;
+  grid-template-columns: 84px 1fr;
+  gap: 8px;
   padding: 8px 6px;
   align-items: center;
   border-radius: 6px;
@@ -163,7 +213,7 @@ defineEmits(['fly-to-area'])
 .ov-row-count { font-size: 18px; font-weight: 600; line-height: 1.1; }
 .ov-row-count-unit { font-size: 11px; color: var(--lmg-text-muted); margin-left: 2px; font-weight: 400; }
 
-.ov-row-right { height: 36px; position: relative; }
+.ov-row-right { height: 44px; position: relative; }
 
 .ov-empty { padding: 16px; color: var(--lmg-text-muted); text-align: center; font-size: 11px; }
 </style>
