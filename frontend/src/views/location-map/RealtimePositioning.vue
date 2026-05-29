@@ -62,6 +62,7 @@
           v-if="mode === 'outdoor'"
           :chips="trackedChips"
           :max-tracked="tracking.MAX_TRACKED"
+          :suppress-alarm-style="true"
           @set-primary="onSetPrimaryKey"
           @untrack="onUntrackKey"
         />
@@ -78,11 +79,9 @@
           @open-layers="layerPopoverOpen = !layerPopoverOpen"
         />
 
-        <!-- 浮窗 2: 概览 — 始终可见 (mode-aware) -->
+        <!-- 浮窗 2: 概览 — 始终可见 (T10: presence-driven) -->
         <OverviewPanel
-          :mode="mode"
-          :outdoor-stats="projectStats"
-          :indoor-context="indoorContext"
+          :presence="presence"
           :live="liveOn"
           @fly-to-area="flyToArea"
         />
@@ -129,6 +128,7 @@
           :status="hoverDevice?._status || 'online'"
           :is-primary="hoverDevice && tracking.isPrimary(hoverDevice.device_id)"
           :bound-personnel="hoverDevice ? personnelByDeviceId[hoverDevice.device_id] : null"
+          :hide-alarm="true"
         />
 
         <!-- S4.3: 图层 popover (anchor: 顶栏下方 right:16) -->
@@ -208,7 +208,7 @@ const baseRef = ref(null)
 const map = ref(null)
 const devices = ref([])
 const positions = ref({})
-const projectStats = ref(null)
+const presence = ref(null)
 const areas = ref([])
 const productTypes = ref([])
 const systems = ref([])
@@ -413,11 +413,11 @@ async function loadInitial() {
   } catch (e) {
     console.error('[RealtimePositioning] snapshot failed', e)
   }
-  // 室外统计
+  // 定位分布 presence
   try {
-    projectStats.value = await positionsService.getProjectStats(projectId.value)
+    presence.value = await positionsService.getProjectPresence(projectId.value)
   } catch (e) {
-    console.error('[RealtimePositioning] stats failed', e)
+    console.error('[RealtimePositioning] presence failed', e)
   }
   // RTP-PL S1: 加载人员 + 部门 (失败不阻塞主流程)
   try {
@@ -507,7 +507,7 @@ function refreshOutdoorMarkers() {
 
     let mk = outdoorMarkers.get(d.device_id)
     if (!mk) {
-      const el = createMarkerEl({ device: d, status, selected, isPrimary, stale })
+      const el = createMarkerEl({ device: d, status, selected, isPrimary, stale, suppressAlarm: true })
       el.addEventListener('click', () => selectDevice(d.device_id, { addToTrack: true }))
       el.addEventListener('mouseenter', () => {
         hoverDevice.value = d
@@ -538,7 +538,7 @@ function refreshOutdoorMarkers() {
     } else {
       mk.setPosition([pos.outdoor.lng, pos.outdoor.lat])
       const ext = mk.getExtData()
-      updateMarkerEl(ext.el, { status, selected, isPrimary, stale })
+      updateMarkerEl(ext.el, { status, selected, isPrimary, stale, suppressAlarm: true })
       mk.setExtData({ ...ext, status })
       mk.setzIndex?.(selected ? 200 : 100)
     }
@@ -932,7 +932,7 @@ let statsTimer = null
 function startStatsRefresh() {
   statsTimer = setInterval(async () => {
     if (mode.value !== 'outdoor') return
-    try { projectStats.value = await positionsService.getProjectStats(projectId.value) } catch {}
+    try { presence.value = await positionsService.getProjectPresence(projectId.value) } catch {}
   }, 10000)
 }
 
