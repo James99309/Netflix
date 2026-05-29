@@ -92,6 +92,11 @@ def _auto_migrate():
             db.session.execute(text('ALTER TABLE areas ADD COLUMN scale FLOAT'))
             db.session.commit()
 
+    # RTP 定位分布 (2026-05-29): area presence snapshots
+    if not insp.has_table('area_presence_snapshots'):
+        from app.models.area_presence_snapshot import AreaPresenceSnapshot
+        AreaPresenceSnapshot.__table__.create(db.engine)
+
     # ProductType: create table if missing
     if not insp.has_table('product_types'):
         ProductType.__table__.create(db.engine)

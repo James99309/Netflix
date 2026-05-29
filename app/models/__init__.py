@@ -31,6 +31,7 @@ from app.models.building_marker import BuildingMarker
 from app.models.channel_machine_health import ChannelMachineHealthEvent  # Sprint F2 (2026-05-21)
 from app.models.health import HealthRuleSet, HealthScoreHistory, DeviceTelemetryTs  # Sprint 1
 from app.models.alarm_noise import AlarmNoiseRule, AlarmMaintenanceWindow  # G-031
+from app.models.area_presence_snapshot import AreaPresenceSnapshot  # RTP 定位分布 (2026-05-29)
 
 __all__ = [
     "Area", "Floor", "WorkUnit", "Project", "System", "Department",
@@ -50,4 +51,5 @@ __all__ = [
     "Role", "Permission", "RolePermission", "UserRole",
     "IconCategory", "IconAsset", "BuildingMarker",
     "AlarmNoiseRule", "AlarmMaintenanceWindow",
+    "AreaPresenceSnapshot",
 ]
