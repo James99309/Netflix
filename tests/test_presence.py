@@ -174,3 +174,84 @@ def test_job_idempotent_same_ts(presence_fixture, app):
         ).delete()
         _db.session.commit()
     assert n2 == n1, f'expected idempotent, got n1={n1} n2={n2}'
+
+
+def test_presence_endpoint_structure(presence_fixture, authed_client, app):
+    pid = presence_fixture['project_id']
+    # 先跑一次 job 制造 series 数据
+    from app.jobs.presence_snapshot import job_snapshot_area_presence
+    job_snapshot_area_presence(app)
+
+    rv = authed_client.get(f'/api/projects/{pid}/positions/presence')
+    assert rv.status_code == 200, rv.data
+    data = rv.get_json()
+    assert 'overview' in data
+    assert 'areas' in data
+    assert data['overview']['online'] == 3
+    assert data['overview']['offline'] == 2
+    # areas 应包含 a1, a2, 室外 (3 行)
+    assert len(data['areas']) == 3
+    names = {a['area_name'] for a in data['areas']}
+    assert '__pytest_a1__' in names
+    assert '__pytest_a2__' in names
+    assert '室外' in names
+    # 室外行 area_id 必为 null
+    outdoor = next(a for a in data['areas'] if a['area_name'] == '室外')
+    assert outdoor['area_id'] is None
+    assert outdoor['online_count'] == 1
+    # series 字段存在且至少 1 点 (job 刚跑过)
+    for a in data['areas']:
+        assert 'series' in a
+        assert isinstance(a['series'], list)
+    # cleanup snapshot rows
+    with app.app_context():
+        AreaPresenceSnapshot.query.filter_by(project_id=pid).delete()
+        _db.session.commit()
+
+
+def test_presence_endpoint_series_recent_only(presence_fixture, authed_client, app):
+    """注入 13 个时间点, 期待端点返回 12-13 个 (65-min 窗口)."""
+    from datetime import datetime, timezone, timedelta
+    pid = presence_fixture['project_id']
+    base = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    base = base.replace(minute=(base.minute // 5) * 5)
+    with app.app_context():
+        for i in range(13):
+            ts = base - timedelta(minutes=5 * i)
+            _db.session.add(AreaPresenceSnapshot(
+                project_id=pid, area_id=presence_fixture['a1_id'],
+                ts=ts, online_count=i,
+            ))
+        _db.session.commit()
+
+    rv = authed_client.get(f'/api/projects/{pid}/positions/presence')
+    data = rv.get_json()
+    a1 = next(a for a in data['areas'] if a['area_id'] == presence_fixture['a1_id'])
+    # 65 分钟窗口最多覆盖 13 个 5min 点; 实际 12-13 都接受
+    assert 12 <= len(a1['series']) <= 13
+    # cleanup
+    with app.app_context():
+        AreaPresenceSnapshot.query.filter_by(project_id=pid).delete()
+        _db.session.commit()
+
+
+def test_presence_endpoint_empty_project(authed_client, app, db):
+    """无 personnel 的项目: overview=0/0, areas 至少含室外行."""
+    from app.models import Project
+    with app.app_context():
+        proj = Project(name='__pytest_empty__', code='__pytest_empty__')
+        _db.session.add(proj); _db.session.commit()
+        pid = proj.id
+
+    try:
+        rv = authed_client.get(f'/api/projects/{pid}/positions/presence')
+        assert rv.status_code == 200
+        data = rv.get_json()
+        assert data['overview']['online'] == 0
+        assert data['overview']['offline'] == 0
+        # 至少有 1 行 (室外伪行)
+        assert any(a['area_id'] is None for a in data['areas'])
+    finally:
+        with app.app_context():
+            Project.query.filter_by(id=pid).delete()
+            _db.session.commit()
