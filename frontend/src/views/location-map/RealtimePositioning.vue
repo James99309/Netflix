@@ -60,11 +60,10 @@
         <!-- 浮窗 6: 跟踪芯片条 — outdoor 才显示 -->
         <TrackingChipBar
           v-if="mode === 'outdoor'"
-          :devices="trackedDevices"
-          :primary-id="tracking.primaryId"
-          @set-primary="onSetPrimary"
-          @untrack="onUntrack"
-          @open-list="onOpenList"
+          :chips="trackedChips"
+          :max-tracked="tracking.MAX_TRACKED"
+          @set-primary="onSetPrimaryKey"
+          @untrack="onUntrackKey"
         />
 
         <!-- 浮窗 7: 地图工具栏 — outdoor 才显示 -->
@@ -97,24 +96,31 @@
           :devices="allDevices"
           :departments="departments"
           :positions="positions"
-          @click-row="onClickRow"
+          :tracked-keys="tracking.trackedKeysSet"
+          :favorite-keys="favorites.keys"
+          @locate="locateEntity"
+          @track-toggle="onTrackToggle"
+          @open-detail="onOpenDetail"
           @hover-row="onHoverRow"
           class="realtime__list lmg-z-list"
         />
 
-        <!-- 右侧详情抽屉 (S3 升级; S1 沿用旧 DeviceDetailDrawer) -->
-        <DeviceDetailDrawer
+        <!-- RTP-PL S2 T8: 新 PersonnelDetailDrawer 替换旧 DeviceDetailDrawer (HistoryTrajectory 仍用旧的) -->
+        <PersonnelDetailDrawer
           v-model:open="drawerOpen"
-          :devices="trackedDevices"
-          v-model:active-id="drawerActiveId"
-          :mode="mode"
-          @set-primary="onSetPrimary"
-          @track="onTrack"
-          @untrack="onUntrack"
-          @jump-history="onJumpHistory"
-          @jump-floor="onJumpFloor"
+          :active-key="drawerActiveKey"
+          :personnel="personnel"
+          :devices="allDevices"
+          :positions="positions"
+          :tracking="tracking"
+          :favorites="favorites"
+          @track-toggle="onTrackToggle"
+          @favorite-toggle="onFavoriteToggle"
+          @locate="locateEntity"
+          @jump-history="onJumpHistoryFromKey"
           @open-device="onOpenDeviceCenter"
           class="realtime__drawer lmg-z-drawer"
+          :style="{ top: drawerTop + 'px' }"
         />
 
         <DeviceMarkerTooltip
@@ -122,6 +128,7 @@
           :pin-position="hoverPosition"
           :status="hoverDevice?._status || 'online'"
           :is-primary="hoverDevice && tracking.isPrimary(hoverDevice.device_id)"
+          :bound-personnel="hoverDevice ? personnelByDeviceId[hoverDevice.device_id] : null"
         />
 
         <!-- S4.3: 图层 popover (anchor: 顶栏下方 right:16) -->
@@ -144,6 +151,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectStore } from '../../stores/project'
 import { useTrackingStore } from '../../stores/tracking'
+import { useFavoritesStore } from '../../stores/favorites'
 import { positionsService } from '../../services/positions'
 import { getMockDeviceMeta } from '../../services/positions/mock'
 import { api } from '../../api'
@@ -151,7 +159,7 @@ import { api } from '../../api'
 import LocationMapBase from './components/LocationMapBase.vue'
 import ModeCapsule from './components/ModeCapsule.vue'
 import PersonnelListPanel from './components/PersonnelListPanel.vue'
-import DeviceDetailDrawer from './components/DeviceDetailDrawer.vue'
+import PersonnelDetailDrawer from './components/PersonnelDetailDrawer.vue'
 import DeviceMarkerTooltip from './components/DeviceMarkerTooltip.vue'
 import OverviewPanel from './components/OverviewPanel.vue'
 import TrackingChipBar from './components/TrackingChipBar.vue'
@@ -163,12 +171,14 @@ import { createMarkerEl, updateMarkerEl, deriveStatus } from './realtime/markerR
 import { createCluster } from './realtime/markerCluster'
 import { createTrailManager } from './realtime/trailRenderer'
 import { enterIndoorWithTransition, exitIndoorWithTransition } from './realtime/cinematicTransition'
+import { locateEntity as _locateEntityHelper } from './realtime/locateEntity'
 
 // ===== 路由 / store =====
 const route = useRoute()
 const router = useRouter()
 const projectStore = useProjectStore()
 const tracking = useTrackingStore()
+const favorites = useFavoritesStore()
 
 const projectId = computed(() =>
   Number(route.query.project_id) || projectStore.currentProjectId || null
@@ -216,6 +226,10 @@ let sseHandle = null
 // ===== 详情抽屉 / hover =====
 const drawerOpen = ref(false)
 const drawerActiveId = ref(null)
+// RTP-PL S2 T8: 复合 key (person:N / device:N) 给 PersonnelDetailDrawer
+const drawerActiveKey = ref(null)
+// T8.1: 详情卡 top 跟随点击 button (默认 72 = 顶栏避让), onOpenDetail 时动态算
+const drawerTop = ref(72)
 const hoverDevice = ref(null)
 const hoverPosition = ref(null)
 
@@ -268,10 +282,24 @@ const ghostDevices = computed(() => {
 
 const allDevices = computed(() => [...devices.value, ...ghostDevices.value])
 
+// S2 T10: device_id → personnel 反查 map (用于 DeviceMarkerTooltip hover 时显示关联人员)
+const personnelByDeviceId = computed(() => {
+  const m = {}
+  for (const p of personnel.value) {
+    for (const b of (p.active_bindings || [])) {
+      if (b.device_id != null && !m[b.device_id]) m[b.device_id] = p
+    }
+  }
+  return m
+})
+
 const enrichedDevices = computed(() => allDevices.value.map(d => {
-  const pos = positions.value[d.device_id] || null
+  // S2 fix: 真实 Device.to_dict 用 id 字段, mock 用 device_id, 统一为 device_id 给下游 (trackedDevices/markerRenderer 都按 d.device_id find)
+  const did = d.device_id ?? d.id
+  const pos = positions.value[did] || null
   return {
     ...d,
+    device_id: did,
     _position: pos,
     _status: deriveStatus(d),
     _floorLabel: pos?.indoor?.floor_label || null,
@@ -283,6 +311,54 @@ const trackedDevices = computed(() =>
     .map(id => enrichedDevices.value.find(d => d.device_id === id))
     .filter(Boolean)
 )
+
+// RTP-PL S2 T9: trackedChips — 派生 TrackingChipBar 用的 chip 数据 (按用户跟踪的实体: person/device).
+// 形态: [{ key, kind, name, badge, isPrimary, status }]
+const trackedChips = computed(() => {
+  const out = []
+  const keys = Array.from(tracking.trackedKeysSet)   // Set<string>
+  for (const key of keys) {
+    const [kind, idStr] = key.split(':')
+    const id = Number(idStr)
+    if (kind === 'person') {
+      const p = personnel.value.find(x => x.id === id)
+      if (!p) continue
+      const talkieBindings = (p.active_bindings || []).filter(b =>
+        allDevices.value.find(d => (d.id ?? d.device_id) === b.device_id && d.product_type === '对讲机'),
+      )
+      // status: 任一对讲机在线 → online; 任一 alarm → alarm; 全离线 → offline
+      let status = 'offline'
+      for (const b of talkieBindings) {
+        const ed = enrichedDevices.value.find(d => d.device_id === b.device_id)
+        if (!ed) continue
+        if (ed._status === 'alarm') { status = 'alarm'; break }
+        if (ed._status === 'online') status = 'online'
+      }
+      out.push({
+        key,
+        kind: 'person',
+        name: p.name || `人员 ${id}`,
+        badge: talkieBindings.length > 1
+          ? `${talkieBindings.length} 台`
+          : (talkieBindings[0]?.talkie_id ? `#${talkieBindings[0].talkie_id}` : ''),
+        isPrimary: tracking.primaryKey === key,
+        status,
+      })
+    } else if (kind === 'device') {
+      const ed = enrichedDevices.value.find(d => d.device_id === id)
+      if (!ed) continue
+      out.push({
+        key,
+        kind: 'device',
+        name: ed.name || `对讲机 ${id}`,
+        badge: ed.talkie_id ? `#${ed.talkie_id}` : '',
+        isPrimary: tracking.primaryKey === key,
+        status: ed._status || 'online',
+      })
+    }
+  }
+  return out
+})
 
 // Sprint 1.5: indoor 模式由 IndoorViewEmbedded 接管. currentFloorId 仅留作"outdoor 选了 indoor 设备时的 initialFloorId 暗示"
 const currentFloorId = ref(null)
@@ -513,6 +589,86 @@ function onClickRow(key) {
   )
   if (firstBinding) selectDevice(firstBinding.device_id, { addToTrack: false })
 }
+
+// RTP-PL S2 T6/T8: open-detail → 打开 PersonnelDetailDrawer.
+// T8.1 (2026-05-29): 卡片垂直位置跟随点击的 button (列表行内 → 按钮), 高度自适应内容.
+function onOpenDetail(key, btnEl) {
+  if (!key) return
+  drawerActiveKey.value = key
+  drawerOpen.value = true
+  if (btnEl && typeof btnEl.getBoundingClientRect === 'function') {
+    const wrap = btnEl.closest('.realtime__map-wrap--immersive')
+      || document.querySelector('.realtime__map-wrap--immersive')
+    if (wrap) {
+      const wrapTop = wrap.getBoundingClientRect().top
+      const btnTop = btnEl.getBoundingClientRect().top
+      // 至少留 8px, 不超过 wrap 顶部
+      drawerTop.value = Math.max(8, btnTop - wrapTop)
+    }
+  }
+}
+
+// RTP-PL S2 T6: 跟踪 toggle — person 时先 register expanded device_ids, 让 markerRenderer/trail 兼容 getter 派生
+function onTrackToggle(key) {
+  if (tracking.isTracked(key)) {
+    tracking.untrack(key)
+    return
+  }
+  const parsed = _parseRowKey(key)
+  if (!parsed) return
+  let deviceIds = []
+  if (parsed.kind === 'person') {
+    const p = personnel.value.find(x => x.id === parsed.id)
+    if (p) {
+      deviceIds = (p.active_bindings || [])
+        .filter(b => allDevices.value.find(d => d.id === b.device_id && d.product_type === '对讲机'))
+        .map(b => b.device_id)
+    }
+  } else if (parsed.kind === 'device') {
+    deviceIds = [parsed.id]
+  }
+  tracking.registerExpandedDeviceIds(key, deviceIds)
+  const ok = tracking.track(key)
+  if (!ok) toast(`已达 ${tracking.MAX_TRACKED} 个上限, 请先取消其他`)
+}
+
+// RTP-PL S2 T8: 收藏 toggle (走 favoritesStore)
+function onFavoriteToggle(key) {
+  favorites.toggle(key)
+}
+
+// RTP-PL S2 T8: 详情卡 历史 按钮跳 /location-map/history — 从复合 key 解析出 device_id
+function onJumpHistoryFromKey(key) {
+  const parsed = _parseRowKey(key)
+  if (!parsed) return
+  if (parsed.kind === 'device') {
+    onJumpHistory(parsed.id)
+    return
+  }
+  const p = personnel.value.find(x => x.id === parsed.id)
+  if (!p) return
+  const firstBind = (p.active_bindings || []).find(
+    b => allDevices.value.find(d => (d.id ?? d.device_id) === b.device_id && d.product_type === '对讲机')
+  )
+  if (firstBind) onJumpHistory(firstBind.device_id)
+}
+
+// RTP-PL S2 T7: 一键定位 — outdoor panTo+halo / indoor enterIndoor+floor+halo
+async function locateEntity(key) {
+  await _locateEntityHelper(key, {
+    personnel: personnel.value,
+    devices: allDevices.value,
+    positions: positions.value,
+    mode,
+    selectedAreaId,
+    currentFloorId,
+    map: () => map.value,
+    onRequestEnterIndoor,
+    onRequestExitIndoor,
+    toast,
+  })
+}
+
 function onHoverRow(key) {
   if (!key) { hoverDevice.value = null; return }
   const parsed = _parseRowKey(key)
@@ -548,10 +704,15 @@ function onSetPrimary(id) {
   drawerOpen.value = true
   drawerActiveId.value = id
 }
-function onOpenList() {
-  listCollapsed.value = false
-  // 后续可加: 让搜索框 autoFocus, 通过 ref
+
+// RTP-PL S2 T9: TrackingChipBar emit key (复合), 直接 setPrimary(key) — tracking _normalize 已兼容
+function onSetPrimaryKey(key) {
+  tracking.setPrimary(key)
 }
+function onUntrackKey(key) {
+  tracking.untrack(key)
+}
+// S2 2026-05-29: TrackingChipBar 删除 + 添加 按钮 (用户反馈仅保留 counter + chips), 同时移除 onOpenList handler
 
 watch(() => tracking.lastFullError, (t) => {
   if (t) toast(`已达 ${tracking.MAX_TRACKED} 个上限, 请先取消其他`)
@@ -778,6 +939,7 @@ function startStatsRefresh() {
 onMounted(async () => {
   await loadInitial()
   startStatsRefresh()
+  favorites.load()
 })
 
 onUnmounted(() => {
@@ -867,14 +1029,18 @@ onUnmounted(() => {
   pointer-events: auto;             /* 子元素 (list 或 fab) 恢复点击 */
 }
 
-/* 右侧抽屉浮窗: 同理 */
+/* T8.1 2026-05-29: 详情卡贴 PersonnelListPanel 右边, top 由 inline style 跟随点击 button 高度自适应内容.
+   list left:16 width:360 + 12 gap = 388 */
 .realtime__drawer {
   position: absolute;
-  top: 72px;
-  right: 16px;
-  bottom: 16px;
+  /* top 由 :style="{ top: drawerTop + 'px' }" 动态设, 默认 72 */
+  left: 388px;
+  width: 360px;
   height: auto;
+  max-height: calc(100vh - 100px);   /* 防超屏: 顶部 drawerTop + 底部至少 16, 总和约 100 */
+  pointer-events: none;
 }
+.realtime__drawer > * { pointer-events: auto; }
 
 /* 旧 DeviceListPanel 内部 absolute 定位需让位浮窗外层 */
 .realtime__list :deep(.device-list-panel) {

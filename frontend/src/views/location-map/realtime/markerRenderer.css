@@ -160,3 +160,36 @@
 .alarm-pulse-off .rt-marker__status-ring--alarm {
   animation: none !important;
 }
+
+/* RTP-PL S2 T7.1: 一键定位 halo — 通用 selector (outdoor .rt-marker + indoor .dev-marker 都生效).
+   水波纹双环, 从 marker 中心扩散出 3 次, 视觉远比单 box-shadow 醒目, 人多时也能一眼找到. */
+/* T7.2 fix: 不强制 position — .rt-marker 已 relative, .dev-marker 已 absolute, 强制覆盖会破坏 marker 位置.
+   z-index 也只有 outdoor .rt-marker 生效 (indoor 的 z-index 由 .dev-marker scoped 定, !important 也覆盖不了 inline). */
+.is-locate-halo {
+  z-index: 999;
+}
+.is-locate-halo::before,
+.is-locate-halo::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 32px;
+  height: 32px;
+  margin-top: -16px;
+  margin-left: -16px;
+  border-radius: 50%;
+  border: 3px solid #06b6d4;
+  background: transparent;
+  pointer-events: none;
+  opacity: 0;
+  animation: rt-locate-ring 1.0s ease-out 3 forwards;
+}
+.is-locate-halo::after {
+  animation-delay: 0.35s;
+}
+@keyframes rt-locate-ring {
+  0%   { transform: scale(0.4); opacity: 1; border-width: 4px; }
+  50%  { opacity: 0.7; border-width: 3px; }
+  100% { transform: scale(4.0); opacity: 0; border-width: 1px; }
+}

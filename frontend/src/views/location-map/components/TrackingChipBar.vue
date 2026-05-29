@@ -1,65 +1,72 @@
 <!--
-  TrackingChipBar.vue — 沉浸式左下跟踪芯片条 (Spec §9)
-  Sprint 3 (2026-05-28)
-  永久可见: 有跟踪显 chips, 无跟踪显 "未跟踪..." 提示
+  TrackingChipBar.vue — RTP-PL S2 T9: 适配复合 key.
+  Chip 展示用户跟踪的实体 (人/独立机), 不直接展示 device.
+  数据由父组件派生 (chips), 这里只渲染.
 
   Props:
-    devices: Array<DeviceWithPosition>  — 来自父组件的 trackedDevices computed
-    primaryId: number | null
+    chips: Array<{ key, kind, name, badge, isPrimary, status }>
+      key: 复合 key 'person:N' / 'device:N'
+      kind: 'person' | 'device'
+      name: 显示名 (person.name / device.name)
+      badge: 副标 (人员: '2 台' 或 '#talkie_id'; 独立机: '#talkie_id')
+      isPrimary: boolean
+      status: 'online' | 'offline' | 'alarm'
+
   Emits:
-    set-primary (id)
-    untrack (id)
-    open-list ()  — 打开左侧列表 (focus 搜索)
+    set-primary (key)
+    untrack (key)
 -->
 <template>
   <div class="tracking-bar lmg-panel lmg-z-tracking">
-    <span class="tb-counter">ⓘ 跟踪 {{ devices.length }}/5</span>
+    <span class="tb-counter">ⓘ 跟踪 {{ chips.length }}/{{ MAX_TRACKED }}</span>
     <span class="tb-divider"></span>
 
-    <template v-if="devices.length > 0">
+    <template v-if="chips.length > 0">
       <button
-        v-for="d in devices"
-        :key="d.device_id"
+        v-for="c in chips"
+        :key="c.key"
         class="tb-chip"
         :class="[
-          { 'is-primary': d.device_id === primaryId },
-          `is-${d._status || 'online'}`,
+          { 'is-primary': c.isPrimary },
+          `is-${c.status || 'online'}`,
+          `is-kind-${c.kind}`,
         ]"
         :title="`单击设为主目标, Ctrl+单击取消跟踪`"
-        @click.stop="onChipClick($event, d)"
-        @contextmenu.prevent="onChipContext($event, d)"
+        type="button"
+        @click.stop="onChipClick($event, c)"
+        @contextmenu.prevent="onChipContext($event, c)"
       >
-        <span class="tb-chip-dot" :class="`is-${d._status || 'online'}`"></span>
-        <span class="tb-chip-name">{{ d.name }}</span>
-        <span v-if="d.device_id === primaryId" class="tb-chip-star">★</span>
+        <span class="tb-chip-dot" :class="`is-${c.status || 'online'}`"></span>
+        <span class="tb-chip-icon">{{ c.kind === 'person' ? '👤' : '📻' }}</span>
+        <span class="tb-chip-name">{{ c.name }}</span>
+        <span v-if="c.badge" class="tb-chip-badge">{{ c.badge }}</span>
+        <span v-if="c.isPrimary" class="tb-chip-star">★</span>
       </button>
     </template>
     <template v-else>
-      <span class="tb-empty">未跟踪任何设备</span>
+      <span class="tb-empty">未跟踪任何目标</span>
     </template>
-
-    <button class="tb-add" @click="$emit('open-list')" title="打开设备列表">＋</button>
   </div>
 </template>
 
 <script setup>
 defineProps({
-  devices: { type: Array, default: () => [] },
-  primaryId: { type: Number, default: null },
+  chips: { type: Array, default: () => [] },
+  // MAX_TRACKED 显示用 (跟 store 一致)
+  MAX_TRACKED: { type: Number, default: 5 },
 })
 
-const emit = defineEmits(['set-primary', 'untrack', 'open-list'])
+const emit = defineEmits(['set-primary', 'untrack'])
 
-function onChipClick(ev, d) {
+function onChipClick(ev, c) {
   if (ev.ctrlKey || ev.metaKey) {
-    emit('untrack', d.device_id)
+    emit('untrack', c.key)
   } else {
-    emit('set-primary', d.device_id)
+    emit('set-primary', c.key)
   }
 }
-function onChipContext(_ev, d) {
-  // 简化版: 直接 emit set-primary; 完整 mini menu 留待后续 polish
-  emit('set-primary', d.device_id)
+function onChipContext(_ev, c) {
+  emit('set-primary', c.key)
 }
 </script>
 
@@ -74,7 +81,7 @@ function onChipContext(_ev, d) {
   gap: 8px;
   padding: 0 14px;
   font-size: 12px;
-  max-width: calc(100vw - 32px - 280px);  /* 避免跟右下工具栏重叠 */
+  max-width: calc(100vw - 32px - 280px);
   overflow-x: auto;
   white-space: nowrap;
 }
@@ -90,7 +97,7 @@ function onChipContext(_ev, d) {
 .tb-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 4px 10px;
   border: 1px solid rgba(15,23,42,0.08);
   background: rgba(255,255,255,0.6);
@@ -125,26 +132,25 @@ function onChipContext(_ev, d) {
 .tb-chip-dot.is-offline { background: var(--lmg-status-offline); }
 .tb-chip.is-primary .tb-chip-dot { background: var(--lmg-text-on-accent); }
 
+.tb-chip-icon { font-size: 11px; line-height: 1; }
+
+.tb-chip-name { font-size: 12px; }
+
+.tb-chip-badge {
+  font-size: 10px;
+  color: var(--lmg-text-muted);
+  padding: 1px 5px;
+  background: rgba(15,23,42,0.06);
+  border-radius: 8px;
+}
+.tb-chip.is-primary .tb-chip-badge {
+  color: var(--lmg-text-on-accent);
+  background: rgba(255,255,255,0.25);
+}
+
 .tb-chip-star { color: #facc15; font-size: 11px; }
 
 .tb-empty { color: var(--lmg-text-muted); font-size: 12px; }
-
-.tb-add {
-  width: 28px;
-  height: 28px;
-  border: 0;
-  background: var(--lmg-accent-soft);
-  color: var(--lmg-accent-strong);
-  border-radius: 50%;
-  cursor: pointer;
-  font-size: 16px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.tb-add:hover { background: var(--lmg-active-bg); }
 
 @keyframes tb-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.5); }

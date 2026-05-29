@@ -80,3 +80,5 @@ def register_blueprints(app):
     app.register_blueprint(dashboards_bp)  # S3-2 用户看板 CRUD (2026-05-23)
     from app.routes.telemetry_stream import bp as telemetry_stream_bp
     app.register_blueprint(telemetry_stream_bp)  # S4-2 1Hz SSE 推送 (2026-05-23)
+    from app.routes.favorites import bp as favorites_bp
+    app.register_blueprint(favorites_bp)  # RTP-PL S2 收藏夹 (2026-05-29)

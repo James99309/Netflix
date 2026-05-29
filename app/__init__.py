@@ -2218,6 +2218,23 @@ def _auto_migrate():
     """))
     db.session.commit()
     print('[migrate] Sprint S3-1: user_dashboards + user_dashboard_cards tables ready')
+    # RTP-PL S2 T1 (2026-05-29): favorites table
+    from app.models.favorite import Favorite  # noqa: F401
+    db.session.execute(text("""
+        CREATE TABLE IF NOT EXISTS favorites (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            entity_type VARCHAR(20) NOT NULL,
+            entity_id INTEGER NOT NULL,
+            created_at TIMESTAMP DEFAULT NOW(),
+            CONSTRAINT uq_favorites_user_entity UNIQUE (user_id, entity_type, entity_id)
+        );
+    """))
+    db.session.execute(text("""
+        CREATE INDEX IF NOT EXISTS ix_favorites_user_id ON favorites(user_id);
+    """))
+    db.session.commit()
+    print('[migrate] RTP-PL S2 T1: favorites table ready')
 
 
 # ──────────────────────────────────────────────────────────────────────────

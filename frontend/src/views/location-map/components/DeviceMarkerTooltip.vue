@@ -16,6 +16,16 @@
       class="marker-tooltip lmg-panel lmg-z-tooltip"
       :style="style"
     >
+      <div v-if="boundPersonnel" class="mt-person-section">
+        <div class="mt-person-avatar">
+          <img v-if="boundPersonnel.avatar" :src="boundPersonnel.avatar" @error="$event.target.style.display='none'" />
+          <div v-else class="mt-person-initials">{{ (boundPersonnel.name || '?')[0] }}</div>
+        </div>
+        <div class="mt-person-body">
+          <div class="mt-person-name">{{ boundPersonnel.name }}</div>
+          <div class="mt-person-meta">{{ boundPersonnel.department_name || '' }}{{ boundPersonnel.title ? ' · ' + boundPersonnel.title : '' }}</div>
+        </div>
+      </div>
       <div class="mt-head">
         <span class="mt-name">{{ device.name }}</span>
         <span v-if="isPrimary" class="mt-badge mt-badge--primary">★主目标</span>
@@ -54,6 +64,8 @@ const props = defineProps({
   pinPosition: { type: Object, default: null },
   status: { type: String, default: 'online' },
   isPrimary: { type: Boolean, default: false },
+  // S2 T10: 反查 device 绑定的人员 (一人多绑时取第一个), 用于 tooltip 顶部显示
+  boundPersonnel: { type: Object, default: null },
 })
 
 const STATUS_LABEL = { online: '在线', alarm: '告警', offline: '离线' }
@@ -142,4 +154,38 @@ const posText = computed(() => {
 
 .tooltip-fade-enter-active, .tooltip-fade-leave-active { transition: opacity 0.15s; }
 .tooltip-fade-enter-from, .tooltip-fade-leave-to { opacity: 0; }
+
+/* T10: 关联人员 (hover device 时显示其绑定的 person) */
+.mt-person-section {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(15,23,42,0.06);
+  background: rgba(6, 182, 212, 0.04);
+  margin: -10px -12px 8px -12px;
+}
+.mt-person-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid rgba(15,23,42,0.06);
+}
+.mt-person-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mt-person-initials { font-size: 12px; font-weight: 700; color: #475569; }
+.mt-person-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mt-person-name { font-size: 12px; font-weight: 600; color: var(--lmg-text-primary); }
+.mt-person-meta {
+  font-size: 10px;
+  color: var(--lmg-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 </style>

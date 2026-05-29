@@ -158,6 +158,7 @@
                      class="dev-marker"
                      :class="[`mk-${devKind(d)}`, { highlighted: d.id === highlightedDeviceId }]"
                      :style="markerStyle(d)"
+                     :data-device-id="d.id"
                      :title="`${d.name || d.device_type} (${devKind(d)}) · 单击查看详情`"
                      @pointerdown.stop
                      @mousedown.stop
@@ -185,6 +186,7 @@
                      class="dev-marker mk-person"
                      :class="{ highlighted: p.id === highlightedPersonnelId }"
                      :style="personMarkerStyle(p)"
+                     :data-device-id="p.bound_device_id || ''"
                      :title="`${p.name || '人员'} (${p.department_name || '未分组'})`">
                   <div class="dev-pin-line"></div>
                   <div class="dev-pin-cap" :style="capBillboard">

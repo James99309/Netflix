@@ -120,7 +120,7 @@
             <div class="plp-row-line2">
               <span v-if="primaryTalkieIdOf(r)" class="plp-row-tid">#{{ primaryTalkieIdOf(r) }}</span>
               <span v-else class="plp-row-tid plp-row-tid--empty">—</span>
-              <button class="plp-row-btn" @click.stop="$emit('click-row', r.key)" title="一键定位 (S2 实装)" type="button">
+              <button class="plp-row-btn" @click.stop="$emit('locate', r.key)" title="一键定位" type="button">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="10"/>
                   <line x1="22" y1="12" x2="18" y2="12"/>
@@ -132,19 +132,22 @@
               <button
                 class="plp-row-btn plp-row-btn--track"
                 :class="{ 'is-active': trackedKeys.has(r.key) }"
-                @click.stop="$emit('click-row', r.key)"
-                title="加入跟踪 (S2 实装)"
+                @click.stop="$emit('track-toggle', r.key)"
+                :title="trackedKeys.has(r.key) ? '取消跟踪' : '加入跟踪'"
                 type="button"
               >
+                <!-- Lucide Route: 跟踪 = 轨迹含义 (Star 留作收藏) -->
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" :fill="trackedKeys.has(r.key) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                  <circle cx="6" cy="19" r="3"/>
+                  <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" fill="none"/>
+                  <circle cx="18" cy="5" r="3"/>
                 </svg>
               </button>
             </div>
           </div>
           <button
             class="plp-row-detail"
-            @click.stop="$emit('click-row', r.key)"
+            @click.stop="$emit('open-detail', r.key, $event.currentTarget)"
             title="查看详情"
             type="button"
           >
@@ -189,7 +192,7 @@ const props = defineProps({
   trackedKeys: { type: Set, default: () => new Set() },
   favoriteKeys: { type: Set, default: () => new Set() },
 })
-defineEmits(['click-row', 'hover-row'])
+defineEmits(['locate', 'track-toggle', 'open-detail', 'hover-row'])
 
 const talkieDevices = computed(() => filterTalkieDevices(props.devices))
 const talkieIdSet = computed(() => new Set(talkieDevices.value.map(d => d.id)))
@@ -226,8 +229,8 @@ function _rowMatches(row, q) {
 const activeTab = ref('all')
 const TABS = computed(() => [
   { key: 'all', label: '全部', count: null, disabled: false },
-  { key: 'tracked', label: '跟踪', count: props.trackedKeys.size, disabled: true },
-  { key: 'favorited', label: '收藏', count: props.favoriteKeys.size, disabled: true },
+  { key: 'tracked', label: '跟踪', count: props.trackedKeys.size, disabled: false },
+  { key: 'favorited', label: '收藏', count: props.favoriteKeys.size, disabled: false },
   { key: 'orphan', label: '未绑定', count: orphanRows.value.length, disabled: false },
 ])
 // headerTitle 已删 (header 固定显示"人员", T11.5 用户规格)
@@ -257,8 +260,18 @@ const groups = computed(() => {
     if (filteredOrphanRows.value.length === 0) return []
     return [{ key: '__orphan__', label: '独立对讲机', rows: filteredOrphanRows.value }]
   }
-  if (activeTab.value === 'tracked' || activeTab.value === 'favorited') {
-    return []   // S1 占位 (tab 已 disabled, 实际进不来)
+  if (activeTab.value === 'tracked') {
+    // 跨 person+orphan 合并, 仅留已跟踪
+    const all = [...filteredPersonRows.value, ...filteredOrphanRows.value]
+      .filter(r => props.trackedKeys.has(r.key))
+    if (all.length === 0) return []
+    return [{ key: '__tracked__', label: '已跟踪', rows: all }]
+  }
+  if (activeTab.value === 'favorited') {
+    const all = [...filteredPersonRows.value, ...filteredOrphanRows.value]
+      .filter(r => props.favoriteKeys.has(r.key))
+    if (all.length === 0) return []
+    return [{ key: '__favorited__', label: '已收藏', rows: all }]
   }
   // 'all': 仅 person rows (orphan 已移到独立 tab)
   return groupRowsByDepartment(filteredPersonRows.value, [], props.departments)

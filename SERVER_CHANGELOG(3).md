@@ -1,5 +1,89 @@
 # SERVER_CHANGELOG vol 3
 
+### 2026-05-29 RTP-PL S2: tracking 复合 key 重构 + 收藏后端 + 一键定位 halo + PersonnelDetailDrawer
+
+**Why**: S1 落地 PersonnelListPanel 后, S2 收口剩 3 大坑: tracking store 重构成复合 key (跟人/跟独立机统一) / 收藏后端 + store / 一键定位 (室外 halo / 室内 cinematic+楼层) / 新建 PersonnelDetailDrawer 替换旧 DeviceDetailDrawer.
+
+**改动 (按 task 分块)**:
+
+T1 后端 Favorite 表
+- 新建 `app/models/favorite.py`: id / user_id (FK users CASCADE) / entity_type (person|device) / entity_id / created_at; UNIQUE(user_id, entity_type, entity_id) + index user_id
+- `app/__init__.py` 加 inline import + raw SQL `CREATE TABLE IF NOT EXISTS` 在 _auto_migrate (跟项目惯例一致)
+
+T2 后端 /api/me/favorites 路由 + pytest
+- 新建 `app/routes/favorites.py`: GET 列表 / POST 加 (409 dup) / DELETE (404 missing); login_required + get_jwt_identity 拿 uid
+- `app/routes/__init__.py` register_blueprint
+- 新建 `tests/` 目录 (conftest + test_favorites, 7/7 pytest pass: add+list / dup 409 / invalid type 400 / invalid id 400 / delete / delete missing 404 / device 收藏)
+
+T3 前端 useFavoritesStore (Pinia)
+- 新建 `frontend/src/stores/favorites.js`: entries / keys (Set<string>) / isFavorite / load / add / remove / toggle / clear; 409 dup 静默忽略
+
+T4 tracking.js 重构成复合 key
+- `frontend/src/stores/tracking.js` 完全重写 (~130 行): 内部 `Set<string>` 复合 key (person:N / device:N) + primaryKey
+- 新 API: trackedKeysSet / primaryKey / trackedKeys / track(key) / untrack / toggle / setPrimary / isTracked / isPrimary / registerExpandedDeviceIds(key, deviceIds) / parseKey export
+- 兼容 getter: trackedIds (Set<number>) / tracked (number[]) / primaryId (number|null) 派生自 registeredDeviceIds map + device key 兜底
+- `_normalize` helper: 旧 API 传 number/数字字符串时自动加 `device:` 前缀, 下游 (markerRenderer / trailRenderer / RealtimePositioning 旧 selectDevice 流程 / DeviceListPanel HistoryTrajectory 用) 不挂
+
+T5 PersonnelListPanel 按钮拆 emit + tab 启用
+- 行内 3 按钮: 定位 emit `locate` / 跟踪 emit `track-toggle` (Star → Lucide Route 轨迹 SVG, 区分收藏) / 详情 emit `open-detail`
+- TABS: 跟踪/收藏不再 disabled (S1 占位移除)
+- groups computed: tracked / favorited tab 派生 trackedKeys/favoriteKeys 过滤后的 rows
+
+T6 RealtimePositioning 接通
+- import useFavoritesStore + onMounted favorites.load()
+- PersonnelListPanel 传 trackedKeys + favoriteKeys + 3 个 emit handler
+- onTrackToggle: person 入跟踪前 `registerExpandedDeviceIds(key, [active_bindings.device_id])`, 让 markerRenderer/trail 兼容 getter 派生 trackedIds 正确
+- enrichedDevices 加 `device_id: d.device_id ?? d.id` 标准化 (修真实 Device.to_dict 用 id, mock 用 device_id 不统一, 张贺跟踪后 chip bar 不显示)
+- TrackingChipBar 删 + 添加 按钮 (用户反馈 仅保留 counter + chips)
+
+T7 一键定位 locateEntity helper + halo CSS
+- 新建 `frontend/src/views/location-map/realtime/locateEntity.js`: 解析复合 key → expanded device_ids → 取 first 在线位置 → outdoor/indoor 分流
+  - **outdoor**: 不 panTo 地图 (用户反复强调跟踪不动视野), 只触发 marker halo (若在 indoor 先 cinematic exit)
+  - **indoor**: 切到 area + floor (经 cinematic transition), 等楼层 markers 渲染后触发 halo; 找不到 marker 时 fallback toast 显位置坐标 (mock 数据架构限制)
+- `markerRenderer.css` 加 `.is-locate-halo` 通用 class (`::before + ::after` 双环水波纹 scale 0.4→4.0, 3 次, 错开 0.35s, 雷达 ping 视觉)
+- `markerRenderer.js` 早已 `root.dataset.deviceId` (等价 data-device-id), querySelector 通用
+- `IndoorViewEmbedded.vue` 设备 marker + 人员 marker 加 `:data-device-id` attr 让 indoor halo 也能命中
+
+T8 PersonnelDetailDrawer (替换 RealtimePositioning 旧 DeviceDetailDrawer; HistoryTrajectory 仍用旧的, 三方独立)
+- 新建 `frontend/src/views/location-map/components/PersonnelDetailDrawer.vue` (~340 行): 双 v-if 切 person/device 卡; 360px 宽
+  - head 56px 大头像 (状态色边框 + initials 性别色 fallback) + 姓名 + 昵称 + 部门 path + 职务 + #工号
+  - 主操作行 4 button (icon+文字): 跟踪 (Route, 已跟踪填充) / 收藏 (Star, 已收藏填充) / 定位 (Crosshair) / 历史 (Lucide History 时钟+逆箭头)
+  - 关键指标 grid: 📍 位置 / 📞 手机 (tel: 链接) / 🛡 角色 (engineer→工程 / security→保安) / 🕐 最后活跃 (相对时间: "5 分钟前")
+  - 绑定对讲机卡片列表: 每台 1 卡 (📻 + name + #talkie_id + ● 在线 dot + 位置 + → 跳设备中心)
+  - 备注 details 折叠 (无 remark 时整段隐藏)
+  - 独立机版 (device key): head 📻 + name + #talkie_id; 同 4 button (favorite-toggle 用 device key); 关键指标只显位置 + 状态
+- 详情卡位置改造 (T8.1 用户反馈):
+  - 贴 PersonnelListPanel 右边 (left: 388px = 16+360+12)
+  - top 跟点击 button 水平: PersonnelListPanel 行内 → 按钮传 `$event.currentTarget` 给 emit, 父 onOpenDetail 算 `btnEl.getBoundingClientRect().top - wrap.top` 设 drawerTop ref
+  - 高度自适应: 删 `height:100%`, 改 `max-height: calc(100vh - 100px)`, 内容自由撑高
+  - 右上角 × 关闭按钮 (.pdd-close)
+
+T9 TrackingChipBar 适配复合 key (chip 展示人/机)
+- 完全重写: 接收 `chips: Array<{key, kind, name, badge, isPrimary, status}>` (父派生), 不再接 devices
+- Chip 显示 kind icon (👤 / 📻) + name + badge (人员: '2 台' 或 '#talkie_id'; 独立机: '#talkie_id') + dot + ★
+- emit 改成接 key (set-primary / untrack); 父 onSetPrimaryKey / onUntrackKey 走 store._normalize 兼容
+- RealtimePositioning 加 `trackedChips` computed: 遍历 trackedKeysSet, person 走 personnel + talkieBindings 统计 status, device 走 enrichedDevices
+
+T10 DeviceMarkerTooltip hover 显示关联人员
+- 加 `boundPersonnel` prop (Object | null)
+- template 顶部 v-if 显示 person section: 28px 头像 + 姓名 + 部门·职务, cyan 浅底
+- RealtimePositioning 加 `personnelByDeviceId` computed (device_id → first-bound-person map), 传 `:bound-personnel="hoverDevice ? personnelByDeviceId[hoverDevice.device_id] : null"`
+
+**未做 (留后续)**:
+- 真实环境 backend 对讲机 indoor_pos 数据接入: indoor 一键定位 halo 当前 fallback toast (mock 限制)
+- 大屏/历史轨迹: PersonnelDetailDrawer 不复用 (三方独立; HistoryTrajectory 仍用旧 DeviceDetailDrawer)
+- 移动端响应式适配 (PersonnelDetailDrawer 固定 360px)
+
+**S1+S2 迭代教训沉淀 (写 memory)**:
+- 复合 key (`<type>:<id>`) 在跨实体 (人/机) 跟踪/收藏统一最干净, 但要保留 backward-compatible getter (`trackedIds`, `tracked`, `primaryId`) 让下游不挂
+- Vue scoped CSS 父 class 透传到子组件 root 时, 父 class 的 position 会覆盖子 root position (T7.2 fab 椭圆 bug), 解决: 加 shell wrapper 隔离父 class
+- mock 数据 (前端造) 跟 IndoorViewEmbedded (后端拉) 自然隔离, mock 对讲机 indoor 看不到 marker; 真实环境后端有数据时 work, fallback toast 兜底
+
+**部署**:
+- 阶段 1 (T1-T6) + 阶段 2 (T7+) + 阶段 3 (T8) + 阶段 4 (T9-T10) 累计 ~10 次 make deploy, 每个 task 一次
+- Smoke test 全程 pass
+
+
 ### 2026-05-29 RTP-PL S1: 左侧 PersonnelListPanel 落地 (按对讲机+人员组织展现)
 
 **Why**: 用户要求重构实时定位左侧列表 — 从"按设备列出"改为"按对讲机+人员组织结构列出, 支持检索/跟踪/收藏/一键定位". 8 项原始需求中, S1 阶段处理: 数据源切对讲机 / 人员组织展现 / 在线状态 / 4 维检索 / 头像 / 独立机分组 / 位置展示. tracking 重构 / 收藏后端 / 一键定位 halo 留 S2.
