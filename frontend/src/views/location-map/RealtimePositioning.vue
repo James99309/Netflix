@@ -43,37 +43,62 @@
         />
       </div>
 
-      <!-- 浮窗 1: 左上模式胶囊 — 始终可见 (含 indoor 模式, 让用户能切回 outdoor) -->
-      <ModeCapsule
-        v-model:mode="mode"
-        v-model:selected-area-id="selectedAreaId"
-        :areas="areas"
-        page-title="实时定位"
-        @request-enter-indoor="onRequestEnterIndoor"
-        @request-exit-indoor="onRequestExitIndoor"
-      />
+      <!-- 2026-05-29 顶部 4 浮窗水平均匀带 (用户反馈): ModeCapsule / TrackingChipBar / MapToolbar / OverviewPanel
+           原 TrackingChipBar (左下) + MapToolbar (右下) 移到顶部, 跟 ModeCapsule/OverviewPanel 同高度水平排.
+           容器 pointer-events:none, 子元素 pointer-events:auto, 不挡地图拖拽. -->
+      <div class="realtime__top-bar">
+        <!-- 浮窗 1: 模式胶囊 — 始终可见 (含 indoor, 让用户切回 outdoor) -->
+        <ModeCapsule
+          v-model:mode="mode"
+          v-model:selected-area-id="selectedAreaId"
+          :areas="areas"
+          page-title="实时定位"
+          @request-enter-indoor="onRequestEnterIndoor"
+          @request-exit-indoor="onRequestExitIndoor"
+        />
 
-      <!-- 浮窗 2: 右上概览 — 始终可见 (mode-aware: outdoor 显项目统计, indoor 显当前区域楼层) -->
-      <OverviewPanel
-        :mode="mode"
-        :outdoor-stats="projectStats"
-        :indoor-context="indoorContext"
-        :live="liveOn"
-        @fly-to-area="flyToArea"
-      />
+        <!-- 浮窗 6: 跟踪芯片条 — outdoor 才显示 -->
+        <TrackingChipBar
+          v-if="mode === 'outdoor'"
+          :devices="trackedDevices"
+          :primary-id="tracking.primaryId"
+          @set-primary="onSetPrimary"
+          @untrack="onUntrack"
+          @open-list="onOpenList"
+        />
+
+        <!-- 浮窗 7: 地图工具栏 — outdoor 才显示 -->
+        <MapToolbar
+          v-if="mode === 'outdoor'"
+          :mode="mode"
+          :zoom-level="currentZoom"
+          :can-follow="tracking.tracked.length > 0"
+          @reset-view="onResetView"
+          @follow-primary="onFollowPrimary"
+          @toggle-fullscreen="onToggleFullscreen"
+          @open-layers="layerPopoverOpen = !layerPopoverOpen"
+        />
+
+        <!-- 浮窗 2: 概览 — 始终可见 (mode-aware) -->
+        <OverviewPanel
+          :mode="mode"
+          :outdoor-stats="projectStats"
+          :indoor-context="indoorContext"
+          :live="liveOn"
+          @fly-to-area="flyToArea"
+        />
+      </div>
 
       <!-- 以下浮窗 outdoor 模式才显示 -->
       <template v-if="mode === 'outdoor'">
-        <!-- 左侧设备列表 (S3 升级为新浮窗形态; S1 沿用旧 DeviceListPanel, 外层强制浮窗定位) -->
-        <DeviceListPanel
-          :devices="enrichedDevices"
-          :mode="mode"
-          :product-types="productTypes"
-          :systems="systems"
-          :areas="areas"
-          v-model:collapsed="listCollapsed"
-          @hover-device="onHoverDevice"
-          @click-device="onClickDevice"
+        <!-- RTP-PL S1: 新 PersonnelListPanel (按对讲机+人员组织结构展现); 旧 DeviceListPanel 移到 HistoryTrajectory 专用 -->
+        <PersonnelListPanel
+          :personnel="personnel"
+          :devices="allDevices"
+          :departments="departments"
+          :positions="positions"
+          @click-row="onClickRow"
+          @hover-row="onHoverRow"
           class="realtime__list lmg-z-list"
         />
 
@@ -99,27 +124,7 @@
           :is-primary="hoverDevice && tracking.isPrimary(hoverDevice.device_id)"
         />
 
-        <!-- 浮窗 6: 左下跟踪芯片条 (Sprint 3 §9) -->
-        <TrackingChipBar
-          :devices="trackedDevices"
-          :primary-id="tracking.primaryId"
-          @set-primary="onSetPrimary"
-          @untrack="onUntrack"
-          @open-list="onOpenList"
-        />
-
-        <!-- 浮窗 7: 右下地图工具栏 (Sprint 3 §10) -->
-        <MapToolbar
-          :mode="mode"
-          :zoom-level="currentZoom"
-          :can-follow="tracking.tracked.length > 0"
-          @reset-view="onResetView"
-          @follow-primary="onFollowPrimary"
-          @toggle-fullscreen="onToggleFullscreen"
-          @open-layers="layerPopoverOpen = !layerPopoverOpen"
-        />
-
-        <!-- S4.3: 图层 popover -->
+        <!-- S4.3: 图层 popover (anchor: 顶栏下方 right:16) -->
         <LayerPopover
           v-if="layerPopoverOpen"
           v-model="layerVisibility"
@@ -145,7 +150,7 @@ import { api } from '../../api'
 
 import LocationMapBase from './components/LocationMapBase.vue'
 import ModeCapsule from './components/ModeCapsule.vue'
-import DeviceListPanel from './components/DeviceListPanel.vue'
+import PersonnelListPanel from './components/PersonnelListPanel.vue'
 import DeviceDetailDrawer from './components/DeviceDetailDrawer.vue'
 import DeviceMarkerTooltip from './components/DeviceMarkerTooltip.vue'
 import OverviewPanel from './components/OverviewPanel.vue'
@@ -197,6 +202,10 @@ const projectStats = ref(null)
 const areas = ref([])
 const productTypes = ref([])
 const systems = ref([])
+
+// RTP-PL S1: 人员 + 部门 (PersonnelListPanel 用)
+const personnel = ref([])
+const departments = ref([])
 
 // ===== Marker / Cluster / Trail 实例 =====
 const outdoorMarkers = new globalThis.Map()
@@ -334,6 +343,17 @@ async function loadInitial() {
   } catch (e) {
     console.error('[RealtimePositioning] stats failed', e)
   }
+  // RTP-PL S1: 加载人员 + 部门 (失败不阻塞主流程)
+  try {
+    const [pp, dp] = await Promise.all([
+      api.get(`/api/personnel?project_id=${projectId.value}`),
+      api.get(`/api/departments?project_id=${projectId.value}`),
+    ])
+    personnel.value = Array.isArray(pp) ? pp : (pp.items || [])
+    departments.value = Array.isArray(dp) ? dp : (dp.items || [])
+  } catch (e) {
+    console.error('[RealtimePositioning] load personnel/departments failed', e)
+  }
 }
 
 // ===== map ready =====
@@ -470,6 +490,48 @@ function selectDevice(deviceId, { addToTrack = false } = {}) {
   drawerActiveId.value = deviceId
 }
 function onClickDevice(deviceId) { selectDevice(deviceId, { addToTrack: false }) }
+
+// RTP-PL S1: PersonnelListPanel 的 click-row/hover-row → 复用现有 device 流程
+// key 形如 'person:123' / 'device:456', 解析后转 device_id
+function _parseRowKey(key) {
+  if (!key) return null
+  const [kind, id] = String(key).split(':')
+  return { kind, id: Number(id) }
+}
+function onClickRow(key) {
+  const parsed = _parseRowKey(key)
+  if (!parsed) return
+  if (parsed.kind === 'device') {
+    selectDevice(parsed.id, { addToTrack: false })
+    return
+  }
+  // person:X → 取该人 active_bindings 第一个对讲机
+  const p = personnel.value.find(x => x.id === parsed.id)
+  if (!p) return
+  const firstBinding = (p.active_bindings || []).find(
+    b => devices.value.find(d => d.id === b.device_id && d.product_type === '对讲机')
+  )
+  if (firstBinding) selectDevice(firstBinding.device_id, { addToTrack: false })
+}
+function onHoverRow(key) {
+  if (!key) { hoverDevice.value = null; return }
+  const parsed = _parseRowKey(key)
+  if (parsed.kind === 'device') {
+    const d = enrichedDevices.value.find(x => x.device_id === parsed.id)
+    hoverDevice.value = d || null
+    return
+  }
+  const p = personnel.value.find(x => x.id === parsed.id)
+  if (!p) return
+  const firstBinding = (p.active_bindings || []).find(
+    b => devices.value.find(d => d.id === b.device_id && d.product_type === '对讲机')
+  )
+  if (firstBinding) {
+    const d = enrichedDevices.value.find(x => x.device_id === firstBinding.device_id)
+    hoverDevice.value = d || null
+  }
+}
+
 function onHoverDevice(deviceId) {
   if (!deviceId) { hoverDevice.value = null; return }
   const d = enrichedDevices.value.find(x => x.device_id === deviceId)
@@ -746,6 +808,39 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+/* 2026-05-29: 顶部 4 浮窗水平均匀带 (ModeCapsule / TrackingChipBar / MapToolbar / OverviewPanel).
+   :deep() 覆盖各子组件原 position:absolute, 让父 flex 容器接管位置. 子组件本身不动 (避免影响 HistoryTrajectory 复用). */
+.realtime__top-bar {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  right: 16px;
+  z-index: 45;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  pointer-events: none;       /* 容器不挡地图 */
+}
+.realtime__top-bar > * {
+  pointer-events: auto;        /* 子浮窗恢复点击 */
+}
+.realtime__top-bar :deep(.mode-capsule),
+.realtime__top-bar :deep(.overview-panel),
+.realtime__top-bar :deep(.tracking-bar),
+.realtime__top-bar :deep(.map-toolbar) {
+  position: static !important;
+  top: auto !important;
+  right: auto !important;
+  bottom: auto !important;
+  left: auto !important;
+  max-width: none !important;  /* 解锁 TrackingChipBar 原本避让右下工具栏的 max-width 限制 */
+}
+/* 2026-05-29: 顶部 4 浮窗透明度调到跟 DeviceMarkerTooltip 一致 (0.96), 避免地图信息透出干扰 */
+.realtime__top-bar :deep(.lmg-panel) {
+  background: rgba(255, 255, 255, 0.96);
+}
+
 /* Sprint 2 v3: Indoor overlay 覆盖 LocationMapBase, LocationMapBase 始终 mount 不销毁 */
 .realtime__indoor-overlay {
   position: absolute;
@@ -766,6 +861,10 @@ onUnmounted(() => {
   left: 16px;
   bottom: 16px;
   height: auto;  /* 覆盖旧 panel 的固定 100% */
+  pointer-events: none;             /* T11.6: 让 wrapper 中空区不挡地图 (collapsed fab 周围) */
+}
+.realtime__list > * {
+  pointer-events: auto;             /* 子元素 (list 或 fab) 恢复点击 */
 }
 
 /* 右侧抽屉浮窗: 同理 */

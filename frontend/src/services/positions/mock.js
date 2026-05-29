@@ -28,6 +28,9 @@ const MOCK_DEVICES = [
 export function getMockDeviceMeta() {
   return MOCK_DEVICES.map(d => ({
     device_id: d.device_id,
+    id: d.device_id,                  // 2026-05-29 RTP-PL S1: 跟真实 Device.to_dict 的 id 字段对齐, PersonnelListPanel 用 d.id
+    product_type: '对讲机',            // 2026-05-29 RTP-PL S1: 让 filterTalkieDevices 能识别 mock 是对讲机
+    device_code: d.name,              // PersonnelListPanel orphan 行展示用
     name: d.name,
     product_type_id: d.product_type_id,
     icon_asset: d.icon_asset,

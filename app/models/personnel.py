@@ -58,6 +58,7 @@ class Personnel(db.Model):
                     'device_id': dv.id,
                     'device_name': dv.name,
                     'device_code': dv.device_code,
+                    'talkie_id': dv.talkie_id,
                     'device_type': dv.device_type,
                     'system_id': dv.system_id,
                     'bound_at': b.bound_at.isoformat() if b.bound_at else None,

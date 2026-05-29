@@ -270,7 +270,7 @@
                 <tbody>
                   <tr v-for="(b, i) in sortedCurrentBindings" :key="b.id">
                     <td class="mono">{{ i + 1 }}</td>
-                    <td class="mono">{{ b.device_code || '#' + b.device_id }}</td>
+                    <td class="mono">{{ b.talkie_id || b.device_code || '#' + b.device_id }}</td>
                     <td>{{ bindBrandOf(b) || '—' }}</td>
                     <td>{{ bindModelOf(b) || '—' }}</td>
                     <td>
@@ -322,7 +322,7 @@
                         'row-bound-other': deviceStatus(d) === 'other',
                       }">
                     <td class="mono">{{ i + 1 }}</td>
-                    <td class="mono">{{ d.device_code || '#' + d.id }}</td>
+                    <td class="mono">{{ d.talkie_id || d.device_code || '#' + d.id }}</td>
                     <td>{{ d.product_brand || '—' }}</td>
                     <td>{{ d.product_model || '—' }}</td>
                     <td>

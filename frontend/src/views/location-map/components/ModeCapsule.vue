@@ -95,7 +95,9 @@ function onClickIndoor() {
   position: absolute;
   top: 16px;
   left: 16px;
+  width: 360px;            /* T11.7: 跟 PersonnelListPanel 列表宽度对齐 */
   height: 40px;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 12px;

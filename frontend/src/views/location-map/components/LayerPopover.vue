@@ -51,8 +51,9 @@ function onToggle(key, checked) {
 <style scoped>
 .layer-popover {
   position: absolute;
+  /* 2026-05-29: MapToolbar 从右下移到顶部水平带, popover 改为顶栏下方弹出 (16 + 40 + 16 = 72) */
+  top: 72px;
   right: 16px;
-  bottom: 72px;     /* MapToolbar 高 40px + bottom 16 + 16 gap */
   width: 220px;
   font-size: 12px;
   color: var(--lmg-text-primary);

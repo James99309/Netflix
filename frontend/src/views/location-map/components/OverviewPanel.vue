@@ -131,7 +131,8 @@ const alarmPts = computed(() => buildPolyPoints(props.outdoorStats?.timeseries_1
   color: var(--lmg-text-primary);
   overflow: hidden;
 }
-.overview-panel.collapsed { width: 200px; }
+/* 2026-05-29: 收起态宽度与展开一致 (280px), 高度精确 40px 跟顶部其他横条对齐 */
+.overview-panel.collapsed { height: 40px; }
 
 .ov-head {
   display: flex;
@@ -142,7 +143,12 @@ const alarmPts = computed(() => buildPolyPoints(props.outdoorStats?.timeseries_1
   user-select: none;
   border-bottom: 1px solid rgba(0,0,0,0.06);
 }
-.overview-panel.collapsed .ov-head { border-bottom: 0; }
+.overview-panel.collapsed .ov-head {
+  height: 40px;
+  padding: 0 14px;
+  border-bottom: 0;
+  box-sizing: border-box;
+}
 
 .ov-head-title { flex: 1; font-weight: 600; }
 .ov-chev { color: var(--lmg-text-muted); font-size: 10px; }

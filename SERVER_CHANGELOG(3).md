@@ -1,5 +1,49 @@
 # SERVER_CHANGELOG vol 3
 
+### 2026-05-29 RTP-PL S1: 左侧 PersonnelListPanel 落地 (按对讲机+人员组织展现)
+
+**Why**: 用户要求重构实时定位左侧列表 — 从"按设备列出"改为"按对讲机+人员组织结构列出, 支持检索/跟踪/收藏/一键定位". 8 项原始需求中, S1 阶段处理: 数据源切对讲机 / 人员组织展现 / 在线状态 / 4 维检索 / 头像 / 独立机分组 / 位置展示. tracking 重构 / 收藏后端 / 一键定位 halo 留 S2.
+
+**改动**:
+- 新建 `frontend/src/views/location-map/components/PersonnelListPanel.vue` (~580 行)
+  * 双根 template: 收起态 44x44 圆形 Users fab / 展开态 360px 列表 (shell wrapper 隔离父 absolute)
+  * 4 segmented tab: 全部 / 跟踪 (S1 禁用) / 收藏 (S1 禁用) / 未绑定
+  * 检索框 (4 维 OR: 姓名 / 工号 / 部门名 / talkie_id+device_code) + debounce 200ms
+  * 部门下拉单选 (默认全部, 仅 all tab 显示)
+  * 60px 双行行布局: line1 姓名+位置胶囊, line2 #talkie_id+定位按钮+跟踪按钮; 右侧详情按钮垂直居中
+  * 头像 28px + 2px 状态色边框 (在线绿 / 离线灰), 无 avatar URL fallback initials + 性别色 (男蓝 / 女粉 / 未填灰)
+  * 位置胶囊语义色 (室外绿 / 室内 cyan / 无灰)
+  * 3 个 inline Lucide SVG: Crosshair (定位) / Star (跟踪, 已跟踪填充) / ChevronRight (详情)
+  * sticky 部门 header + chevron 折叠 (本地 state)
+  * localStorage 持久化 collapsed (key: lmg.plp.collapsed)
+- 新建 `frontend/src/views/location-map/realtime/personnelRows.js` (~140 行)
+  * 5 个纯函数 export: filterTalkieDevices / derivePersonRows / deriveOrphanTalkieRows / buildDepartmentPath / groupRowsByDepartment
+- 修改 `frontend/src/views/location-map/RealtimePositioning.vue`:
+  * import PersonnelListPanel 替换 DeviceListPanel (HistoryTrajectory 仍用旧的, 三方独立)
+  * loadInitial 加 /api/personnel + /api/departments 并行加载
+  * 新 onClickRow / onHoverRow handler 解析复合 key (person:N / device:N), 兼容现有 selectDevice 流程
+  * .realtime__list 加 pointer-events: none + > * auto (避免 collapsed fab 周围挡地图)
+- 修改 `frontend/src/views/location-map/components/ModeCapsule.vue`: width 360px + box-sizing border-box (跟列表宽度对齐)
+- 修改 `frontend/src/services/positions/mock.js`: getMockDeviceMeta 增加 id / product_type='对讲机' / device_code 字段 (让 mock 4 个对讲机进 PersonnelListPanel orphan 组)
+- 修改 `app/models/personnel.py`: Personnel.to_dict.active_bindings dict 增加 'talkie_id' (前端需要显示用户设置的 ID, 非 device_code uuid)
+- 修改 `frontend/src/views/OrgTreeTab.vue`: 2 处显示 device_code 改成 `talkie_id || device_code || '#' + id` (同步修复"项目信息-组织构建"页 ID 显示)
+
+**未做 (S2 范围)**:
+- tracking 重构成复合 key (person:N / device:N), MAX_TRACKED = 人+独立机总和 ≤ 5
+- 收藏后端表 favorites + /api/me/favorites + useFavoritesStore (跟踪 / 收藏 tab 启用)
+- 一键定位 halo + 室内楼层切换 (locateEntity 函数)
+- 新建 PersonnelDetailDrawer.vue 替换 DeviceDetailDrawer (人员卡片含部门 / 绑定列表 / 主操作)
+
+**行高 4 轮反复迭代教训 (留 memory 备查)**:
+spec 32px → 64px (T7, 用户"放大一倍") → 90px 双行 (T7.5) → 100px (T7.7) → 38px 单行+头像状态色+胶囊 (T7.8, 用户"还是高") → 60px 双行+详情按钮居中 (T7.9, 用户给精确规格"两行+详情按钮居中"才定稿). 教训: 提前问"每行需要展示哪些信息+几行排"反推 px 值, 比直接问"多少 px"少反复.
+
+**T11.7 fab 椭圆 bug**: 父传 `class="realtime__list"` (absolute + top + bottom + height:auto) 通过 Vue class 透传应用到 PersonnelListPanel 根. 当 collapsed 时根是 `<button class="plp-fab realtime__list">`, 父 absolute 撑爆了 button 的 height:44 → 600px 椭圆. 修复: PersonnelListPanel 加 `.personnel-list-shell` wrapper 作根元素接受父 class, 内部 fab/list 不受影响. Vue 父组件向子组件透传 class 时, 子组件根元素的尺寸/定位 CSS 会被父 class 覆盖, 这是个反复踩坑点.
+
+**部署**:
+- 服务器 image 重建累计 ~10 次 (每个 task 一次 make deploy)
+- Smoke test 全程 pass
+
+
 承接 `SERVER_CHANGELOG(2).md`(vol2 已封卷,130KB)。本卷起记:**G-016 通信日志去重根治** + **G-017 驱动关联与陌生设备通路多网关化** + **G-018 驱动 devId 错配防御**。涉及跨平台 + 边缘双仓库,schema 改动 + 历史数据迁移。
 
 时间:2026-05-14
