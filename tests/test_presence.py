@@ -121,3 +121,56 @@ def test_compute_project_presence_overview(presence_fixture, app):
         # p1/p2/p3 在线, p4/p5 离线
         assert result['overview']['online'] == 3
         assert result['overview']['offline'] == 2
+
+
+from app.jobs.presence_snapshot import job_snapshot_area_presence, _aligned_now
+
+
+def test_aligned_now_5min_bucket():
+    ts = _aligned_now()
+    assert ts.minute % 5 == 0
+    assert ts.second == 0
+    assert ts.microsecond == 0
+
+
+def test_job_inserts_one_per_area_plus_outdoor(presence_fixture, app):
+    """跑一次 job, 应为 2 area + 1 None (室外) 共 3 行 (对该 project)."""
+    job_snapshot_area_presence(app)
+    with app.app_context():
+        rows = AreaPresenceSnapshot.query.filter_by(
+            project_id=presence_fixture['project_id'],
+        ).all()
+        # 2 area + 1 室外 = 3
+        area_ids = {r.area_id for r in rows}
+        assert presence_fixture['a1_id'] in area_ids
+        assert presence_fixture['a2_id'] in area_ids
+        assert None in area_ids
+        # 验数: a1 应 1 人, a2 应 1 人, None 应 1 人
+        by_aid = {r.area_id: r.online_count for r in rows}
+        assert by_aid[presence_fixture['a1_id']] == 1
+        assert by_aid[presence_fixture['a2_id']] == 1
+        assert by_aid[None] == 1
+        # 测试后清理 (避免污染下个 test)
+        for r in rows:
+            _db.session.delete(r)
+        _db.session.commit()
+
+
+def test_job_idempotent_same_ts(presence_fixture, app):
+    """同 ts 跑两次, 第二次不增行."""
+    job_snapshot_area_presence(app)
+    with app.app_context():
+        n1 = AreaPresenceSnapshot.query.filter_by(
+            project_id=presence_fixture['project_id'],
+        ).count()
+    job_snapshot_area_presence(app)
+    with app.app_context():
+        n2 = AreaPresenceSnapshot.query.filter_by(
+            project_id=presence_fixture['project_id'],
+        ).count()
+        # cleanup
+        AreaPresenceSnapshot.query.filter_by(
+            project_id=presence_fixture['project_id'],
+        ).delete()
+        _db.session.commit()
+    assert n2 == n1, f'expected idempotent, got n1={n1} n2={n2}'

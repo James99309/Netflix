@@ -2425,6 +2425,17 @@ def _maybe_start_scheduler(app):
         next_run_time=__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(seconds=20),
     )
 
+    # RTP 定位分布 (2026-05-29): 每 5 分钟采样区域人员在线数
+    from app.jobs.presence_snapshot import job_snapshot_area_presence
+    scheduler.add_job(
+        lambda: job_snapshot_area_presence(app),
+        'interval', minutes=5,
+        id='rtp_presence_snapshot',
+        replace_existing=True,
+        misfire_grace_time=60,
+        next_run_time=__import__('datetime').datetime.utcnow() + __import__('datetime').timedelta(seconds=15),
+    )
+
     scheduler.start()
     import atexit as _atexit
     _atexit.register(lambda: scheduler.shutdown(wait=False))

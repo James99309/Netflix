@@ -96,7 +96,7 @@ def compute_project_presence(project_id: int) -> dict:
       {
         'overview': { 'online': N, 'offline': M },
         'area_counts': { area_id_or_None: count },
-        'areas_meta': [ (area_id, area_name, sort_order), ... ]  # 含 (None, '室外', LARGE)
+        'areas_meta': [ {'area_id': ..., 'area_name': ..., 'sort_order': ...}, ... ]  # 含 {area_id: None, ...} 室外
       }
     """
     persons = Personnel.query.filter_by(project_id=project_id).all()
@@ -104,8 +104,11 @@ def compute_project_presence(project_id: int) -> dict:
     offline = len(persons) - online
     counts = compute_area_online_counts(project_id)
     areas = Area.query.filter_by(project_id=project_id).order_by(Area.sort_order.asc()).all()
-    areas_meta = [(a.id, a.name, a.sort_order or 0) for a in areas]
-    areas_meta.append((None, '室外', 99999))  # 末尾追加 室外伪行
+    areas_meta = [
+        {'area_id': a.id, 'area_name': a.name, 'sort_order': a.sort_order or 0}
+        for a in areas
+    ]
+    areas_meta.append({'area_id': None, 'area_name': '室外', 'sort_order': 99999})
     return {
         'overview': {'online': online, 'offline': offline},
         'area_counts': counts,
