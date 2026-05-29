@@ -417,6 +417,31 @@ async function getProjectStats(projectId) {
   }
 }
 
+async function getProjectPresence(projectId) {
+  const talkies = MOCK_DEVICES  // all 4 mock devices are talkies
+  const onlineN = talkies.length
+  const offlineN = 2  // mock fixed offline count
+  const now = Date.now()
+  function makeSeries(base) {
+    const arr = []
+    for (let i = 11; i >= 0; i--) {
+      arr.push({
+        ts: new Date(now - i * 5 * 60_000).toISOString(),
+        online: Math.max(0, base + Math.round(Math.sin(i / 2) * 2)),
+      })
+    }
+    return arr
+  }
+  return {
+    ts: new Date().toISOString(),
+    overview: { online: onlineN, offline: offlineN },
+    areas: [
+      { area_id: 8, area_name: '测试区域', online_count: Math.floor(onlineN / 2), series: makeSeries(Math.floor(onlineN / 2)) },
+      { area_id: null, area_name: '室外', online_count: Math.ceil(onlineN / 2),  series: makeSeries(Math.ceil(onlineN / 2)) },
+    ],
+  }
+}
+
 export const mockPositionsService = {
   getPosition,
   getSnapshot,
@@ -424,4 +449,5 @@ export const mockPositionsService = {
   getTrajectory,
   getTrajectoriesBatch,
   getProjectStats,
+  getProjectPresence,   // RTP 定位分布
 }

@@ -51,6 +51,10 @@ async function getProjectStats(projectId) {
   return api.get(`/api/projects/${projectId}/positions/stats`)
 }
 
+async function getProjectPresence(projectId) {
+  return api.get(`/api/projects/${projectId}/positions/presence`)
+}
+
 export const httpPositionsService = {
   getPosition,
   getSnapshot,
@@ -58,4 +62,5 @@ export const httpPositionsService = {
   getTrajectory,
   getTrajectoriesBatch,
   getProjectStats,
+  getProjectPresence,   // RTP 定位分布
 }
