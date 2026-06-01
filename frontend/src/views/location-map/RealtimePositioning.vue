@@ -26,6 +26,9 @@
         :read-only="false"
         :external-indoor-mount="true"
         :suppress-alarm="true"
+        :area-fill-scale="0.45"
+        :area-stroke="false"
+        :area-label-min-zoom="16"
         @area:dblclick="onAreaDblclick"
         @indoor:enter="onIndoorEnter"
         @indoor:exit="onIndoorExit"
@@ -174,7 +177,6 @@ import IndoorViewEmbedded from './IndoorViewEmbedded.vue'
 
 import { createMarkerEl, updateMarkerEl, deriveStatus } from './realtime/markerRenderer'
 import { createCluster } from './realtime/markerCluster'
-import { createTrailManager } from './realtime/trailRenderer'
 import { enterIndoorWithTransition, exitIndoorWithTransition } from './realtime/cinematicTransition'
 import { locateEntity as _locateEntityHelper } from './realtime/locateEntity'
 
@@ -198,7 +200,8 @@ const currentZoom = ref(null)
 
 // S4.3: 图层 visibility (localStorage 持久化)
 const STORAGE_LAYERS = 'lmg.layers'
-const layerVisibility = ref({ device: true, cluster: true, trail: true, alarmPulse: true })
+// 2026-06-01: 新增 landmark(标识物) / sysDevice(系统设备) 两层, 默认关 (opt-in, 不增重渲染负担)
+const layerVisibility = ref({ device: true, cluster: true, alarmPulse: true, landmark: false, sysDevice: false })
 try {
   const _v = localStorage.getItem(STORAGE_LAYERS)
   if (_v) Object.assign(layerVisibility.value, JSON.parse(_v))
@@ -226,11 +229,17 @@ const systems = ref([])
 const personnel = ref([])
 const departments = ref([])
 
-// ===== Marker / Cluster / Trail 实例 =====
+// ===== Marker / Cluster 实例 (拖尾已移除) =====
 const outdoorMarkers = new globalThis.Map()
 let cluster = null
-let trail = null
 let sseHandle = null
+
+// 2026-06-01: 静态图层 — 标识物 (building markers) + 系统设备 (positionable outdoor devices)
+// 数据来自"系统构建 → 设备地图"定义; 静态不随 SSE 更新, 默认隐藏, 由图层开关 show/hide.
+const landmarkData = ref([])       // [{ id, name, outdoor_pos:[lng,lat], icon_asset }]
+const sysDeviceData = ref([])      // [{ ...device, position_lng, position_lat, icon_asset, name }]
+const landmarkMarkers = []         // AMap.Marker[]
+const sysDeviceMarkers = []        // AMap.Marker[]
 
 // ===== 详情抽屉 / hover =====
 const drawerOpen = ref(false)
@@ -268,16 +277,98 @@ function applyLayerVisibility() {
   } else {
     refreshOutdoorMarkers()
   }
-  // trail: clear if off
-  if (!v.trail) {
-    trail?.clear?.()
+  // 2026-06-01: 标识物 / 系统设备 静态层 show/hide (受图层开关 + zoom 双重控制)
+  _applyZoomGatedLayers()
+}
+
+// 2026-06-01: 标识物 / 系统设备 = 图层开关 AND 显示 zoom > 16 (≤16x 聚合时连同区域大头针一起隐藏)
+const STATIC_LAYER_MIN_ZOOM = 16
+function _applyZoomGatedLayers() {
+  const v = layerVisibility.value
+  const zoomOk = Math.round(currentZoom.value ?? 99) > STATIC_LAYER_MIN_ZOOM
+  for (const m of landmarkMarkers) { (v.landmark && zoomOk) ? m.show?.() : m.hide?.() }
+  for (const m of sysDeviceMarkers) { (v.sysDevice && zoomOk) ? m.show?.() : m.hide?.() }
+}
+
+// 2026-06-01: 加载静态图层数据 (标识物 + 系统设备 outdoor 位置)
+async function loadStaticLayers() {
+  if (!projectId.value) return
+  try {
+    const r = await api.get(`/api/projects/${projectId.value}/outdoor-building-markers`)
+    landmarkData.value = Array.isArray(r) ? r : (r.items || [])
+  } catch (e) { console.error('[RTP] load landmarks failed', e) }
+  try {
+    const r = await api.get(`/api/devices/positionable?mode=outdoor&project_id=${projectId.value}`)
+    sysDeviceData.value = Array.isArray(r) ? r : (r.items || [])
+  } catch (e) { console.error('[RTP] load positionable devices failed', e) }
+}
+
+// 静态 marker 图标 HTML (icon_asset: image / 'emoji:X' / 无 → fallback)
+function _staticIconHtml(iconAsset, size, fallback) {
+  const px = Math.round(size * 0.72)
+  if (iconAsset) {
+    const url = iconAsset.file_url || ''
+    if (iconAsset.file_format === 'emoji' || url.startsWith('emoji:')) {
+      const ch = url.startsWith('emoji:') ? url.slice(6) : url
+      return `<span style="font-size:${px}px;line-height:1">${ch}</span>`
+    }
+    if (url) return `<img src="${url}" width="${px}" height="${px}" style="display:block" alt="" />`
   }
+  return `<span style="font-size:${px}px;line-height:1">${fallback}</span>`
+}
+function _createStaticEl(iconAsset, name, kind) {
+  const el = document.createElement('div')
+  el.className = `rt-static rt-static--${kind}`
+  el.title = name || (kind === 'landmark' ? '标识物' : '系统设备')
+  el.innerHTML = _staticIconHtml(iconAsset, 26, kind === 'landmark' ? '🏷️' : '📡')
+  return el
+}
+
+// 渲染静态层 (outdoor 才渲染; 先清旧, 再按数据建 marker, 默认隐藏由 applyLayerVisibility 控制 show/hide)
+function renderStaticLayers() {
+  const m = map.value
+  if (!m) return
+  for (const mk of landmarkMarkers) m.remove(mk)
+  landmarkMarkers.length = 0
+  for (const mk of sysDeviceMarkers) m.remove(mk)
+  sysDeviceMarkers.length = 0
+  if (mode.value !== 'outdoor') return
+
+  for (const bm of landmarkData.value) {
+    const pos = bm.outdoor_pos
+    if (!Array.isArray(pos) || pos[0] == null || pos[1] == null) continue
+    const el = _createStaticEl(bm.icon_asset, bm.name, 'landmark')
+    const mk = new window.AMap.Marker({
+      position: [pos[0], pos[1]], content: el,
+      offset: new window.AMap.Pixel(-13, -13), zIndex: 60,
+    })
+    mk.hide()
+    m.add(mk)
+    landmarkMarkers.push(mk)
+  }
+  for (const d of sysDeviceData.value) {
+    // Device.to_dict() 暴露的是 pos:[lng,lat] (不是 position_lng/lat)
+    const pos = d.pos
+    if (!Array.isArray(pos) || pos[0] == null || pos[1] == null) continue
+    const el = _createStaticEl(d.icon_asset, d.name, 'sysdev')
+    const mk = new window.AMap.Marker({
+      position: [pos[0], pos[1]], content: el,
+      offset: new window.AMap.Pixel(-13, -13), zIndex: 60,
+    })
+    mk.hide()
+    m.add(mk)
+    sysDeviceMarkers.push(mk)
+  }
+  applyLayerVisibility()
 }
 
 watch(layerVisibility, (v) => {
   try { localStorage.setItem(STORAGE_LAYERS, JSON.stringify(v)) } catch (_) {}
   applyLayerVisibility()
 }, { deep: true })
+
+// 2026-06-01: zoom 跨 16 边界 → 更新 标识物/系统设备 静态层显隐 (区域大头针由 LocationMapBase 自管)
+watch(currentZoom, _applyZoomGatedLayers)
 
 // ===== Derived =====
 // Sprint 1 修订: mock 模式下设备 ID (101-104) 跟真实 devices 不重合, 合成 ghost device meta
@@ -445,20 +536,24 @@ async function loadInitial() {
   } catch (e) {
     console.error('[RealtimePositioning] load personnel/departments failed', e)
   }
+  // 2026-06-01: 静态图层 (标识物 + 系统设备); 加载完若地图已就绪则渲染
+  await loadStaticLayers()
+  if (map.value) renderStaticLayers()
 }
 
 // ===== map ready =====
 async function onMapReady(mapInst) {
   map.value = mapInst
   cluster = createCluster(mapInst)
-  trail = createTrailManager({ map: mapInst })
-  // 2026-05-28: smartFollow 是 Sprint 1.5 之前 mode 切换的辅助, S2.4 cinematicTransition 接管后已 dead code, 不再实例化
+  // 2026-06-01: 幽灵拖尾已彻底移除 (3D 矢量逐帧重投影卡顿). 跟踪状态改用 marker 醒目环 + "跟踪中"标签.
   refreshOutdoorMarkers()
   // Sprint 3.2: MapToolbar zoom 数值显示
   currentZoom.value = mapInst.getZoom()
   mapInst.on('zoomend', () => { currentZoom.value = mapInst.getZoom() })
   mapInst.on('zoomchange', () => { currentZoom.value = mapInst.getZoom() })
   startStream()
+  // 2026-06-01: 静态图层 (标识物 + 系统设备) — 数据若已加载则渲染
+  renderStaticLayers()
   // S4.3: 应用初始 layer visibility
   applyLayerVisibility()
 }
@@ -470,20 +565,11 @@ function startStream() {
     onUpdate: ({ items }) => {
       for (const it of items) {
         positions.value[it.device_id] = it
-        // 2026-06-01: 幽灵拖尾只画"激活聚焦对象"的 device (不再全员拖尾)
-        if (tracking.focusDeviceIds.includes(it.device_id) && it.mode === 'outdoor' && it.outdoor) {
-          trail?.appendPoint(it.device_id, {
-            ts: Date.now(),
-            mode: 'outdoor',
-            lng: it.outdoor.lng,
-            lat: it.outdoor.lat,
-          })
-        }
       }
       refreshOutdoorMarkers()
       refreshIndoorMarkers()
       // 2026-05-28 用户规则: 跟踪时地图不动 (除用户手动拖动/缩放/旋转), 不再 followPrimary auto-pan.
-      // 主目标移动效果由 marker 自更新 + trail 幽灵拖尾呈现.
+      // 聚焦对象移动效果由 marker 自更新 (醒目环 + 标签) 呈现, 拖尾已移除.
       liveOn.value = true
     },
     onLost: ({ device_id, last_known }) => {
@@ -711,20 +797,17 @@ function onHoverDevice(deviceId) {
   hoverDevice.value = d
 }
 function onTrack(id) { selectDevice(id, { addToTrack: true }) }
-function onUntrack(id) { tracking.untrack(id); trail?.removeDevice(id) }
+function onUntrack(id) { tracking.untrack(id) }
 
 // ===== 2026-06-01: 激活聚焦交互 (取代"主目标") =====
 // 点 chip 主体 → toggle 聚焦.
 //   新聚焦/切换: 关旧拖尾 + 居中一次 + 种下该对象拖尾 + 波形环一次 (marker 聚焦环由 focusKey watch 刷).
 //   再点同一个: 取消聚焦 (拖尾由 focusKey watch 清).
 function onChipFocus(key) {
-  // 同一时刻仅 1 个对象有拖尾 — 切换/取消前先清当前
-  trail?.clear?.()
   const nowFocus = tracking.toggleFocus(key)   // true=已聚焦, false=已取消
   if (!nowFocus) return
-  _centerOnFocus()
-  _seedFocusTrail()
-  _pulseHalo(tracking.focusDeviceIds)
+  _centerOnFocus()                              // 居中一次
+  _pulseHalo(tracking.focusDeviceIds)           // 波形环一次
 }
 
 // 卡片"取消"按钮: 从卡片隐藏 + 若正被聚焦则关闭地图跟踪 (清聚焦 → 拖尾/光环由 focusKey watch 清).
@@ -749,23 +832,15 @@ function onOpenLayers(rect) {
   layerPopoverOpen.value = true
 }
 
-// 居中一次到聚焦对象 (仅此用户主动动作改地图视野; 后续 SSE 位置更新仍"地图不动")
+// 居中一次到聚焦对象 (仅此用户主动动作改地图视野; 后续 SSE 位置更新仍"地图不动").
+// 2026-06-01: 用 setCenter 即时居中 (取代 panTo 动画 — 动画期间逐帧重投影 marker 卡顿).
 function _centerOnFocus() {
   if (!map.value || mode.value !== 'outdoor') return
   for (const id of tracking.focusDeviceIds) {
     const pos = positions.value[id]
     if (pos?.mode === 'outdoor' && pos.outdoor) {
-      map.value.panTo([pos.outdoor.lng, pos.outdoor.lat])
+      map.value.setCenter([pos.outdoor.lng, pos.outdoor.lat])
       return
-    }
-  }
-}
-// 用当前位置点立刻种下拖尾首点 (后续 SSE tick 累积成线)
-function _seedFocusTrail() {
-  for (const id of tracking.focusDeviceIds) {
-    const pos = positions.value[id]
-    if (pos?.mode === 'outdoor' && pos.outdoor) {
-      trail?.appendPoint(id, { ts: Date.now(), mode: 'outdoor', lng: pos.outdoor.lng, lat: pos.outdoor.lat })
     }
   }
 }
@@ -778,9 +853,9 @@ function _pulseHalo(deviceIds) {
   setTimeout(() => els.forEach(el => el.classList.remove('is-locate-halo')), 3000)
 }
 
-// 聚焦变化 → 同步 marker 聚焦环; 失焦 (含从人员列表取消跟踪聚焦对象) 时清拖尾
-watch(() => tracking.focusKey, (nk) => {
-  if (!nk) trail?.clear?.()
+// 聚焦变化 → 同步 marker 聚焦环 / "跟踪中"标签 + 聚合 blob 的"跟踪中"标记
+watch(() => tracking.focusKey, () => {
+  cluster?.setFocusIds?.(tracking.focusDeviceIds)
   refreshOutdoorMarkers()
 })
 
@@ -804,6 +879,7 @@ watch(mode, async (newMode, oldMode) => {
     // 回 outdoor: 等下一帧 LocationMapBase 重挂后刷 markers
     await nextTick()
     refreshOutdoorMarkers()
+    renderStaticLayers()   // 2026-06-01: 重建静态层 (indoor 时被清)
   }
 })
 
@@ -1010,11 +1086,12 @@ onMounted(async () => {
 onUnmounted(() => {
   tracking.clear()
   sseHandle?.close?.()
-  trail?.destroy?.()
   cluster?.destroy?.()
   if (statsTimer) clearInterval(statsTimer)
   if (toastTimer) clearTimeout(toastTimer)
   for (const [, mk] of outdoorMarkers) map.value?.remove?.(mk)
+  for (const mk of landmarkMarkers) map.value?.remove?.(mk)
+  for (const mk of sysDeviceMarkers) map.value?.remove?.(mk)
 })
 </script>
 

@@ -37,7 +37,8 @@ import { computed } from 'vue'
 const LAYERS = [
   { key: 'device', label: '设备 marker', hint: '关闭后地图无设备点' },
   { key: 'cluster', label: '聚合 cluster', hint: '低 zoom 自动聚合' },
-  { key: 'trail', label: '跟踪拖尾', hint: '幽灵渐变线' },
+  { key: 'landmark', label: '标识物', hint: '设备地图定义的建筑标识' },
+  { key: 'sysDevice', label: '系统设备', hint: '固定落图设备位置' },
 ]
 
 const props = defineProps({

@@ -1,48 +1,27 @@
 /**
  * trailRenderer.js — 跟踪拖尾点连线管理.
  *
- * spec §3.4: 仅聚焦目标显示, 默认时长 5s, 5-10 个点连线 (alpha 渐变).
+ * spec §3.4: 仅聚焦目标显示, 默认时长 5s, 5-10 个点连线.
  *
  * 数据结构:
- *   trails = { [deviceId]: [{ ts, lng, lat, mode, x, y, floor_id }, ...] }
- *   头部 = 最旧, 尾部 = 最新.
+ *   trails = { [deviceId]: [{ ts, lng, lat, mode, ... }, ...] }  头=最旧 尾=最新.
  *
- * 2026-06-01 性能重写:
- *   原实现每个 SSE tick (1Hz) 都 map.remove() ~9 条旧 polyline + map.add() ~9 条新 polyline.
- *   在 3D/倾斜 WebGL 底图上, overlay 的增删会反复重建覆盖物树 → 持续掉帧, 取消跟踪后还要"排空"才恢复.
- *   改为**池化复用**: 每个 device 保留一组 polyline 对象, 每 tick 只 setPath() 更新几何 + 多余的 hide(),
- *   永不在 tick 内 add/remove. 颜色/粗细按"池槽位"静态预设 (越靠尾部越亮越粗), 避免每帧 setOptions 重绘.
- *   只有 removeDevice()/clear()/destroy() 才真正 map.remove().
+ * 2026-06-01 性能终版 (单线):
+ *   历史: ① 原始每 tick map.remove/add ~9 条 polyline → 严重卡顿(覆盖物树反复重建);
+ *         ② 池化复用 + 每 tick setPath ~9 条 → 改善但 3D 倾斜底图下 9 条矢量线每帧重投影仍卡.
+ *   终版: **每个 device 只用 1 条 AMap.Polyline**, 每 tick 仅 1 次 setPath(全路径). 顶点数≤MAX_POINTS,
+ *         单一覆盖物, 3D 拖动时每帧只重投影 1 条线 → 开销最低. 牺牲逐段渐变(改统一 cyan 半透明).
+ *   只有 removeDevice/clear/destroy 才真 map.remove.
  */
 
 const TRAIL_DURATION_MS = 5000
 const MAX_POINTS = 10
-const MAX_SEGS = MAX_POINTS - 1   // 最多段数 = 池容量
 
 export function createTrailManager({ map }) {
-  /** @type {Map<number, Array<{ts:number, lng:number, lat:number, mode:string, x?:number, y?:number, floor_id?:number}>>} */
+  /** @type {Map<number, Array<{ts:number, lng:number, lat:number, mode:string}>>} */
   const trails = new globalThis.Map()
-  /** @type {Map<number, Array<any>>} AMap.Polyline 池 (创建后复用, 不在 tick 内增删) */
-  const pools = new globalThis.Map()
-
-  // 池槽 i (0=最旧) 的静态样式: 越靠尾部 (i 大) 越亮越粗, 近似"幽灵"渐变.
-  function _segStyle(i) {
-    const t = (i + 1) / MAX_SEGS   // 0..1
-    return {
-      strokeColor: '#06b6d4',
-      strokeWeight: 1.5 + t * 1.8,     // 1.5 → 3.3
-      strokeOpacity: 0.15 + t * 0.65,  // 0.15 → 0.80
-      lineCap: 'round',
-      lineJoin: 'round',
-      zIndex: 50,
-    }
-  }
-
-  function _getPool(deviceId) {
-    let pool = pools.get(deviceId)
-    if (!pool) { pool = []; pools.set(deviceId, pool) }
-    return pool
-  }
+  /** @type {Map<number, any>} deviceId → 单条 AMap.Polyline (创建后复用) */
+  const lines = new globalThis.Map()
 
   function appendPoint(deviceId, point) {
     deviceId = Number(deviceId)
@@ -56,50 +35,52 @@ export function createTrailManager({ map }) {
     _redraw(deviceId, buf)
   }
 
+  function _redraw(deviceId, buf) {
+    const pts = buf
+      .filter(p => p.mode === 'outdoor' && Number.isFinite(p.lng))
+      .map(p => [p.lng, p.lat])
+    let line = lines.get(deviceId)
+    if (pts.length < 2) { line?.hide?.(); return }
+    if (!line) {
+      line = new window.AMap.Polyline({
+        path: pts,
+        strokeColor: '#06b6d4',     // cyan, 跟主题一致
+        strokeWeight: 3,
+        strokeOpacity: 0.6,         // 统一半透明 "幽灵" 观感
+        lineCap: 'round',
+        lineJoin: 'round',
+        zIndex: 50,
+        bubble: true,               // 不拦截地图事件
+      })
+      map.add(line)
+      lines.set(deviceId, line)
+    } else {
+      line.setPath(pts)
+      line.show?.()
+    }
+  }
+
   function removeDevice(deviceId) {
     deviceId = Number(deviceId)
     trails.delete(deviceId)
-    const pool = pools.get(deviceId) || []
-    pool.forEach(l => { try { map.remove(l) } catch (_) {} })
-    pools.delete(deviceId)
+    const line = lines.get(deviceId)
+    if (line) { try { map.remove(line) } catch (_) {} }
+    lines.delete(deviceId)
   }
 
   function clear() {
-    for (const id of Array.from(pools.keys())) removeDevice(id)
+    for (const id of Array.from(lines.keys())) removeDevice(id)
     trails.clear()
   }
 
-  function _redraw(deviceId, buf) {
-    const pool = _getPool(deviceId)
-    // 只对 outdoor 段画线 (本 Sprint)
-    const outdoorPoints = buf.filter(p => p.mode === 'outdoor' && Number.isFinite(p.lng))
-    const segCount = Math.max(0, outdoorPoints.length - 1)
-
-    for (let i = 0; i < segCount; i++) {
-      const path = [
-        [outdoorPoints[i].lng, outdoorPoints[i].lat],
-        [outdoorPoints[i + 1].lng, outdoorPoints[i + 1].lat],
-      ]
-      let seg = pool[i]
-      if (!seg) {
-        // 池内不存在则创建一次 (静态样式), 之后只 setPath 复用
-        seg = new window.AMap.Polyline({ path, ..._segStyle(i) })
-        map.add(seg)
-        pool[i] = seg
-      } else {
-        seg.setPath(path)
-        seg.show?.()
-      }
-    }
-    // 多余的池槽隐藏 (不 remove, 留着下次复用)
-    for (let i = segCount; i < pool.length; i++) {
-      pool[i]?.hide?.()
-    }
+  // 2026-06-01: 地图手势 (拖动/旋转/缩放) 期间临时隐藏拖尾线, 避免 3D 逐帧重投影矢量线拖慢帧率.
+  function setVisible(v) {
+    for (const line of lines.values()) { v ? line.show?.() : line.hide?.() }
   }
 
   function destroy() {
     clear()
   }
 
-  return { appendPoint, removeDevice, clear, destroy }
+  return { appendPoint, removeDevice, clear, destroy, setVisible }
 }

@@ -61,6 +61,12 @@ const props = defineProps({
   externalIndoorMount: { type: Boolean, default: false },
   // RTP 定位分布 (2026-05-29): true 时区域 polygon + 标签不显示 alarm_severity 视觉, 统一按 normal 渲染
   suppressAlarm: { type: Boolean, default: false },
+  // 2026-06-01: 区域填充透明度缩放 (RTP 传低值让蓝色底色更透, 突出地图上的人员/设备); 默认 1 不变, 不影响其他页面
+  areaFillScale: { type: Number, default: 1 },
+  // 2026-06-01: 区域色块描边开关 (RTP 传 false 取消描边, 更干净); 默认 true 不影响其他页面
+  areaStroke: { type: Boolean, default: true },
+  // 2026-06-01: 区域大头针标签只在 zoom > 此值时显示 (RTP 传 16 → ≤16x 聚合时隐藏); 默认 0 = 始终显示
+  areaLabelMinZoom: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['area:dblclick', 'indoor:enter', 'indoor:exit', 'floor:change', 'floor:resize', 'map:ready'])
@@ -314,6 +320,9 @@ function initMap() {
     map.on('pitchchange', syncOverlays)
     map.on('zoomend', checkIndoorState)
     map.on('moveend', checkIndoorState)
+    // 2026-06-01: 区域大头针标签按 zoom 显隐
+    map.on('zoomchange', _applyAreaLabelVisibility)
+    map.on('zoomend', _applyAreaLabelVisibility)
     emit('map:ready', map)
   })
 }
@@ -476,21 +485,23 @@ function drawAreas(fit = false) {
     if (!Array.isArray(a.boundary_polygon) || a.boundary_polygon.length < 3) continue
     const effSeverity = props.suppressAlarm ? 'normal' : a.alarm_severity
     const style = SEVERITY_STYLE[effSeverity] || SEVERITY_STYLE.normal
+    const fillOp = style.opacity * props.areaFillScale   // 2026-06-01: RTP 调透明度突出人员
+    const strokeW = props.areaStroke ? 2 : 0             // 2026-06-01: RTP 取消区域描边
     const poly = new window.AMap.Polygon({
       path: a.boundary_polygon,
       strokeColor: style.strokeColor,
-      strokeWeight: 2,
+      strokeWeight: strokeW,
       strokeOpacity: 0.9,
       fillColor: style.fillColor,
-      fillOpacity: style.opacity,
+      fillOpacity: fillOp,
       bubble: true,
     })
     poly._origStyle = {
       strokeColor: style.strokeColor,
-      strokeWeight: 2,
+      strokeWeight: strokeW,
       strokeOpacity: 0.9,
       fillColor: style.fillColor,
-      fillOpacity: style.opacity,
+      fillOpacity: fillOp,
     }
     poly._areaRef = a
     map.add(poly)
@@ -518,6 +529,15 @@ function drawAreas(fit = false) {
 
   if (fit) fitMapToAreas()
   if (selectedAreaId.value) _refreshAreaHighlight()
+  _applyAreaLabelVisibility()
+}
+
+// 2026-06-01: 区域大头针标签按 zoom 显隐 (RTP: >16x 显示, ≤16x 聚合时隐藏)
+function _applyAreaLabelVisibility() {
+  if (!map || !props.areaLabelMinZoom) return
+  const z = map.getZoom?.() ?? 99
+  const show = Math.round(z) > props.areaLabelMinZoom   // 跟工具栏显示的 "Nx" 一致
+  for (const mk of markers) { show ? mk.show?.() : mk.hide?.() }
 }
 
 function fitMapToAreas() {
