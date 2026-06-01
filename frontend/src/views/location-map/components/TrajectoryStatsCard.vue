@@ -128,7 +128,8 @@ function fmtDwellDuration(s) {
 <style scoped>
 .trajectory-stats-card {
   width: 320px;
-  background: var(--lmg-panel-bg);
+  /* 2026-06-02: 透明度对齐其它卡片 (player/query 用 0.96) */
+  background: rgba(255, 255, 255, 0.96);
   backdrop-filter: var(--lmg-panel-backdrop);
   -webkit-backdrop-filter: var(--lmg-panel-backdrop);
   border: 1px solid var(--lmg-panel-border);

@@ -3,18 +3,16 @@
   Sprint 2A 重写 (替换 Sprint 0 占位 shell).
 
   整合:
-    - LocationMapBase (outdoor 模式, 复用 Sprint 0)
-    - TrajectoryQueryBar (Sprint 2A 新)
-    - DeviceListPanel (复用 Sprint 1, clickAction='addToQuery')
-    - TrajectoryStatsCard (Sprint 2A 新)
-    - TrajectoryPlayer (Sprint 2A 新)
-    - trajectoryRenderer (Sprint 2A 新)
-    - mock positionsService.getTrajectoriesBatch (Sprint 2A 扩展)
+    - LocationMapBase (outdoor 模式)
+    - HistoryQueryPanel (2026-06-01 重设计: 人员+未绑定对讲机 列表 + 已选目标 + 时间范围 + 查询)
+    - PersonnelDetailDrawer (复用, 信息展示)
+    - TrajectoryStatsCard (回放态右侧)
+    - TrajectoryPlayer (多轨 + 顶部对象 chips + 退出 + 滑入滑出)
+    - trajectoryRenderer / trajectoryEvents
+    - mock positionsService.getTrajectoriesBatch
 
-  Sprint 2B 待补:
-    - indoor 段渲染 (现 indoor 段时间轴标灰 + marker hide + toast)
-    - 跨界自动 flip
-    - 楼层切换计数 / 区域停留 Top 统计
+  2026-06-01 重设计: 查询态 ↔ 回放态状态机 (playbackActive);
+    查询目标 = person/device 混合 (selectedTargets ≤3, 人员→primary_device_id).
 -->
 <template>
   <div class="history-trajectory">
@@ -55,38 +53,29 @@
       <!-- 浮窗 1: 左上标题胶囊 (无手动切 mode, indoor 时含 "强制室外" 应急按钮) -->
       <TitleCapsule
         :mode="currentMode"
-        v-model:selected-area-id="selectedAreaIdForCapsule"
-        :areas="areas"
         page-title="历史轨迹"
         @force-outdoor="onForceOutdoor"
       />
 
-      <!-- 浮窗 2: 右上 — 查询配置 (HT-S4.1 内部浮窗化, ref 供查询后自动折叠) -->
-      <TrajectoryQueryBar
-        ref="queryBarRef"
-        v-model:selected-device-ids="selectedDeviceIds"
+      <!-- 左侧统一查询面板 (查询态显示; 回放态 is-hidden 滑出) -->
+      <HistoryQueryPanel
+        :class="['history__query', 'lmg-z-list', { 'is-hidden': playbackActive }]"
+        :personnel="personnel"
+        :devices="enrichedDevices"
+        :departments="departments"
+        :selected-targets="selectedTargets"
+        :favorite-keys="favorites.keys"
         v-model:time-range="timeRange"
-        :devices="enrichedDevices"
+        @toggle-select="onToggleSelect"
+        @remove-target="onRemoveTarget"
         @query="onQuery"
-        class="history__queryBar lmg-z-overview"
+        @open-detail="onOpenDetail"
       />
 
-      <!-- 左侧设备列表 (HT-S1 沿用旧, addToQuery 模式) -->
-      <DeviceListPanel
-        :devices="enrichedDevices"
-        :mode="'outdoor'"
-        :product-types="productTypes"
-        :systems="systems"
-        :areas="areas"
-        v-model:collapsed="listCollapsed"
-        :click-action="'addToQuery'"
-        @click-device="onClickDeviceListItem"
-        class="history__list lmg-z-list"
-      />
-
-      <!-- 右侧统计 (HT-S4 才浮窗化, HT-S1 暂时挂这里) -->
+      <!-- 右侧统计 (回放态显示) -->
       <TrajectoryStatsCard
         v-if="trajectoriesMap.size > 0"
+        v-show="playbackActive"
         :trajectories="trajectoriesMap"
         v-model:active-id="statsActiveId"
         :mode="'outdoor'"
@@ -106,31 +95,38 @@
         @open-layers="() => {}"
       />
 
-      <!-- 浮窗 8: 底部全宽 TrajectoryPlayer (HT-S4 才浮窗化, HT-S1 暂时挂这里) -->
-      <TrajectoryPlayer
-        v-if="hasQueried"
-        :start-ts="windowStartTs"
-        :end-ts="windowEndTs"
-        v-model:current-ts="currentTs"
-        v-model:playing="playing"
-        v-model:speed="speed"
-        :tracks="playerTracks"
-        v-model:active-id="statsActiveId"
-        @frame:prev="onFramePrev"
-        @frame:next="onFrameNext"
-        class="history__player lmg-z-tracking"
+      <!-- 浮窗 8: 底部全宽 TrajectoryPlayer (回放态从底部滑入) -->
+      <transition name="player-slide">
+        <TrajectoryPlayer
+          v-if="playbackActive"
+          :start-ts="windowStartTs"
+          :end-ts="windowEndTs"
+          v-model:current-ts="currentTs"
+          v-model:playing="playing"
+          v-model:speed="speed"
+          :tracks="playerTracks"
+          v-model:active-id="statsActiveId"
+          v-model:dwell-label-visible="dwellLabelVisible"
+          @frame:prev="onFramePrev"
+          @frame:next="onFrameNext"
+          @exit="onExitPlayback"
+          class="history__player lmg-z-tracking"
+        />
+      </transition>
+
+      <!-- 详情抽屉 (复用 PersonnelDetailDrawer, 纯信息展示; 隐藏 定位/跟踪/历史/收藏; 弹出位置同实时定位) -->
+      <PersonnelDetailDrawer
+        v-model:open="drawerOpen"
+        :active-key="drawerActiveKey"
+        :personnel="personnel"
+        :devices="enrichedDevices"
+        :positions="{}"
+        :tracking="detailTrackingStub"
+        :favorites="favorites"
+        :hide-actions="true"
+        class="history__drawer lmg-z-drawer"
+        :style="{ top: drawerTop + 'px' }"
       />
-
-      <!-- Placeholder (查询前) -->
-      <div v-if="!hasQueried" class="history__placeholder lmg-panel">
-        <p>选择目标 + 时间范围, 点击"查询"按钮开始</p>
-      </div>
-
-      <!-- 停留时长 toggle: HT-S1 暂时挂左下角 (代替原 history-toolbar chrome) -->
-      <label class="history__dwell-toggle lmg-panel">
-        <input type="checkbox" v-model="dwellLabelVisible" />
-        <span>显示停留时长</span>
-      </label>
     </div>
 
     <transition name="toast-fade">
@@ -143,13 +139,14 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useProjectStore } from '../../stores/project'
+import { useFavoritesStore } from '../../stores/favorites'
 import { positionsService } from '../../services/positions'
 import { getMockDeviceMeta } from '../../services/positions/mock'
 import { api } from '../../api'
 
 import LocationMapBase from './components/LocationMapBase.vue'
-import DeviceListPanel from './components/DeviceListPanel.vue'
-import TrajectoryQueryBar from './components/TrajectoryQueryBar.vue'
+import HistoryQueryPanel from './components/HistoryQueryPanel.vue'
+import PersonnelDetailDrawer from './components/PersonnelDetailDrawer.vue'
 import TrajectoryStatsCard from './components/TrajectoryStatsCard.vue'
 import TrajectoryPlayer from './components/TrajectoryPlayer.vue'
 import HistoryIndoorView from './HistoryIndoorView.vue'
@@ -169,9 +166,10 @@ const projectId = computed(() =>
 )
 
 // ===== UI 状态 =====
-const selectedDeviceIds = ref([])
+// 2026-06-01 重设计: 查询目标改为 person/device 混合 (selectedTargets), 状态机 playbackActive 驱动查询态↔回放态
+const selectedTargets = ref([])   // [{ key, kind, device_id, name }] ≤3
+const playbackActive = ref(false)
 const timeRange = ref({ mode: 'preset', preset: '24h' })
-const listCollapsed = ref(false)
 const statsActiveId = ref(null)
 const hasQueried = ref(false)
 const playing = ref(false)
@@ -181,15 +179,21 @@ const windowStartTs = ref(0)
 const windowEndTs = ref(0)
 const toastMessage = ref('')
 
+// 人员 / 部门 (查询目标列表用)
+const personnel = ref([])
+const departments = ref([])
+
+// 详情抽屉 (复用 PersonnelDetailDrawer, 信息展示; 历史无跟踪概念 → tracking 用桩)
+const favorites = useFavoritesStore()
+const drawerOpen = ref(false)
+const drawerActiveKey = ref(null)
+const drawerTop = ref(72)   // 详情卡顶部跟随点击按钮 (同实时定位)
+const detailTrackingStub = { isTracked: () => false, focusKey: null, focusDeviceIds: [] }
+
 // Sprint 2C: A4 停留时长 label 显示开关 (state lift 自子组件, prop 传给 HistoryIndoorView)
 const dwellLabelVisible = ref(true)
 
-// HT-S1.3: TitleCapsule 用的 area select (跟 query selectedDeviceIds 是独立概念, 仅用于 outdoor 时 panTo 区域 / indoor 时切区域)
-const selectedAreaIdForCapsule = ref(null)
 const currentZoom = ref(null)
-
-// HT-S4.1: TrajectoryQueryBar ref, 查询后自动折叠
-const queryBarRef = ref(null)
 
 // Sprint 2B Plan B: 模式 flip 状态
 const currentMode = ref('outdoor')  // 'outdoor' | 'indoor'
@@ -282,18 +286,45 @@ async function loadInitial() {
     productTypes.value = Array.isArray(pt) ? pt : (pt.items || [])
     systems.value = Array.isArray(sys) ? sys : (sys.items || [])
   } catch (e) { console.error('[HistoryTrajectory] meta', e) }
+  // 人员 + 部门 (查询目标列表分组用; 失败不阻塞)
+  try {
+    const [pp, dp] = await Promise.all([
+      api.get(`/api/personnel?project_id=${projectId.value}`),
+      api.get(`/api/departments?project_id=${projectId.value}`),
+    ])
+    personnel.value = Array.isArray(pp) ? pp : (pp.items || [])
+    departments.value = Array.isArray(dp) ? dp : (dp.items || [])
+  } catch (e) { console.error('[HistoryTrajectory] personnel/departments', e) }
 }
 
-// ===== 设备列表单击 = 加入/移除查询目标 =====
-function onClickDeviceListItem(deviceId) {
-  if (selectedDeviceIds.value.includes(deviceId)) {
-    selectedDeviceIds.value = selectedDeviceIds.value.filter(x => x !== deviceId)
-  } else {
-    if (selectedDeviceIds.value.length >= 3) {
-      toast('最多 3 个目标')
-      return
+// ===== 查询目标 加入/移除 =====
+function onToggleSelect(target) {
+  if (!target) return
+  const exists = selectedTargets.value.find(t => t.key === target.key)
+  if (exists) {
+    selectedTargets.value = selectedTargets.value.filter(t => t.key !== target.key)
+    return
+  }
+  if (selectedTargets.value.length >= 3) { toast('最多选择 3 个目标'); return }
+  if (target.device_id == null) { toast('该目标无可用对讲机'); return }
+  selectedTargets.value = [...selectedTargets.value, target]
+}
+function onRemoveTarget(key) {
+  selectedTargets.value = selectedTargets.value.filter(t => t.key !== key)
+}
+function onOpenDetail(key, btnEl) {
+  if (!key) return
+  drawerActiveKey.value = key
+  drawerOpen.value = true
+  // 详情卡 top 跟随点击按钮 (同实时定位 onOpenDetail)
+  if (btnEl && typeof btnEl.getBoundingClientRect === 'function') {
+    const wrap = btnEl.closest('.history__map-wrap--immersive')
+      || document.querySelector('.history__map-wrap--immersive')
+    if (wrap) {
+      const wrapTop = wrap.getBoundingClientRect().top
+      const btnTop = btnEl.getBoundingClientRect().top
+      drawerTop.value = Math.max(8, btnTop - wrapTop)
     }
-    selectedDeviceIds.value = [...selectedDeviceIds.value, deviceId]
   }
 }
 
@@ -309,7 +340,9 @@ function onMapReady(mapInst) {
 
 // ===== 查询 =====
 async function onQuery() {
-  if (!projectId.value || !selectedDeviceIds.value.length) return
+  if (!projectId.value || !selectedTargets.value.length) return
+  const targets = selectedTargets.value
+  const deviceIds = targets.map(t => t.device_id)
   // 解析时间窗
   let start, end
   if (timeRange.value.mode === 'preset') {
@@ -330,41 +363,48 @@ async function onQuery() {
   try {
     const batch = await positionsService.getTrajectoriesBatch(
       projectId.value,
-      selectedDeviceIds.value,
+      deviceIds,
       { start, end, simplify: true, epsilon_m: 1.0 }
     )
     const newMap = new globalThis.Map()
-    selectedDeviceIds.value.forEach((id, idx) => {
-      const r = batch.results.find(x => x.device_id === id)
+    targets.forEach((tgt, idx) => {
+      const r = batch.results.find(x => x.device_id === tgt.device_id)
       if (!r) return
-      const device = enrichedDevices.value.find(d => d.device_id === id) || { device_id: id, name: `设备 ${id}` }
       // 客户端再过一遍抽稀 (mock 已生成 80 点, 一般不触发, > 1000 才有意义)
       const points = r.points.length > 1000 ? simplifyTrajectory(r.points, 1.0) : r.points
-      // stops/stats 用 mock 自带 (mock 内已算), 后续切真后端时同款
-      const trajectory = {
-        device_id: id,
+      newMap.set(tgt.device_id, {
+        device_id: tgt.device_id,
         color: COLOR_POOL[idx % COLOR_POOL.length],
         points,
         stats: r.stats,
         stops: r.stops || detectStops(points),
-        _device: device,
-      }
-      newMap.set(id, trajectory)
+        _device: { device_id: tgt.device_id, name: tgt.name },   // 显示用人员/对讲机名
+      })
     })
     trajectoriesMap.value = newMap
-    statsActiveId.value = selectedDeviceIds.value[0] || null
+    statsActiveId.value = targets[0]?.device_id || null
     hasQueried.value = true
+    playbackActive.value = true     // 进入回放态: 查询面板收起, 播放器滑入
     // 喂给 renderer
     trajectoryRenderer?.setTrajectories(newMap)
     trajectoryRenderer?.setPlaybackProgress(windowStartTs.value)
     // viewport fit (粗略: outdoor 段 lng/lat 包围盒)
     _fitOutdoorBounds()
-    // HT-S4.1: 查询成功后自动折叠 QueryBar, 让用户专注地图
-    queryBarRef.value?.collapse?.()
   } catch (e) {
     console.error('[HistoryTrajectory] batch query failed', e)
     toast('查询失败')
   }
+}
+
+// ===== 退出回放 → 回查询态 (停播 + 清轨迹渲染, 保留 selectedTargets 便于微调) =====
+function onExitPlayback() {
+  playing.value = false
+  playbackActive.value = false
+  trajectoriesMap.value = new globalThis.Map()
+  trajectoryRenderer?.setTrajectories(new globalThis.Map())
+  currentMode.value = 'outdoor'
+  currentIndoorAreaId.value = null
+  currentIndoorFloorId.value = null
 }
 
 function _fitOutdoorBounds() {
@@ -536,17 +576,9 @@ function onToggleFullscreen() {
   else document.documentElement.requestFullscreen?.()
 }
 
-// HT-S1.3: TitleCapsule area select 处理 (跟 query 的 selectedDeviceIds 独立)
-watch(selectedAreaIdForCapsule, (areaId) => {
-  if (!areaId || !map.value) return
-  const area = areas.value.find(a => a.id === areaId)
-  if (area && Number.isFinite(area.center_lng)) {
-    map.value.panTo([area.center_lng, area.center_lat])
-  }
-})
-
 // ===== 生命周期 =====
 onMounted(async () => {
+  favorites.load?.()   // 收藏 tab / ★ / 详情卡收藏态
   await loadInitial()
 })
 onUnmounted(() => {
@@ -582,26 +614,28 @@ onUnmounted(() => {
   height: 100%;
 }
 
-/* HT-S4.1: QueryBar 外层定位 (组件内部已浮窗化, 此处仅做 position/top/right) */
-.history__queryBar {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  z-index: 30;
-}
-.history__list {
+/* 2026-06-01: 左侧统一查询面板 (查询态显示, 回放态 is-hidden 滑出左侧) */
+.history__query {
   position: absolute;
   top: 72px;
   left: 16px;
-  bottom: 220px;  /* 留多轨 player 高度 (最多 3 条 ~200px) */
-  height: auto;
+  bottom: 16px;
+  width: 360px;
+  z-index: 30;
+  transition: transform 0.35s cubic-bezier(0.22,0.61,0.36,1), opacity 0.35s ease;
+}
+.history__query.is-hidden {
+  transform: translateX(-110%);
+  opacity: 0;
+  pointer-events: none;
 }
 .history__stats {
   position: absolute;
   top: 72px;
   right: 16px;
-  bottom: 220px;
   height: auto;
+  /* 2026-06-02: 降高度 + 与底部播放器(最高 3 对象 ~248px)留 264px 清空, 避免干涉 */
+  max-height: calc(100% - 72px - 264px);
   width: 320px;
 }
 .history__player {
@@ -612,42 +646,31 @@ onUnmounted(() => {
   z-index: 45;
 }
 
-/* HT-S1: 旧 DeviceListPanel 内部 absolute 定位需让位浮窗外层 */
-.history__list :deep(.device-list-panel) {
+/* 详情抽屉 (复用 PersonnelDetailDrawer, 弹出位置同实时定位: 左侧面板右缘, top 跟随按钮) */
+.history__drawer {
+  position: absolute;
+  /* top 由 :style="{ top: drawerTop + 'px' }" 动态设, 默认 72 */
+  left: 388px;          /* 查询面板 left:16 + width:360 + 12 gap */
+  width: 360px;
+  height: auto;
+  max-height: calc(100vh - 100px);
+  z-index: 55;
+}
+.history__drawer > * { pointer-events: auto; }
+.history__drawer :deep(.personnel-detail-drawer) {
   position: relative !important;
-  height: 100%;
+  top: auto; right: auto; bottom: auto;
+  width: 100%;
 }
 
-/* HT-S1: placeholder (查询前) */
-.history__placeholder {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  padding: 20px 32px;
-  color: var(--lmg-text-muted);
-  font-size: 14px;
-  pointer-events: none;
-  z-index: 10;
+/* 播放器滑入/滑出 (回放态进出) */
+.player-slide-enter-active, .player-slide-leave-active {
+  transition: transform 0.4s cubic-bezier(0.22,0.61,0.36,1), opacity 0.4s ease;
 }
-
-/* HT-S1: 停留时长 toggle 浮窗化 (代替原 history-toolbar chrome) */
-.history__dwell-toggle {
-  position: absolute;
-  left: 16px;
-  bottom: 210px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  font-size: 12px;
-  cursor: pointer;
-  color: var(--lmg-text-secondary);
-  user-select: none;
-  z-index: 45;
+.player-slide-enter-from, .player-slide-leave-to {
+  transform: translateY(120%);
+  opacity: 0;
 }
-.history__dwell-toggle:hover { color: var(--lmg-text-primary); }
-.history__dwell-toggle input { cursor: pointer; }
 
 .ht-toast {
   position: absolute;

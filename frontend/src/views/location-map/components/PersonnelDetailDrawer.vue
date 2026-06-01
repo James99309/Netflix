@@ -25,7 +25,7 @@
         </header>
 
         <!-- 主操作行 -->
-        <div class="pdd-actions">
+        <div v-if="!hideActions" class="pdd-actions">
           <button
             class="pdd-btn"
             :class="{ 'is-active': isTracked }"
@@ -131,7 +131,7 @@
           </div>
         </header>
 
-        <div class="pdd-actions">
+        <div v-if="!hideActions" class="pdd-actions">
           <button
             class="pdd-btn"
             :class="{ 'is-active': isTracked }"
@@ -205,6 +205,8 @@ const props = defineProps({
   positions: { type: Object, default: () => ({}) },
   tracking: { type: Object, required: true },
   favorites: { type: Object, required: true },
+  // 2026-06-02: 历史轨迹复用时传 true → 隐藏 定位/跟踪/历史/收藏 操作行 (纯信息展示). realtime 默认 false 不变.
+  hideActions: { type: Boolean, default: false },
 })
 defineEmits(['update:open', 'track-toggle', 'favorite-toggle', 'locate', 'jump-history', 'open-device'])
 

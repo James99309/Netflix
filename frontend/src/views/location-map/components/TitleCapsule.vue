@@ -29,32 +29,17 @@
       title="退出室内看全貌 (会暂停播放, 点播放或拖时间轴恢复自动 flip)"
       @click="$emit('force-outdoor')"
     >⤴ 强制室外</button>
-
-    <select
-      class="tc-area"
-      :value="selectedAreaId ?? ''"
-      @change="onAreaChange"
-    >
-      <option value="" disabled>选择区域</option>
-      <option v-for="a in areas" :key="a.id" :value="a.id">{{ a.name }}</option>
-    </select>
   </div>
 </template>
 
 <script setup>
+// 2026-06-02: 移除区域下拉 (查询面板接管目标选择); 宽度对齐左侧查询面板 (360px).
 defineProps({
   mode: { type: String, default: 'outdoor' },
-  selectedAreaId: { type: Number, default: null },
-  areas: { type: Array, default: () => [] },
   pageTitle: { type: String, default: '历史轨迹' },
 })
 
-const emit = defineEmits(['update:selectedAreaId', 'force-outdoor'])
-
-function onAreaChange(e) {
-  const v = e.target.value
-  emit('update:selectedAreaId', v === '' ? null : Number(v))
-}
+defineEmits(['force-outdoor'])
 </script>
 
 <style scoped>
@@ -62,6 +47,8 @@ function onAreaChange(e) {
   position: absolute;
   top: 16px;
   left: 16px;
+  width: 360px;             /* 2026-06-02: 与左侧查询面板同宽 */
+  box-sizing: border-box;
   height: 40px;
   display: inline-flex;
   align-items: center;
@@ -125,16 +112,5 @@ function onAreaChange(e) {
 .tc-force-outdoor:hover {
   background: var(--lmg-accent);
   color: var(--lmg-text-on-accent);
-}
-
-.tc-area {
-  padding: 4px 10px;
-  border: 1px solid rgba(15,23,42,0.08);
-  border-radius: 6px;
-  background: rgba(255,255,255,0.6);
-  font-size: 12px;
-  color: var(--lmg-text-primary);
-  min-width: 120px;
-  cursor: pointer;
 }
 </style>

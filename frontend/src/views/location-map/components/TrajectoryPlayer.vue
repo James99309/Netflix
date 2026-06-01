@@ -22,6 +22,29 @@
 -->
 <template>
   <div class="trajectory-player">
+    <!-- 顶部: 查询对象 chips + 退出回放 -->
+    <div class="tp-objects" v-if="tracks.length">
+      <div class="tp-obj-chips">
+        <button
+          v-for="t in tracks"
+          :key="t.device_id"
+          class="tp-obj-chip"
+          :class="{ active: t.isActive }"
+          :style="{ '--c': t.color }"
+          @click="onChipClick(t)"
+          type="button"
+        >
+          <span class="tp-obj-dot"></span>{{ t.name }}
+        </button>
+      </div>
+      <label class="tp-dwell" title="室内停留时长标签">
+        <input type="checkbox" :checked="dwellLabelVisible"
+               @change="$emit('update:dwellLabelVisible', $event.target.checked)" />
+        <span>显示停留时长</span>
+      </label>
+      <button class="tp-exit" @click="$emit('exit')" title="退出回放, 重新选择" type="button">✕ 退出回放</button>
+    </div>
+
     <!-- 共享控制行 -->
     <div class="tp-controls">
       <button class="tp-play" @click="$emit('update:playing', !playing)" :title="playing ? '暂停' : '播放'">
@@ -87,9 +110,10 @@ const props = defineProps({
   // 多轨: [{ device_id, name, color, indoorSegments:[{start_ts,end_ts}], events:[{ts,type,label}], isActive }]
   tracks: { type: Array, default: () => [] },
   activeId: { type: [Number, String], default: null },
+  dwellLabelVisible: { type: Boolean, default: true },   // 室内停留时长 label 显隐 (传给 indoor view)
 })
 
-const emit = defineEmits(['update:currentTs', 'update:playing', 'update:speed', 'frame:prev', 'frame:next', 'update:activeId'])
+const emit = defineEmits(['update:currentTs', 'update:playing', 'update:speed', 'frame:prev', 'frame:next', 'update:activeId', 'exit', 'update:dwellLabelVisible'])
 
 const SPEEDS = [0.5, 1, 2, 4, 8]
 const GUTTER_PX = 96  // 左侧设备 chip 固定宽度 (须与 CSS .tp-row-chip width 一致)
@@ -241,6 +265,29 @@ watch(() => [props.tracks, props.activeId], async () => {
   font-size: 12px;
   color: var(--lmg-text-primary);
 }
+
+/* 顶部对象 chips + 退出 */
+.tp-objects { display: flex; align-items: center; gap: 10px; }
+.tp-obj-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+.tp-obj-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border: 1px solid rgba(15,23,42,0.12); background: rgba(255,255,255,0.6); border-radius: 14px;
+  font-size: 12px; color: var(--lmg-text-secondary); cursor: pointer; transition: all 0.12s;
+}
+.tp-obj-chip:hover { background: var(--lmg-hover-bg); color: var(--lmg-text-primary); }
+.tp-obj-chip.active { border-color: var(--c); color: var(--c); font-weight: 600; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+.tp-obj-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex-shrink: 0; }
+.tp-exit {
+  flex-shrink: 0; padding: 5px 12px; border: 1px solid rgba(15,23,42,0.12); background: rgba(255,255,255,0.6);
+  border-radius: 8px; font-size: 12px; color: var(--lmg-text-secondary); cursor: pointer;
+}
+.tp-exit:hover { background: var(--lmg-hover-bg); color: #dc2626; border-color: rgba(220,38,38,0.3); }
+.tp-dwell {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--lmg-text-secondary); cursor: pointer; user-select: none; white-space: nowrap;
+}
+.tp-dwell:hover { color: var(--lmg-text-primary); }
+.tp-dwell input { cursor: pointer; }
 
 /* 控制行 */
 .tp-controls { display: flex; align-items: center; gap: 12px; }
