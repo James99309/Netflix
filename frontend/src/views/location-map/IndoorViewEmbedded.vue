@@ -271,7 +271,8 @@
           <!-- S6.A 楼栋迷你视图 (plan §8.3) — 中央左下角浮起, 整栋楼缩略
                阈值 ≥6 层启用; 超高层 (>30) 拉满中央高度, 普通建筑紧凑显示
                @mousedown.stop 同样阻止 pan 拖拽吸走 click -->
-          <div v-if="floors.length >= 6" class="building-mini-floating"
+          <!-- 历史轨迹/大屏 (非 floating): 保留旧楼栋迷你视图 (≥6 层) -->
+          <div v-if="!floatingLayout && floors.length >= 6" class="building-mini-floating"
                @mousedown.stop @mouseup.stop>
             <div class="bm-head">
               <div class="bm-head-title">楼栋视图</div>
@@ -292,6 +293,51 @@
                    :title="`${f._label} · ${f._useTypeLabel} · ${f._statusText}`"
                    @click.stop="selectFloor(f)">
                 <span class="bm-floor-num" v-if="bmShowLabel">{{ f._label }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2026-06-01 v2 楼栋视图: 业态段竖向堆叠 (横向条+文字+告警), hover 段平滑弹出该业态楼层 -->
+          <div v-if="floatingLayout && buildingSegments.length >= 1"
+               class="bv2" ref="bvFloatingEl"
+               :style="{ left: bvLeft }"
+               @mouseleave="onBvLeave"
+               @mousedown.stop @mouseup.stop>
+            <!-- 业态段条 (随业态数增高, 不撑满) -->
+            <div class="bv2-rail">
+              <div v-for="(seg, idx) in buildingSegments" :key="`bv2s-${idx}`"
+                   class="bv2-seg"
+                   :class="{ active: hoveredSeg && hoveredSeg.idx === idx }"
+                   :style="{ '--seg-color': seg.color }"
+                   @mouseenter="onSegHover(seg, idx)">
+                <span class="bv2-seg-name">{{ seg.useType }}</span>
+                <span class="bv2-seg-range">{{ seg.range }}</span>
+                <span class="bv2-seg-alarm-slot">
+                  <span v-if="seg.hasAlarm" class="bv2-seg-alarm" title="该业态段有告警"></span>
+                </span>
+              </div>
+            </div>
+            <!-- 楼层弹层 (单个, 底部锚定; 左边框取业态色做关联; 段间只换内容不消失) -->
+            <div class="bv2-popup" v-show="hoveredSeg"
+                 @mouseenter="onPopupEnter" @mouseleave="onPopupLeave"
+                 :style="{ '--seg-color': hoveredSeg ? hoveredSeg.color : '#64748b' }">
+              <div class="bv2-popup-head">
+                <span class="bv2-popup-dot"></span>{{ hoveredSeg ? hoveredSeg.useType : '' }}
+                <span class="bv2-popup-range">{{ hoveredSeg ? hoveredSeg.range : '' }}</span>
+              </div>
+              <div class="bv2-popup-list">
+                <div v-for="f in (hoveredSeg ? hoveredSeg.floors : [])" :key="`bv2pf-${f.id}`"
+                     class="bv2-pf"
+                     :class="{ active: currentFloor?.id === f.id, alarm: f._status === 'alarm' }"
+                     @click.stop="onFloorPick(f)">
+                  <span class="bv2-pf-num">{{ f._label }}</span>
+                  <span class="bv2-pf-dot" :class="`st-${f._status}`"></span>
+                  <span class="bv2-pf-counts">
+                    <span v-if="f._deviceCount" class="cnt">{{ f._deviceCount }}台</span>
+                    <span v-if="f._personCount" class="cnt cnt-person">{{ f._personCount }}人</span>
+                    <span v-if="f._alarmCount" class="cnt cnt-alarm">{{ f._alarmCount }}告警</span>
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -349,9 +395,21 @@
         </div>
       </main>
 
+      <!-- 2026-06-01: floating 模式右侧面板默认隐藏, 收起态显示一个展开球 (跟人员列表一致) -->
+      <button v-if="floatingLayout && !rightPanelOpen && !selectedDeviceId"
+              class="bv-right-fab" @click="rightPanelOpen = true" title="展开楼层人员设备详情" type="button">
+        <ClipboardList :size="20" />
+      </button>
+
       <!-- 右栏: 面包屑+退出 + 搜索 + 信息面板 -->
       <!-- 5.13 详情态右栏加宽 (with-detail), 给堆叠时序图留出可读宽度 -->
-      <aside class="indoor-right" :class="{ 'with-detail': !!selectedDeviceId }">
+      <aside class="indoor-right" :class="{ 'with-detail': !!selectedDeviceId }"
+             v-show="!floatingLayout || rightPanelOpen || selectedDeviceId">
+        <!-- 2026-06-01: floating 模式收起按钮 (右上角) -->
+        <button v-if="floatingLayout" class="bv-right-collapse"
+                @click="rightPanelOpen = false; selectedDeviceId && closeDetail()" title="收起" type="button">
+          <ChevronRight :size="16" />
+        </button>
         <!-- S7.C 室内集成: 选中设备时切换到详情面板 -->
         <template v-if="selectedDeviceId">
           <div class="ddp-back-bar">
@@ -430,9 +488,9 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, watchEffect, defineAsyncComponent } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, watchEffect, nextTick, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, ChevronLeft, Cpu, Users, RotateCcw } from 'lucide-vue-next'
+import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, ChevronLeft, ChevronRight, Cpu, Users, ClipboardList, RotateCcw } from 'lucide-vue-next'
 // S8 perf: DeviceDetailPanel 只在选中第一台 marker 时才下载 (跟 TopologyView 共享同一份 chunk)
 //   加 errorComponent + loadingComponent fallback: 多次部署清 assets 后, 旧 tab 引用的旧 chunk hash 会 404,
 //   原来 defineAsyncComponent 默认对失败渲染为空 → 用户看到空白. 给出明确提示让用户刷新.
@@ -464,6 +522,8 @@ const props = defineProps({
   embedded: { type: Boolean, default: false },  // true 时 exit emit 而非 router.push
   // Sprint 2.6 (2026-05-28): 浮窗模式 — 实时定位入口默认 true, 把三栏布局重排为左右浮窗叠在中央楼层图之上
   floatingLayout: { type: Boolean, default: false },
+  // 2026-06-01: 左侧人员列表折叠态 → 楼栋缩略条 left 定位跟随
+  personnelListCollapsed: { type: Boolean, default: false },
 })
 const emit = defineEmits(['exit'])
 
@@ -521,9 +581,50 @@ const buildingMiniFloors = computed(() => {
                   : '无设备',
       _useTypeColor: utColor,
       _useTypeLabel: f.use_type || '未分类',
+      _deviceCount: b.device_count || 0,
+      _alarmCount: b.alarm_count || 0,
+      _personCount: b.person_count || 0,
     }
   })
 })
+// 2026-06-01: 业态分段 — 按"楼层连续性"切分 (1-5F 办公 / 6-9F 酒店 / 10-20F 办公 算 3 段, 不合并)
+const buildingSegments = computed(() => {
+  const out = []
+  for (const f of buildingMiniFloors.value) {
+    const ut = f._useTypeLabel
+    const last = out[out.length - 1]
+    if (last && last.useType === ut) last.floors.push(f)   // 仅连续同业态才并入上一段
+    else out.push({ useType: ut, color: f._useTypeColor, floors: [f] })
+  }
+  // 派生: 楼层范围 / 是否告警 / 人数合计
+  for (const seg of out) {
+    const labels = seg.floors.map(f => f._label)   // floors 顶→底 排序
+    seg.range = labels.length > 1 ? `${labels[labels.length - 1]}-${labels[0]}` : (labels[0] || '')
+    seg.hasAlarm = seg.floors.some(f => f._status === 'alarm')
+    seg.personTotal = seg.floors.reduce((s, f) => s + (f._personCount || 0), 0)
+  }
+  return out
+})
+
+// 2026-06-01 v2: 楼栋视图 = 业态段(竖向堆叠) + hover 段弹出该业态楼层(单弹层, 平滑跟随)
+const bvFloatingEl = ref(null)
+const hoveredSeg = ref(null)   // { useType, color, floors, range, idx }
+// 业态条 left: 人员列表收起 → 跟收起图标左对齐 (16, 左下角); 展开 → 切到人员列表右侧 (16+360+12=388)
+const bvLeft = computed(() => (props.personnelListCollapsed ? 16 : 388) + 'px')
+let _bvHideTimer = null
+function _bvCancelHide() { if (_bvHideTimer) { clearTimeout(_bvHideTimer); _bvHideTimer = null } }
+function _bvScheduleHide() { _bvCancelHide(); _bvHideTimer = setTimeout(() => { hoveredSeg.value = null }, 160) }
+function onSegHover(seg, idx) {
+  _bvCancelHide()
+  hoveredSeg.value = { ...seg, idx }   // 弹层底部锚定 (不再 top-follow), 段间只换内容
+}
+// 160ms 延迟隐藏 = rail↔popup 之间移动的"悬停桥", 避免穿过间隙时闪掉
+function onBvLeave() { _bvScheduleHide() }
+function onPopupEnter() { _bvCancelHide() }
+function onPopupLeave() { _bvScheduleHide() }
+// 右侧人员设备面板: 默认隐藏, 点楼层才显示, 切楼层自动更新; 收起球切换
+const rightPanelOpen = ref(false)
+function onFloorPick(f) { selectFloor(f); rightPanelOpen.value = true }
 // 浮动楼栋视图: 用 flex 让色块条按容器高度拉伸
 //  - <=10 层: 每条较高 + 显示楼层号
 //  - 10~30 层: 中等
@@ -659,6 +760,19 @@ function selectArea(a) {
 function selectFloor(f) {
   currentFloor.value = f
 }
+
+// 2026-06-01: 浮窗(实时定位)模式取消了内部区域树, 区域/楼层切换改由父组件 (ModeCapsule)
+// 经 initialAreaId / initialFloorId 驱动 → 监听 prop 变化切区域/楼层 (修复切区域后楼层图不显示).
+watch(() => props.initialAreaId, (id) => {
+  if (!id || id === currentArea.value?.id) return
+  const area = areas.value.find(a => a.id === id)
+  if (area) selectArea(area)
+})
+watch(() => props.initialFloorId, (id) => {
+  if (!id || id === currentFloor.value?.id) return
+  const floor = (currentArea.value?.floors || []).find(f => f.id === id)
+  if (floor) selectFloor(floor)
+})
 // P3_MAP_INTERACTION: 模式 + transform state
 const mapMode = ref('perspective')  // 'flat' | 'perspective'
 const pitch = ref(30)  // 透视倾角, flat 模式时 effectivePitch 强制 0
@@ -989,10 +1103,21 @@ function devKindLabel(k) {
   return '在线'
 }
 let _hlDevTimer = null
+// 2026-06-01: 室内定位 → marker 水波纹 (复用 markerRenderer.css 的 is-locate-halo, 跟户外一致)
+function _pulseMarkerHalo(deviceId) {
+  if (deviceId == null || deviceId === '') return
+  nextTick(() => {
+    const el = document.querySelector(`[data-device-id="${deviceId}"]`)
+    if (!el) return
+    el.classList.add('is-locate-halo')
+    setTimeout(() => el.classList.remove('is-locate-halo'), 3000)
+  })
+}
 function jumpToDeviceFromList(d) {
   // 5.13: 设备若属于聚合 → 让 cluster bubble 跳动, 不再高亮 marker (因为 marker 已被聚合)
   if (triggerClusterPulse(d.id, 'dev')) return
   highlightedDeviceId.value = d.id
+  _pulseMarkerHalo(d.id)
   if (_hlDevTimer) clearTimeout(_hlDevTimer)
   _hlDevTimer = setTimeout(() => {
     if (highlightedDeviceId.value === d.id) highlightedDeviceId.value = null
@@ -1002,6 +1127,7 @@ function jumpToPerson(p) {
   // 5.13: 人员若属于聚合 → cluster bubble 跳动提示
   if (triggerClusterPulse(p.id, 'person')) return
   highlightedPersonnelId.value = p.id
+  _pulseMarkerHalo(p.bound_device_id)   // 人员 marker 的 data-device-id = bound_device_id
   if (_hlPersonTimer) clearTimeout(_hlPersonTimer)
   _hlPersonTimer = setTimeout(() => {
     if (highlightedPersonnelId.value === p.id) highlightedPersonnelId.value = null
@@ -1642,6 +1768,121 @@ onUnmounted(() => {
 @keyframes bm-pulse {
   0%, 100% { opacity: 1; }
   50%      { opacity: 0.55; }
+}
+
+/* 2026-06-01 v2 楼栋视图: 业态段竖向堆叠 + hover 弹层. 左下角, 高度自适应段数 */
+.bv2 {
+  position: absolute;
+  bottom: 16px;         /* ② 放左下角; left 由 :style 动态给 (收起 16 / 展开 388) */
+  z-index: 40;
+  pointer-events: auto;
+}
+.bv2-rail {
+  width: 132px;         /* ① 加宽以容纳完整业态名 (如"大堂/公共区域") */
+  display: flex; flex-direction: column;
+  gap: 3px;
+  padding: 5px;
+  background: rgba(255,255,255,0.92);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(15,23,42,0.10);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(8,15,40,0.12);
+}
+/* 业态段条: 横向 + 业态实色 + 白字 + 告警点; 高度固定 (随段数增高) */
+.bv2-seg {
+  position: relative;
+  display: flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  background: var(--seg-color);
+  transition: filter 0.12s, transform 0.12s;
+}
+.bv2-seg:hover, .bv2-seg.active { filter: brightness(1.12); transform: translateX(2px); }
+.bv2-seg-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px rgba(0,0,0,0.35); }
+.bv2-seg-range { flex-shrink: 0; font-size: 9px; color: rgba(255,255,255,0.88); white-space: nowrap; text-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+/* 告警固定列: 始终占位 → 各业态条的告警图标垂直对齐 */
+.bv2-seg-alarm-slot { width: 10px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+.bv2-seg-alarm {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: #ef4444; box-shadow: 0 0 5px rgba(239,68,68,0.8);
+  animation: bv2-alarm 1.2s infinite;
+}
+@keyframes bv2-alarm { 0%,100%{opacity:1} 50%{opacity:0.4} }
+
+/* 弹层: 绝对定位在 rail 右侧, ③ 底部锚定 rail 底部, 向上长, 最大高到人员列表顶部 (72) */
+.bv2-popup {
+  position: absolute;
+  left: 138px;         /* rail 132 + 6 */
+  bottom: 0;           /* 底部与业态条模块对齐 */
+  width: 168px;
+  max-height: calc(100vh - 88px);   /* ③ 业态条底部(bottom16) 到 人员列表顶(72) */
+  display: flex; flex-direction: column;
+  background: rgba(255,255,255,0.97);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(15,23,42,0.10);
+  border-left: 3px solid var(--seg-color);   /* ④ 关联: 弹层左边框 = 业态色 */
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(8,15,40,0.16);
+  overflow: hidden;
+}
+.bv2-popup-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 10px; height: 30px; font-size: 12px; font-weight: 600;
+  color: #0f172a;
+  border-bottom: 1px solid rgba(15,23,42,0.06);
+  flex-shrink: 0;
+}
+.bv2-popup-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--seg-color); }
+.bv2-popup-range { font-size: 9px; color: #94a3b8; margin-left: auto; font-weight: 500; }
+.bv2-popup-list { flex: 1 1 auto; overflow-y: auto; padding: 4px 0; }
+/* ③ 滚动条样式与卡片一致 (cyan 细条) */
+.bv2-popup-list::-webkit-scrollbar { width: 5px; }
+.bv2-popup-list::-webkit-scrollbar-track { background: transparent; }
+.bv2-popup-list::-webkit-scrollbar-thumb { background: rgba(6,182,212,0.35); border-radius: 3px; }
+.bv2-popup-list::-webkit-scrollbar-thumb:hover { background: rgba(6,182,212,0.6); }
+.bv2-pf {
+  display: flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 10px; cursor: pointer;   /* ③ 行高 = 业态条高 */
+  font-size: 11px; color: #0f172a;
+}
+.bv2-pf:hover { background: rgba(6,182,212,0.08); }
+.bv2-pf.active { background: rgba(6,182,212,0.16); font-weight: 600; }
+.bv2-pf-num { width: 32px; flex-shrink: 0; }
+.bv2-pf-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.bv2-pf-dot.st-alarm { background: #ef4444; }
+.bv2-pf-dot.st-normal { background: #10b981; }
+.bv2-pf-dot.st-empty { background: #cbd5e1; }
+.bv2-pf-counts { margin-left: auto; display: flex; gap: 5px; font-size: 10px; color: #64748b; }
+.bv2-pf-counts .cnt-person { color: #0891b2; }
+.bv2-pf-counts .cnt-alarm { color: #ef4444; font-weight: 600; }
+
+/* ⑦ 右侧人员设备面板: 收起展开球 + 收起按钮 (floating) */
+.indoor-screen.indoor-floating .bv-right-fab {
+  position: absolute;
+  top: 72px; right: 16px;
+  width: 44px; height: 44px; border-radius: 50%;
+  border: 1px solid var(--lmg-panel-border);
+  background: var(--lmg-panel-bg-strong, rgba(255,255,255,0.96));
+  backdrop-filter: blur(12px);
+  box-shadow: var(--lmg-panel-shadow);
+  color: var(--lmg-text-secondary, #475569);
+  cursor: pointer; z-index: 62;
+  display: flex; align-items: center; justify-content: center;
+  transition: color 0.15s, background 0.15s;
+}
+.indoor-screen.indoor-floating .bv-right-fab:hover { color: #06b6d4; }
+.indoor-screen.indoor-floating .bv-right-collapse {
+  position: absolute;
+  top: 8px; right: 8px; z-index: 5;   /* ④ 收起按钮在右上角 */
+  width: 28px; height: 28px; border-radius: 7px;
+  border: 0; background: transparent; cursor: pointer;
+  color: var(--lmg-text-secondary, #475569);
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+.indoor-screen.indoor-floating .bv-right-collapse:hover {
+  background: var(--lmg-hover-bg, rgba(15,23,42,0.05)); color: #06b6d4;
 }
 
 /* T3_USETYPE_GRID: 业态 chip 网格 */
@@ -2317,34 +2558,20 @@ onUnmounted(() => {
   height: auto !important;
 }
 
-/* 左栏 → 左侧浮窗 */
+/* 2026-06-01: 浮窗(实时定位)模式取消室内自带左栏 (搜索/区域/业态/楼层),
+   改由 RealtimePositioning 的 PersonnelListPanel 接管左侧; 楼层切换用中央楼栋迷你视图. */
 .indoor-screen.indoor-floating .indoor-left {
-  position: absolute !important;
-  top: 72px;                /* 避开 ModeCapsule (top:16 + h:40 + margin:16) */
-  left: 16px;
-  bottom: 16px;
-  width: 280px !important;
-  max-width: 280px !important;
-  background: var(--lmg-panel-bg);
-  backdrop-filter: var(--lmg-panel-backdrop);
-  -webkit-backdrop-filter: var(--lmg-panel-backdrop);
-  border: 1px solid var(--lmg-panel-border);
-  border-radius: var(--lmg-panel-radius);
-  box-shadow: var(--lmg-panel-shadow);
-  z-index: 50;
-  overflow-y: auto;
-  padding: 16px;
-  animation: none !important;  /* 关闭原 left-slide 入场动画, 跟 cinematic transition 配合更平 */
+  display: none !important;
 }
 
-/* 右栏 → 右侧浮窗 */
+/* 右栏 → 右侧浮窗 (2026-06-01: 宽度 320→300 跟顶部"定位分布"卡片一致) */
 .indoor-screen.indoor-floating .indoor-right {
   position: absolute !important;
   top: 72px;
   right: 16px;
   bottom: 16px;
-  width: 320px !important;
-  max-width: 320px !important;
+  width: 300px !important;
+  max-width: 300px !important;
   background: var(--lmg-panel-bg);
   backdrop-filter: var(--lmg-panel-backdrop);
   -webkit-backdrop-filter: var(--lmg-panel-backdrop);

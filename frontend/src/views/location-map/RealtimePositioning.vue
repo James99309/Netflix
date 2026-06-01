@@ -43,6 +43,7 @@
           :initial-floor-id="currentFloorId"
           :embedded="true"
           :floating-layout="true"
+          :personnel-list-collapsed="plpCollapsed"
           @exit="onIndoorViewExit"
         />
       </div>
@@ -83,6 +84,39 @@
         />
       </div>
 
+      <!-- 2026-06-01: 人员列表 + 详情卡 — outdoor / indoor 都显示 (室内移除自带左栏后由它接管).
+           z=50/60 高于 indoor overlay (z=20), 浮在左侧. -->
+      <PersonnelListPanel
+        :personnel="personnel"
+        :devices="allDevices"
+        :departments="departments"
+        :positions="positions"
+        :tracked-keys="tracking.trackedKeysSet"
+        :favorite-keys="favorites.keys"
+        @locate="locateEntity"
+        @track-toggle="onTrackToggle"
+        @open-detail="onOpenDetail"
+        @hover-row="onHoverRow"
+        @collapse-change="plpCollapsed = $event"
+        class="realtime__list lmg-z-list"
+      />
+      <PersonnelDetailDrawer
+        v-model:open="drawerOpen"
+        :active-key="drawerActiveKey"
+        :personnel="personnel"
+        :devices="allDevices"
+        :positions="positions"
+        :tracking="tracking"
+        :favorites="favorites"
+        @track-toggle="onTrackToggle"
+        @favorite-toggle="onFavoriteToggle"
+        @locate="locateEntity"
+        @jump-history="onJumpHistoryFromKey"
+        @open-device="onOpenDeviceCenter"
+        class="realtime__drawer lmg-z-drawer"
+        :style="{ top: drawerTop + 'px' }"
+      />
+
       <!-- 以下浮窗 outdoor 模式才显示 -->
       <template v-if="mode === 'outdoor'">
         <!-- 浮窗 7: 地图工具栏 — 2026-06-01 移到右下角竖排 (让出顶部给跟踪卡片). 取消"跟随"按钮. -->
@@ -94,39 +128,6 @@
           @reset-view="onResetView"
           @toggle-fullscreen="onToggleFullscreen"
           @open-layers="onOpenLayers"
-        />
-
-        <!-- RTP-PL S1: 新 PersonnelListPanel (按对讲机+人员组织结构展现); 旧 DeviceListPanel 移到 HistoryTrajectory 专用 -->
-        <PersonnelListPanel
-          :personnel="personnel"
-          :devices="allDevices"
-          :departments="departments"
-          :positions="positions"
-          :tracked-keys="tracking.trackedKeysSet"
-          :favorite-keys="favorites.keys"
-          @locate="locateEntity"
-          @track-toggle="onTrackToggle"
-          @open-detail="onOpenDetail"
-          @hover-row="onHoverRow"
-          class="realtime__list lmg-z-list"
-        />
-
-        <!-- RTP-PL S2 T8: 新 PersonnelDetailDrawer 替换旧 DeviceDetailDrawer (HistoryTrajectory 仍用旧的) -->
-        <PersonnelDetailDrawer
-          v-model:open="drawerOpen"
-          :active-key="drawerActiveKey"
-          :personnel="personnel"
-          :devices="allDevices"
-          :positions="positions"
-          :tracking="tracking"
-          :favorites="favorites"
-          @track-toggle="onTrackToggle"
-          @favorite-toggle="onFavoriteToggle"
-          @locate="locateEntity"
-          @jump-history="onJumpHistoryFromKey"
-          @open-device="onOpenDeviceCenter"
-          class="realtime__drawer lmg-z-drawer"
-          :style="{ top: drawerTop + 'px' }"
         />
 
         <DeviceMarkerTooltip
@@ -195,6 +196,8 @@ const projectId = computed(() =>
 const mode = ref('outdoor')
 const selectedAreaId = ref(null)
 const listCollapsed = ref(false)
+// 2026-06-01: 人员列表折叠态 (供室内楼栋缩略条定位); 初值跟 PersonnelListPanel 的 localStorage 一致
+const plpCollapsed = ref((() => { try { return localStorage.getItem('lmg.plp.collapsed') === '1' } catch (_) { return false } })())
 const liveOn = ref(true)
 const currentZoom = ref(null)
 

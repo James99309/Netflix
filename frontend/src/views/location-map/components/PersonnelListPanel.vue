@@ -165,7 +165,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import {
   filterTalkieDevices,
   derivePersonRows,
@@ -182,6 +182,7 @@ try {
 function setCollapsed(v) {
   collapsed.value = !!v
   try { localStorage.setItem(STORAGE_COLLAPSED, v ? '1' : '0') } catch (_) {}
+  emit('collapse-change', collapsed.value)   // 2026-06-01: 告知父组件 (楼栋缩略条定位跟随)
 }
 
 const props = defineProps({
@@ -192,7 +193,9 @@ const props = defineProps({
   trackedKeys: { type: Set, default: () => new Set() },
   favoriteKeys: { type: Set, default: () => new Set() },
 })
-defineEmits(['locate', 'track-toggle', 'open-detail', 'hover-row'])
+const emit = defineEmits(['locate', 'track-toggle', 'open-detail', 'hover-row', 'collapse-change'])
+// 2026-06-01: 挂载时抛初始折叠态, 让父组件拿到初值定位楼栋缩略条
+onMounted(() => emit('collapse-change', collapsed.value))
 
 const talkieDevices = computed(() => filterTalkieDevices(props.devices))
 const talkieIdSet = computed(() => new Set(talkieDevices.value.map(d => d.id)))

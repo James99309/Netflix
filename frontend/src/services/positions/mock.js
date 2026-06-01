@@ -15,13 +15,25 @@ const MOCK_DEVICES = [
     trajectoryTemplate: 'out-in-out'     // outdoor → indoor (测试区域 Default1) → outdoor
   },
   { device_id: 103, name: 'Mock 对讲机-B-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
-    base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 130.0, y: 80.0 },
-    trajectoryTemplate: 'indoor-cross-floor'  // indoor 跨 3 楼层 (18→19→20, Default1→2→3)
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 130.0, y: 80.0 },
+    trajectoryTemplate: 'indoor-cross-floor'  // 2026-06-01: indoor 跨 3 楼层 (24→25→21, 1F→2F→3F)
   },
   { device_id: 104, name: 'Mock 对讲机-B-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
-    base: { area_id: 8, area_name: '测试区域', floor_id: 18, floor_label: 'Default1', x: 140.0, y: 90.0 },
-    trajectoryTemplate: 'long-dwell'     // outdoor 短 → indoor 长停 30min → outdoor 短
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 26, floor_label: '6F', x: 140.0, y: 90.0 },
+    trajectoryTemplate: 'long-dwell'     // 2026-06-01: outdoor 短 → indoor(真实区域 6F) 长停 → outdoor 短
   },
+  // 2026-06-01: 真实图纸区域 (area 10) 落点演示人员绑定的对讲机 (DB device_bindings: 560-564 ↔ 11256-11260),
+  //   给实时位置让左侧人员列表可显示在线/定位/跟踪; floor 与 DB indoor 落点一致 (live 用 base, 不跑轨迹).
+  { device_id: 11256, name: '演示对讲机-3F-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 25.0, y: 14.0 }, trajectoryTemplate: 'long-dwell' },
+  { device_id: 11257, name: '演示对讲机-3F-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 40.0, y: 18.0 }, trajectoryTemplate: 'long-dwell' },
+  { device_id: 11258, name: '演示对讲机-3F-03', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 50.0, y: 12.0 }, trajectoryTemplate: 'long-dwell' },
+  { device_id: 11259, name: '演示对讲机-1F-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 24, floor_label: '1F', x: 30.0, y: 20.0 }, trajectoryTemplate: 'long-dwell' },
+  { device_id: 11260, name: '演示对讲机-1F-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 24, floor_label: '1F', x: 55.0, y: 30.0 }, trajectoryTemplate: 'long-dwell' },
 ]
 
 /** 给 RealtimePositioning 拿 mock device meta, 合成 ghost device 用 */
@@ -224,11 +236,11 @@ function _generateTemplate(template, mock, startTs, endTs) {
       }
     }
   } else if (template === 'indoor-cross-floor') {
-    // 全程 indoor (area 8), 跨 3 楼层 (Default1 18 → Default2 19 → Default3 20)
+    // 2026-06-01: 全程 indoor (area 10 真实图纸区域), 跨 3 楼层 (1F 24 → 2F 25 → 3F 21)
     const floors = [
-      { id: 18, label: 'Default1' },
-      { id: 19, label: 'Default2' },
-      { id: 20, label: 'Default3' },
+      { id: 24, label: '1F' },
+      { id: 25, label: '2F' },
+      { id: 21, label: '3F' },
     ]
     for (let i = 0; i < N; i++) {
       const ts = new Date(startTs + (span * i) / N).toISOString()
@@ -239,7 +251,7 @@ function _generateTemplate(template, mock, startTs, endTs) {
         ts,
         mode: 'indoor',
         indoor: {
-          area_id: 8, area_name: '测试区域',
+          area_id: 10, area_name: '真实图纸区域',
           floor_id: floors[floorIdx].id,
           floor_label: floors[floorIdx].label,
           x: 80 + fp * 100,
@@ -271,8 +283,8 @@ function _generateTemplate(template, mock, startTs, endTs) {
           ts,
           mode: 'indoor',
           indoor: {
-            area_id: 8, area_name: '测试区域',
-            floor_id: 18, floor_label: 'Default1',
+            area_id: 10, area_name: '真实图纸区域',   // 2026-06-01: 长停在真实区域 6F
+            floor_id: 26, floor_label: '6F',
             x: dwellX + (Math.random() - 0.5) * 2,
             y: dwellY + (Math.random() - 0.5) * 2,
           },
