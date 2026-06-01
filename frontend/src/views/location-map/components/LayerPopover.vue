@@ -1,15 +1,16 @@
 <!--
-  LayerPopover.vue — 沉浸式右下地图工具栏的"图层"切换 popover.
-  S4.3 (2026-05-28).
+  LayerPopover.vue — 地图工具栏"图层"切换 popover.
+  S4.3 (2026-05-28). 2026-06-01: 删"告警脉冲动画"项; 改为锚定到"图层"按钮正下方 (anchorRect, fixed 定位).
 
   Props:
-    modelValue: { device, cluster, trail, alarmPulse }  各图层 boolean (受控)
+    modelValue: { device, cluster, trail }  各图层 boolean (受控)
+    anchorRect: DOMRect | null — "图层"按钮的视口矩形; 提供时 popover fixed 定位到按钮正下方 (右对齐)
   Emits:
     update:modelValue (next)
     close ()
 -->
 <template>
-  <div class="layer-popover lmg-panel lmg-z-popover" @click.stop>
+  <div class="layer-popover lmg-panel lmg-z-popover" :style="anchorStyle" @click.stop>
     <div class="lp-head">
       <span class="lp-title">图层</span>
       <button class="lp-close" @click="$emit('close')" title="关闭" type="button">×</button>
@@ -31,17 +32,31 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
+
 const LAYERS = [
   { key: 'device', label: '设备 marker', hint: '关闭后地图无设备点' },
   { key: 'cluster', label: '聚合 cluster', hint: '低 zoom 自动聚合' },
   { key: 'trail', label: '跟踪拖尾', hint: '幽灵渐变线' },
-  { key: 'alarmPulse', label: '告警脉冲动画', hint: '减少视觉抢戏' },
 ]
 
 const props = defineProps({
   modelValue: { type: Object, required: true },
+  anchorRect: { type: Object, default: null },
 })
 const emit = defineEmits(['update:modelValue', 'close'])
+
+// 提供 anchorRect 时改用 fixed, 右对齐到"图层"按钮右边缘.
+// 按钮在视口下半 (右下角竖排工具栏) → 面板向上弹, 避免下方溢出; 否则向下弹.
+const anchorStyle = computed(() => {
+  const r = props.anchorRect
+  if (!r) return {}
+  const right = `${Math.round(window.innerWidth - r.right)}px`
+  if (r.bottom > window.innerHeight * 0.6) {
+    return { position: 'fixed', top: 'auto', bottom: `${Math.round(window.innerHeight - r.top + 6)}px`, right }
+  }
+  return { position: 'fixed', bottom: 'auto', top: `${Math.round(r.bottom + 6)}px`, right }
+})
 
 function onToggle(key, checked) {
   emit('update:modelValue', { ...props.modelValue, [key]: checked })
@@ -58,6 +73,8 @@ function onToggle(key, checked) {
   font-size: 12px;
   color: var(--lmg-text-primary);
   overflow: hidden;
+  /* 2026-06-01: 透明度跟卡片一致, 避免地图信息透出干扰 */
+  background: rgba(255, 255, 255, 0.96);
 }
 
 .lp-head {

@@ -58,26 +58,18 @@
           @request-exit-indoor="onRequestExitIndoor"
         />
 
-        <!-- 浮窗 6: 跟踪芯片条 — outdoor 才显示 -->
+        <!-- 浮窗 6: 跟踪芯片条 — outdoor 才显示.
+             chips=卡片显示成员(可被隐藏的子集), allChips=跟踪集合全量(下拉用) -->
         <TrackingChipBar
           v-if="mode === 'outdoor'"
-          :chips="trackedChips"
+          :chips="visibleChips"
+          :all-chips="trackedChips"
+          :hidden-keys="cardHiddenKeys"
           :max-tracked="tracking.MAX_TRACKED"
           :suppress-alarm-style="true"
-          @set-primary="onSetPrimaryKey"
-          @untrack="onUntrackKey"
-        />
-
-        <!-- 浮窗 7: 地图工具栏 — outdoor 才显示 -->
-        <MapToolbar
-          v-if="mode === 'outdoor'"
-          :mode="mode"
-          :zoom-level="currentZoom"
-          :can-follow="tracking.tracked.length > 0"
-          @reset-view="onResetView"
-          @follow-primary="onFollowPrimary"
-          @toggle-fullscreen="onToggleFullscreen"
-          @open-layers="layerPopoverOpen = !layerPopoverOpen"
+          @chip-focus="onChipFocus"
+          @card-remove="onCardRemove"
+          @card-toggle="onCardToggle"
         />
 
         <!-- 浮窗 2: 概览 — 始终可见 (T10: presence-driven) -->
@@ -90,6 +82,17 @@
 
       <!-- 以下浮窗 outdoor 模式才显示 -->
       <template v-if="mode === 'outdoor'">
+        <!-- 浮窗 7: 地图工具栏 — 2026-06-01 移到右下角竖排 (让出顶部给跟踪卡片). 取消"跟随"按钮. -->
+        <MapToolbar
+          :mode="mode"
+          :zoom-level="currentZoom"
+          :show-follow="false"
+          :vertical="true"
+          @reset-view="onResetView"
+          @toggle-fullscreen="onToggleFullscreen"
+          @open-layers="onOpenLayers"
+        />
+
         <!-- RTP-PL S1: 新 PersonnelListPanel (按对讲机+人员组织结构展现); 旧 DeviceListPanel 移到 HistoryTrajectory 专用 -->
         <PersonnelListPanel
           :personnel="personnel"
@@ -127,15 +130,16 @@
           :device="hoverDevice"
           :pin-position="hoverPosition"
           :status="hoverDevice?._status || 'online'"
-          :is-primary="hoverDevice && tracking.isPrimary(hoverDevice.device_id)"
+          :is-primary="hoverDevice && tracking.focusDeviceIds.includes(hoverDevice.device_id)"
           :bound-personnel="hoverDevice ? personnelByDeviceId[hoverDevice.device_id] : null"
           :hide-alarm="true"
         />
 
-        <!-- S4.3: 图层 popover (anchor: 顶栏下方 right:16) -->
+        <!-- S4.3: 图层 popover — 2026-06-01 锚定到"图层"按钮正下方 (layerAnchorRect) -->
         <LayerPopover
           v-if="layerPopoverOpen"
           v-model="layerVisibility"
+          :anchor-rect="layerAnchorRect"
           @close="layerPopoverOpen = false"
         />
       </template>
@@ -200,6 +204,10 @@ try {
   if (_v) Object.assign(layerVisibility.value, JSON.parse(_v))
 } catch (_) {}
 const layerPopoverOpen = ref(false)
+// 2026-06-01: 图层 popover 锚定到"图层"按钮的视口矩形 (open 时由 MapToolbar 传)
+const layerAnchorRect = ref(null)
+// 2026-06-01: 卡片显示成员 — 被"取消"/下拉取消勾选而从卡片隐藏的 key (仍在跟踪集合, 不影响跟踪 tab)
+const cardHiddenKeys = ref(new Set())
 
 // Sprint 2: 影院过渡进行中标志, 防止用户连点
 const transitionInFlight = ref(false)
@@ -314,7 +322,8 @@ const trackedDevices = computed(() =>
 )
 
 // RTP-PL S2 T9: trackedChips — 派生 TrackingChipBar 用的 chip 数据 (按用户跟踪的实体: person/device).
-// 形态: [{ key, kind, name, badge, isPrimary, status }]
+// 2026-06-01: isPrimary → isFocus (激活聚焦). 这是"跟踪集合"全量, 下拉用; 卡片显示用 visibleChips.
+// 形态: [{ key, kind, name, badge, isFocus, status }]
 const trackedChips = computed(() => {
   const out = []
   const keys = Array.from(tracking.trackedKeysSet)   // Set<string>
@@ -342,7 +351,7 @@ const trackedChips = computed(() => {
         badge: talkieBindings.length > 1
           ? `${talkieBindings.length} 台`
           : (talkieBindings[0]?.talkie_id ? `#${talkieBindings[0].talkie_id}` : ''),
-        isPrimary: tracking.primaryKey === key,
+        isFocus: tracking.focusKey === key,
         status,
       })
     } else if (kind === 'device') {
@@ -353,13 +362,18 @@ const trackedChips = computed(() => {
         kind: 'device',
         name: ed.name || `对讲机 ${id}`,
         badge: ed.talkie_id ? `#${ed.talkie_id}` : '',
-        isPrimary: tracking.primaryKey === key,
+        isFocus: tracking.focusKey === key,
         status: ed._status || 'online',
       })
     }
   }
   return out
 })
+
+// 2026-06-01: 卡片实际显示的 chip = 跟踪集合中未被隐藏的子集
+const visibleChips = computed(() =>
+  trackedChips.value.filter(c => !cardHiddenKeys.value.has(c.key))
+)
 
 // Sprint 1.5: indoor 模式由 IndoorViewEmbedded 接管. currentFloorId 仅留作"outdoor 选了 indoor 设备时的 initialFloorId 暗示"
 const currentFloorId = ref(null)
@@ -456,7 +470,8 @@ function startStream() {
     onUpdate: ({ items }) => {
       for (const it of items) {
         positions.value[it.device_id] = it
-        if (tracking.isTracked(it.device_id) && it.mode === 'outdoor' && it.outdoor) {
+        // 2026-06-01: 幽灵拖尾只画"激活聚焦对象"的 device (不再全员拖尾)
+        if (tracking.focusDeviceIds.includes(it.device_id) && it.mode === 'outdoor' && it.outdoor) {
           trail?.appendPoint(it.device_id, {
             ts: Date.now(),
             mode: 'outdoor',
@@ -503,7 +518,8 @@ function refreshOutdoorMarkers() {
 
     const status = d._status
     const selected = tracking.isTracked(d.device_id)
-    const isPrimary = tracking.isPrimary(d.device_id)
+    // 2026-06-01: marker 聚焦环 (方案 A) — 复用 rt-marker--primary CSS, 触发源改为"激活聚焦对象的 device"
+    const isPrimary = tracking.focusDeviceIds.includes(d.device_id)
     const stale = !!pos.is_stale
 
     let mk = outdoorMarkers.get(d.device_id)
@@ -697,23 +713,84 @@ function onHoverDevice(deviceId) {
 function onTrack(id) { selectDevice(id, { addToTrack: true }) }
 function onUntrack(id) { tracking.untrack(id); trail?.removeDevice(id) }
 
-// Sprint 3.1: TrackingChipBar handler
-// 2026-05-28 用户规则: 设为主目标时**不**自动 panTo, 地图视野仅受用户手动控制.
-function onSetPrimary(id) {
-  tracking.setPrimary(id)
-  // 打开抽屉切到该 device tab
-  drawerOpen.value = true
-  drawerActiveId.value = id
+// ===== 2026-06-01: 激活聚焦交互 (取代"主目标") =====
+// 点 chip 主体 → toggle 聚焦.
+//   新聚焦/切换: 关旧拖尾 + 居中一次 + 种下该对象拖尾 + 波形环一次 (marker 聚焦环由 focusKey watch 刷).
+//   再点同一个: 取消聚焦 (拖尾由 focusKey watch 清).
+function onChipFocus(key) {
+  // 同一时刻仅 1 个对象有拖尾 — 切换/取消前先清当前
+  trail?.clear?.()
+  const nowFocus = tracking.toggleFocus(key)   // true=已聚焦, false=已取消
+  if (!nowFocus) return
+  _centerOnFocus()
+  _seedFocusTrail()
+  _pulseHalo(tracking.focusDeviceIds)
 }
 
-// RTP-PL S2 T9: TrackingChipBar emit key (复合), 直接 setPrimary(key) — tracking _normalize 已兼容
-function onSetPrimaryKey(key) {
-  tracking.setPrimary(key)
+// 卡片"取消"按钮: 从卡片隐藏 + 若正被聚焦则关闭地图跟踪 (清聚焦 → 拖尾/光环由 focusKey watch 清).
+// 不取消跟踪集合 (人员列表跟踪 tab 不动), 之后可在 ▾ 下拉重新勾回卡片再点 chip 聚焦.
+function onCardRemove(key) {
+  const next = new Set(cardHiddenKeys.value)
+  next.add(key)
+  cardHiddenKeys.value = next
+  if (tracking.focusKey === key) tracking.clearFocus()
 }
-function onUntrackKey(key) {
-  tracking.untrack(key)
+// 下拉勾选: 切换卡片显示/隐藏
+function onCardToggle(key) {
+  const next = new Set(cardHiddenKeys.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  cardHiddenKeys.value = next
 }
-// S2 2026-05-29: TrackingChipBar 删除 + 添加 按钮 (用户反馈仅保留 counter + chips), 同时移除 onOpenList handler
+// 图层按钮: 记录"图层"按钮矩形作锚点 + toggle popover
+function onOpenLayers(rect) {
+  if (layerPopoverOpen.value) { layerPopoverOpen.value = false; return }
+  layerAnchorRect.value = rect || null
+  layerPopoverOpen.value = true
+}
+
+// 居中一次到聚焦对象 (仅此用户主动动作改地图视野; 后续 SSE 位置更新仍"地图不动")
+function _centerOnFocus() {
+  if (!map.value || mode.value !== 'outdoor') return
+  for (const id of tracking.focusDeviceIds) {
+    const pos = positions.value[id]
+    if (pos?.mode === 'outdoor' && pos.outdoor) {
+      map.value.panTo([pos.outdoor.lng, pos.outdoor.lat])
+      return
+    }
+  }
+}
+// 用当前位置点立刻种下拖尾首点 (后续 SSE tick 累积成线)
+function _seedFocusTrail() {
+  for (const id of tracking.focusDeviceIds) {
+    const pos = positions.value[id]
+    if (pos?.mode === 'outdoor' && pos.outdoor) {
+      trail?.appendPoint(id, { ts: Date.now(), mode: 'outdoor', lng: pos.outdoor.lng, lat: pos.outdoor.lat })
+    }
+  }
+}
+// 波形环一次 (复用 markerRenderer.css 的 is-locate-halo 水波纹, 3s 后撤)
+function _pulseHalo(deviceIds) {
+  if (!deviceIds || deviceIds.length === 0) return
+  const sel = deviceIds.map(id => `[data-device-id="${id}"]`).join(', ')
+  const els = document.querySelectorAll(sel)
+  els.forEach(el => el.classList.add('is-locate-halo'))
+  setTimeout(() => els.forEach(el => el.classList.remove('is-locate-halo')), 3000)
+}
+
+// 聚焦变化 → 同步 marker 聚焦环; 失焦 (含从人员列表取消跟踪聚焦对象) 时清拖尾
+watch(() => tracking.focusKey, (nk) => {
+  if (!nk) trail?.clear?.()
+  refreshOutdoorMarkers()
+})
+
+// 跟踪集合变化 → 清理已不在集合的 cardHiddenKeys (避免幽灵隐藏项)
+watch(() => tracking.trackedKeysSet, (set) => {
+  if (cardHiddenKeys.value.size === 0) return
+  const next = new Set()
+  for (const k of cardHiddenKeys.value) if (set.has(k)) next.add(k)
+  if (next.size !== cardHiddenKeys.value.size) cardHiddenKeys.value = next
+}, { deep: true })
 
 watch(() => tracking.lastFullError, (t) => {
   if (t) toast(`已达 ${tracking.MAX_TRACKED} 个上限, 请先取消其他`)
@@ -871,20 +948,7 @@ function fitAllTracked() {
 function onResetView() {
   baseRef.value?.fitMapToAreas?.()
 }
-function onFollowPrimary() {
-  const id = tracking.primaryId
-  if (!id) return
-  const pos = positions.value[id]
-  if (!pos) return
-  if (mode.value === 'outdoor' && pos.mode === 'outdoor' && pos.outdoor && map.value) {
-    // 多目标用 fitAllTracked, 单目标 panTo
-    if (tracking.tracked.length >= 2) {
-      fitAllTracked()
-    } else {
-      map.value.panTo([pos.outdoor.lng, pos.outdoor.lat])
-    }
-  }
-}
+// 2026-06-01: "跟随"按钮已从实时定位工具栏移除 (show-follow=false), onFollowPrimary 删除.
 function onToggleFullscreen() {
   if (document.fullscreenElement) {
     document.exitFullscreen?.()
@@ -971,7 +1035,8 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-/* 2026-05-29: 顶部 4 浮窗水平均匀带 (ModeCapsule / TrackingChipBar / MapToolbar / OverviewPanel).
+/* 2026-05-29: 顶部浮窗水平带 (ModeCapsule / TrackingChipBar / OverviewPanel).
+   2026-06-01: MapToolbar 移出顶栏到右下角竖排, 顶栏空间让给 TrackingChipBar.
    :deep() 覆盖各子组件原 position:absolute, 让父 flex 容器接管位置. 子组件本身不动 (避免影响 HistoryTrajectory 复用). */
 .realtime__top-bar {
   position: absolute;
@@ -990,14 +1055,18 @@ onUnmounted(() => {
 }
 .realtime__top-bar :deep(.mode-capsule),
 .realtime__top-bar :deep(.overview-panel),
-.realtime__top-bar :deep(.tracking-bar),
-.realtime__top-bar :deep(.map-toolbar) {
+.realtime__top-bar :deep(.tracking-bar) {
   position: static !important;
   top: auto !important;
   right: auto !important;
   bottom: auto !important;
   left: auto !important;
   max-width: none !important;  /* 解锁 TrackingChipBar 原本避让右下工具栏的 max-width 限制 */
+}
+/* 2026-06-01: 跟踪卡片占据顶栏中部空闲宽度 (MapToolbar 已让位), chip 可换行 */
+.realtime__top-bar :deep(.tracking-bar) {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 /* 2026-05-29: 顶部 4 浮窗透明度调到跟 DeviceMarkerTooltip 一致 (0.96), 避免地图信息透出干扰 */
 .realtime__top-bar :deep(.lmg-panel) {

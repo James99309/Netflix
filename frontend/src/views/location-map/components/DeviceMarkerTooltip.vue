@@ -28,7 +28,7 @@
       </div>
       <div class="mt-head">
         <span class="mt-name">{{ device.name }}</span>
-        <span v-if="isPrimary" class="mt-badge mt-badge--primary">★主目标</span>
+        <span v-if="isPrimary" class="mt-badge mt-badge--primary">◎ 聚焦中</span>
       </div>
       <div class="mt-row">
         <span class="mt-key">类型</span>

@@ -17,12 +17,13 @@
     open-layers ()
 -->
 <template>
-  <div class="map-toolbar lmg-panel lmg-z-toolbar">
+  <div class="map-toolbar lmg-panel lmg-z-toolbar" :class="{ 'map-toolbar--vertical': vertical }">
     <!-- 视图操作组: 复位 / 跟随 / 图层 -->
     <button class="mt-btn" @click="$emit('reset-view')" title="复位视图 (全部区域)">
       <span class="mt-icon">⟲</span><span class="mt-lbl">复位</span>
     </button>
     <button
+      v-if="showFollow"
       class="mt-btn"
       :disabled="!canFollow"
       :title="canFollow ? `${followLabel} (飞至当前位置)` : '需先勾选/查询目标'"
@@ -33,8 +34,8 @@
     <button
       v-if="showLayers"
       class="mt-btn"
-      @click="$emit('open-layers')"
-      title="图层切换 (设备 marker / 聚合 / 拖尾 / 告警脉冲)"
+      @click="$emit('open-layers', $event.currentTarget.getBoundingClientRect())"
+      title="图层切换 (设备 marker / 聚合 / 拖尾)"
     >
       <span class="mt-icon">┃</span><span class="mt-lbl">图层</span>
     </button>
@@ -59,6 +60,10 @@ defineProps({
   canFollow: { type: Boolean, default: false },
   // HT-S1.2: 跨页面复用 — 历史轨迹传 false 隐藏图层
   showLayers: { type: Boolean, default: true },
+  // 2026-06-01: 实时定位取消"跟随"按钮 (传 false); 历史轨迹保留"回到当前播放点"
+  showFollow: { type: Boolean, default: true },
+  // 2026-06-01: 竖排 (实时定位移到右下角竖向显示, 让出顶部给跟踪卡片)
+  vertical: { type: Boolean, default: false },
   // 历史轨迹用 "回到当前播放点", 实时定位用 "跟随主目标"
   followLabel: { type: String, default: '跟随' },
 })
@@ -118,5 +123,30 @@ defineEmits(['reset-view', 'follow-primary', 'toggle-fullscreen', 'open-layers']
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   border-left: 1px solid rgba(15,23,42,0.08);
+}
+
+/* 2026-06-01: 竖排变体 (实时定位右下角) */
+.map-toolbar--vertical {
+  flex-direction: column;
+  align-items: stretch;
+  height: auto;
+  gap: 4px;
+  padding: 6px;
+}
+.map-toolbar--vertical .mt-btn {
+  justify-content: flex-start;
+  padding: 6px 10px;
+}
+.map-toolbar--vertical .mt-divider {
+  width: 100%;
+  height: 1px;
+  margin: 4px 0;
+}
+.map-toolbar--vertical .mt-meta {
+  margin-left: 0;
+  padding: 4px 10px 0;
+  border-left: 0;
+  border-top: 1px solid rgba(15,23,42,0.08);
+  text-align: left;
 }
 </style>

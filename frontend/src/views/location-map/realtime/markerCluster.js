@@ -30,6 +30,16 @@ export function createCluster(map) {
   const tracked = []
   let clusterBlobs = []
   let scheduled = false
+  // 2026-06-01 性能: 记录上次重算的"成员签名 + zoom", 仅位置移动 (成员/缩放不变) 时跳过重算.
+  // SSE 1Hz 每 tick 都 setMarkers, 但绝大多数 tick 只是位置更新 → 避免每秒 O(n²) 聚合 + blob 增删.
+  let lastSig = null
+  let lastZoom = null
+
+  function _membershipSig() {
+    const ids = tracked.map(m => m.getExtData?.()?.device_id ?? '?')
+    ids.sort()
+    return ids.join(',')
+  }
 
   function setMarkers(nextMarkers) {
     tracked.length = 0
@@ -37,7 +47,8 @@ export function createCluster(map) {
     _scheduleRecompute()
   }
 
-  function _scheduleRecompute() {
+  function _scheduleRecompute(force = false) {
+    if (force) { lastSig = null; lastZoom = null }
     if (scheduled) return
     scheduled = true
     // 用 requestAnimationFrame 合并多次 setMarkers / zoom 事件
@@ -48,13 +59,20 @@ export function createCluster(map) {
   }
 
   function _recompute() {
+    const zoom = map.getZoom?.() ?? 20
+    const sig = _membershipSig()
+    // 高 zoom (散开态) 下成员+缩放都没变 → 跳过: marker 已全 show 且位置由 caller setPosition 更新, 无需每 tick 重复 show.
+    // 低 zoom (聚合态) 仍每次重算, 让 cluster blob 跟随 marker 移动 (避免分组陈旧).
+    if (sig === lastSig && zoom === lastZoom && zoom >= CLUSTER_ZOOM_THRESHOLD) return
+    lastSig = sig
+    lastZoom = zoom
+
     // 清旧 cluster blobs
     for (const b of clusterBlobs) {
       try { map.remove(b) } catch (_) {}
     }
     clusterBlobs = []
 
-    const zoom = map.getZoom?.() ?? 20
     if (zoom >= CLUSTER_ZOOM_THRESHOLD) {
       // 高 zoom: 散开, 所有 markers show
       for (const m of tracked) {
