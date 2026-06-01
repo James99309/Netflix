@@ -1,66 +1,82 @@
 <!--
-  TrajectoryPlayer.vue — 底部回放控件 dock.
-  spec §2.7
+  TrajectoryPlayer.vue — 底部回放控件 dock (多轨版, 2026-06-01 重写).
+
+  多轨模型:
+    - 共享一条时间轴 + 一个播放控制 (播放/倍速/逐帧)
+    - 每个查询设备一条 track; isActive 条高亮, 唯一可 click/drag seek 的
+    - 拖 active 条 → 全部条播放头同步 (共享 currentTs)
+    - 非 active 条禁拖动, 只显节点; hover 节点才出标签
+    - active 条事件标签始终全显, 碰撞规避上下错位
+    - 点设备 chip → 切换 active (与统计卡 statsActiveId 联动)
 
   Props:
-    startTs:        number(ms)
-    endTs:          number(ms)
-    currentTs:      number(ms)  受控
-    playing:        boolean     受控
-    speed:          0.5|1|2|4|8 受控
-    indoorSegments: Array<{start_ts, end_ts}>   时间轴灰条 (Sprint 2A 标识 indoor 段)
+    startTs/endTs/currentTs: number(ms)  受控
+    playing: boolean  受控
+    speed: 0.5|1|2|4|8  受控
+    tracks: [{ device_id, name, color, indoorSegments:[{start_ts,end_ts}], events:[{ts,type,label}], isActive }]
+    activeId: number|string  当前选中设备 (受控)
 
   Emits:
-    update:currentTs   (ts)
-    update:playing     (bool)
-    update:speed       (speed)
-    frame:prev   ()
-    frame:next   ()
+    update:currentTs / update:playing / update:speed / update:activeId
+    frame:prev / frame:next
 -->
 <template>
   <div class="trajectory-player">
-    <button class="tp-play" @click="$emit('update:playing', !playing)" :title="playing ? '暂停' : '播放'">
-      <span v-if="!playing">▶</span>
-      <span v-else>❚❚</span>
-    </button>
-
-    <div class="tp-speeds">
-      <button v-for="s in SPEEDS" :key="s"
-              class="tp-speed"
-              :class="{ active: speed === s }"
-              @click="$emit('update:speed', s)">{{ s }}x</button>
+    <!-- 共享控制行 -->
+    <div class="tp-controls">
+      <button class="tp-play" @click="$emit('update:playing', !playing)" :title="playing ? '暂停' : '播放'">
+        <span v-if="!playing">▶</span><span v-else>❚❚</span>
+      </button>
+      <div class="tp-speeds">
+        <button v-for="s in SPEEDS" :key="s" class="tp-speed" :class="{ active: speed === s }"
+                @click="$emit('update:speed', s)">{{ s }}x</button>
+      </div>
+      <div class="tp-time">{{ fmtTime(currentTs) }} <small>/ {{ fmtTime(endTs) }}</small></div>
+      <div class="tp-frame">
+        <button class="tp-frame-btn" @click="$emit('frame:prev')" title="上一帧">⋘</button>
+        <button class="tp-frame-btn" @click="$emit('frame:next')" title="下一帧">⋙</button>
+      </div>
     </div>
 
-    <div class="tp-track" ref="trackEl" @click="onTrackClick" @mousemove="onHover" @mouseleave="hoverTs = 0">
-      <!-- 时间轴底色 -->
-      <div class="tp-track-bg"></div>
-      <!-- 已播部分 -->
-      <div class="tp-track-played" :style="{ width: progressPct + '%' }"></div>
-      <!-- indoor 灰条覆盖 (Sprint 2A) -->
-      <div
-        v-for="seg in indoorBars"
-        :key="seg.key"
-        class="tp-track-indoor"
-        :style="{ left: seg.leftPct + '%', width: seg.widthPct + '%' }"
-        title="indoor 段 (Sprint 2B 渲染)"
-      ></div>
-      <!-- 播放头 -->
-      <div class="tp-track-head" :style="{ left: progressPct + '%' }"></div>
-      <!-- hover tooltip -->
-      <div v-if="hoverTs" class="tp-hover-tip" :style="{ left: hoverLeftPct + '%' }">{{ fmtTime(hoverTs) }}</div>
-    </div>
-
-    <div class="tp-time">{{ fmtTime(currentTs) }} <small>/ {{ fmtTime(endTs) }}</small></div>
-
-    <div class="tp-frame">
-      <button class="tp-frame-btn" @click="$emit('frame:prev')" title="上一帧">⋘</button>
-      <button class="tp-frame-btn" @click="$emit('frame:next')" title="下一帧">⋙</button>
+    <!-- 多轨区 -->
+    <div class="tp-tracks">
+      <div class="tp-rows">
+        <div v-for="track in tracks" :key="track.device_id"
+             class="tp-row" :class="{ active: track.isActive }">
+          <button class="tp-row-chip" :class="{ active: track.isActive }" @click="onChipClick(track)" :title="track.name">
+            <span class="tp-chip-dot" :style="{ background: track.color }"></span>
+            <span class="tp-chip-name">{{ track.name }}</span>
+          </button>
+          <div class="tp-lane" :class="{ seekable: track.isActive }"
+               :ref="(el) => setLaneRef(track, el)"
+               @click="onLaneClick($event, track)"
+               @mousemove="onLaneHover($event, track)"
+               @mouseleave="onLaneLeave">
+            <div class="tp-lane-bg"></div>
+            <div class="tp-lane-played" :style="{ width: progressPct + '%' }"></div>
+            <div v-for="seg in barsFor(track)" :key="seg.key" class="tp-lane-indoor"
+                 :style="{ left: seg.leftPct + '%', width: seg.widthPct + '%' }"></div>
+            <!-- 事件节点 -->
+            <div v-for="node in nodesFor(track)" :key="node.key"
+                 class="tp-node" :class="[`tp-node--${node.type}`, { 'tp-node--labeled': track.isActive }]"
+                 :style="{ left: node.leftPct + '%', color: track.color }">
+              <span class="tp-node-flag">{{ node.glyph }}</span>
+              <span class="tp-node-label">{{ node.label }}</span>
+            </div>
+          </div>
+        </div>
+        <!-- 共享播放头: 贯穿所有行 -->
+        <div class="tp-playhead" :style="playheadStyle"></div>
+        <!-- active 条 hover 时间提示 -->
+        <div v-if="hoverTs" class="tp-hover-tip"
+             :style="{ left: `calc(${GUTTER_PX}px + (100% - ${GUTTER_PX}px) * ${hoverLeftPct / 100})` }">{{ fmtTime(hoverTs) }}</div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue'
 
 const props = defineProps({
   startTs: { type: Number, default: 0 },
@@ -68,42 +84,94 @@ const props = defineProps({
   currentTs: { type: Number, default: 0 },
   playing: { type: Boolean, default: false },
   speed: { type: Number, default: 1 },
-  indoorSegments: { type: Array, default: () => [] },
+  // 多轨: [{ device_id, name, color, indoorSegments:[{start_ts,end_ts}], events:[{ts,type,label}], isActive }]
+  tracks: { type: Array, default: () => [] },
+  activeId: { type: [Number, String], default: null },
 })
 
-const emit = defineEmits(['update:currentTs', 'update:playing', 'update:speed', 'frame:prev', 'frame:next'])
+const emit = defineEmits(['update:currentTs', 'update:playing', 'update:speed', 'frame:prev', 'frame:next', 'update:activeId'])
 
 const SPEEDS = [0.5, 1, 2, 4, 8]
-const trackEl = ref(null)
+const GUTTER_PX = 96  // 左侧设备 chip 固定宽度 (须与 CSS .tp-row-chip width 一致)
+
 const hoverTs = ref(0)
 const hoverLeftPct = ref(0)
 
 const totalSpan = computed(() => Math.max(0, props.endTs - props.startTs))
-const progressPct = computed(() => totalSpan.value ? Math.max(0, Math.min(100, ((props.currentTs - props.startTs) / totalSpan.value) * 100)) : 0)
+const progressPct = computed(() => totalSpan.value
+  ? Math.max(0, Math.min(100, ((props.currentTs - props.startTs) / totalSpan.value) * 100))
+  : 0)
 
-const indoorBars = computed(() => {
-  if (!totalSpan.value) return []
-  return props.indoorSegments.map((s, i) => {
-    const left = ((s.start_ts - props.startTs) / totalSpan.value) * 100
-    const width = ((s.end_ts - s.start_ts) / totalSpan.value) * 100
-    return { key: `${s.start_ts}-${i}`, leftPct: Math.max(0, left), widthPct: Math.min(100 - left, width) }
-  })
-})
+// 共享播放头 left: 越过左侧 gutter, 在 lane 区域内按进度定位
+const playheadStyle = computed(() => ({
+  left: `calc(${GUTTER_PX}px + (100% - ${GUTTER_PX}px) * ${progressPct.value / 100})`,
+}))
 
-function onTrackClick(e) {
-  if (!trackEl.value || !totalSpan.value) return
-  const rect = trackEl.value.getBoundingClientRect()
-  const r = (e.clientX - rect.left) / rect.width
-  const ts = props.startTs + r * totalSpan.value
-  emit('update:currentTs', ts)
+const NODE_GLYPH = {
+  enter_indoor: '▼',
+  exit_indoor: '▲',
+  floor_change: '⇅',
+  area_change: '⇄',
+  stop: '●',
 }
 
-function onHover(e) {
-  if (!trackEl.value || !totalSpan.value) return
-  const rect = trackEl.value.getBoundingClientRect()
+// 某 track 的 indoor 灰条
+function barsFor(track) {
+  if (!totalSpan.value) return []
+  return (track.indoorSegments || []).map((s, i) => {
+    const left = ((s.start_ts - props.startTs) / totalSpan.value) * 100
+    const width = ((s.end_ts - s.start_ts) / totalSpan.value) * 100
+    return { key: `${s.start_ts}-${i}`, leftPct: Math.max(0, left), widthPct: Math.min(100 - Math.max(0, left), Math.max(0, width)) }
+  })
+}
+
+// 某 track 的事件节点 (含 leftPct)
+function nodesFor(track) {
+  if (!totalSpan.value) return []
+  return (track.events || []).map((e, i) => ({
+    key: `${e.ts}-${e.type}-${i}`,
+    leftPct: Math.max(0, Math.min(100, ((e.ts - props.startTs) / totalSpan.value) * 100)),
+    type: e.type,
+    label: e.label,
+    glyph: NODE_GLYPH[e.type] || '•',
+  }))
+}
+
+// ===== lane refs (seek + 标签测量用) =====
+const laneRefs = new globalThis.Map()  // device_id → lane el
+function setLaneRef(track, el) {
+  if (el) laneRefs.set(track.device_id, el)
+  else laneRefs.delete(track.device_id)
+}
+
+function _tsFromEvent(e, laneEl) {
+  if (!laneEl) return null
+  const rect = laneEl.getBoundingClientRect()
+  if (!rect.width || !totalSpan.value) return null
+  const r = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+  return props.startTs + r * totalSpan.value
+}
+
+// 仅 active 条可 seek
+function onLaneClick(e, track) {
+  if (!track.isActive) return
+  const ts = _tsFromEvent(e, laneRefs.get(track.device_id))
+  if (ts != null) emit('update:currentTs', ts)
+}
+function onLaneHover(e, track) {
+  if (!track.isActive) return
+  const laneEl = laneRefs.get(track.device_id)
+  if (!laneEl) return
+  const rect = laneEl.getBoundingClientRect()
+  if (!rect.width || !totalSpan.value) return
   const r = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
   hoverTs.value = props.startTs + r * totalSpan.value
   hoverLeftPct.value = r * 100
+}
+function onLaneLeave() { hoverTs.value = 0 }
+
+function onChipClick(track) {
+  if (track.device_id !== props.activeId) emit('update:activeId', track.device_id)
 }
 
 function fmtTime(ts) {
@@ -114,15 +182,56 @@ function fmtTime(ts) {
   const s = String(d.getSeconds()).padStart(2, '0')
   return `${h}:${m}:${s}`
 }
+
+// ===== active 条标签碰撞规避: 测量标签宽, 贪心分配垂直层级 (上下错位) =====
+const LABEL_GAP_PX = 6
+const MAX_LEVELS = 4
+function computeActiveLabelLevels() {
+  const laneEl = laneRefs.get(props.activeId)
+  if (!laneEl) return
+  const laneW = laneEl.getBoundingClientRect().width
+  if (!laneW) return
+  const nodeEls = laneEl.querySelectorAll('.tp-node--labeled')
+  // 收集 {el, labelEl, centerPx} 并按 centerPx 升序
+  const items = []
+  nodeEls.forEach((el) => {
+    const labelEl = el.querySelector('.tp-node-label')
+    if (!labelEl) return
+    const leftPct = parseFloat(el.style.left) || 0
+    items.push({ el, centerPx: (leftPct / 100) * laneW, w: labelEl.offsetWidth })
+  })
+  items.sort((a, b) => a.centerPx - b.centerPx)
+  const lastRight = []  // 每层已占右沿 px
+  for (const it of items) {
+    const half = it.w / 2
+    const leftEdge = it.centerPx - half
+    let level = 0
+    while (level < MAX_LEVELS && lastRight[level] != null && leftEdge < lastRight[level] + LABEL_GAP_PX) level++
+    if (level >= MAX_LEVELS) level = MAX_LEVELS - 1  // 封顶, 极密时同层叠
+    lastRight[level] = it.centerPx + half
+    it.el.style.setProperty('--lvl', String(level))
+  }
+}
+
+let _resizeObs = null
+onMounted(() => {
+  _resizeObs = new globalThis.ResizeObserver(() => computeActiveLabelLevels())
+  const wrap = document.querySelector('.tp-tracks')
+  if (wrap) _resizeObs.observe(wrap)
+})
+onUnmounted(() => { _resizeObs?.disconnect?.() })
+watch(() => [props.tracks, props.activeId], async () => {
+  await nextTick()
+  computeActiveLabelLevels()
+}, { deep: true })
 </script>
 
 <style scoped>
 .trajectory-player {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  /* HT-S4.3 (2026-05-28): 0.96 不透明 — 时间轴信息核心, 跟 tooltip 同优先级要求高可读 */
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -133,139 +242,82 @@ function fmtTime(ts) {
   color: var(--lmg-text-primary);
 }
 
-/* 播放按钮 */
+/* 控制行 */
+.tp-controls { display: flex; align-items: center; gap: 12px; }
 .tp-play {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  border: 0;
-  background: var(--lmg-accent);
-  color: var(--lmg-text-on-accent);
-  cursor: pointer;
-  font-size: 14px;
-  flex-shrink: 0;
-  transition: background 0.15s;
+  width: 34px; height: 34px; border-radius: 50%; border: 0;
+  background: var(--lmg-accent); color: var(--lmg-text-on-accent);
+  cursor: pointer; font-size: 14px; flex-shrink: 0; transition: background 0.15s;
 }
 .tp-play:hover { background: var(--lmg-accent-strong); }
-
-/* 速度切换 */
-.tp-speeds {
-  display: inline-flex;
-  gap: 2px;
-  background: var(--lmg-hover-bg);
-  border-radius: 4px;
-  padding: 2px;
-}
-.tp-speed {
-  padding: 4px 8px;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font-size: 11px;
-  color: var(--lmg-text-secondary);
-  border-radius: 3px;
-}
+.tp-speeds { display: inline-flex; gap: 2px; background: var(--lmg-hover-bg); border-radius: 4px; padding: 2px; }
+.tp-speed { padding: 4px 8px; border: 0; background: transparent; cursor: pointer; font-size: 11px; color: var(--lmg-text-secondary); border-radius: 3px; }
 .tp-speed:hover { color: var(--lmg-text-primary); }
-.tp-speed.active {
-  background: #fff;
-  color: var(--lmg-accent-strong);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.06);
-}
+.tp-speed.active { background: #fff; color: var(--lmg-accent-strong); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.tp-time { font-family: var(--font-mono, monospace); color: var(--lmg-text-primary); font-size: 13px; min-width: 150px; margin-left: auto; }
+.tp-time small { color: var(--lmg-text-muted); font-size: 11px; }
+.tp-frame { display: inline-flex; gap: 2px; }
+.tp-frame-btn { width: 28px; height: 28px; border: 1px solid rgba(15,23,42,0.08); background: rgba(255,255,255,0.6); border-radius: 4px; cursor: pointer; font-size: 14px; color: var(--lmg-text-primary); transition: background 0.12s, color 0.12s; }
+.tp-frame-btn:hover { background: var(--lmg-hover-bg); color: var(--lmg-accent-strong); }
 
-/* 时间轴 */
-.tp-track {
-  flex: 1;
-  height: 22px;
-  position: relative;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
+/* 多轨区 */
+.tp-tracks { position: relative; }
+.tp-rows { position: relative; display: flex; flex-direction: column; gap: 6px; }
+.tp-row { display: flex; align-items: center; gap: 0; min-height: 34px; }
+
+/* 设备 chip (左侧固定 gutter = 96px, 须与 JS GUTTER_PX 一致) */
+.tp-row-chip {
+  width: 96px; flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 8px; border: 1px solid transparent; background: transparent;
+  border-radius: 6px; cursor: pointer; font-size: 11px; color: var(--lmg-text-secondary);
+  overflow: hidden;
 }
-.tp-track-bg {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  height: 6px;
-  background: rgba(15,23,42,0.08);
-  border-radius: 3px;
-}
-.tp-track-played {
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  height: 6px;
-  background: var(--lmg-accent);
-  border-radius: 3px;
-  transition: width 0.05s linear;
-}
-/* indoor 段灰条 (业务标记, 用 muted text 色) */
-.tp-track-indoor {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  height: 6px;
+.tp-row-chip:hover { background: var(--lmg-hover-bg); }
+.tp-row-chip.active { background: var(--lmg-hover-bg); color: var(--lmg-text-primary); font-weight: 600; }
+.tp-chip-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.tp-chip-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* lane */
+.tp-lane { position: relative; flex: 1; height: 26px; display: flex; align-items: center; }
+.tp-lane.seekable { cursor: pointer; }
+.tp-lane-bg { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); height: 6px; background: rgba(15,23,42,0.08); border-radius: 3px; }
+.tp-row:not(.active) .tp-lane-bg { opacity: 0.6; }
+.tp-lane-played { position: absolute; left: 0; top: 50%; transform: translateY(-50%); height: 6px; background: var(--lmg-accent); border-radius: 3px; opacity: 0.85; }
+.tp-row:not(.active) .tp-lane-played { opacity: 0.35; }
+.tp-lane-indoor {
+  position: absolute; top: 50%; transform: translateY(-50%); height: 6px; border-radius: 3px; opacity: 0.7;
   background: repeating-linear-gradient(45deg, var(--lmg-text-muted), var(--lmg-text-muted) 3px, rgba(15,23,42,0.08) 3px, rgba(15,23,42,0.08) 6px);
-  border-radius: 3px;
-  opacity: 0.7;
-}
-.tp-track-head {
-  position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--lmg-accent);
-  border: 2px solid #fff;
-  box-shadow: 0 0 0 1px var(--lmg-accent);
-}
-.tp-hover-tip {
-  position: absolute;
-  bottom: 24px;
-  transform: translateX(-50%);
-  padding: 2px 6px;
-  background: rgba(15,23,42,0.9);
-  color: #fff;
-  font-size: 10px;
-  border-radius: 3px;
-  pointer-events: none;
-  white-space: nowrap;
 }
 
-/* 时间显示 */
-.tp-time {
-  font-family: var(--font-mono, monospace);
-  color: var(--lmg-text-primary);
-  font-size: 13px;
-  min-width: 90px;
-}
-.tp-time small {
-  color: var(--lmg-text-muted);
-  font-size: 11px;
-}
+/* 共享播放头 */
+.tp-playhead { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--lmg-accent-strong, #0891b2); box-shadow: 0 0 0 1px rgba(255,255,255,0.6); pointer-events: none; z-index: 6; }
+.tp-playhead::before { content: ''; position: absolute; top: -3px; left: 50%; transform: translateX(-50%); width: 10px; height: 10px; border-radius: 50%; background: var(--lmg-accent-strong, #0891b2); border: 2px solid #fff; }
 
-/* 逐帧按钮 */
-.tp-frame {
-  display: inline-flex;
-  gap: 2px;
+/* hover 时间提示 */
+.tp-hover-tip { position: absolute; top: -20px; transform: translateX(-50%); padding: 2px 6px; background: rgba(15,23,42,0.9); color: #fff; font-size: 10px; border-radius: 3px; pointer-events: none; white-space: nowrap; z-index: 7; }
+
+/* 事件节点 */
+.tp-node { position: absolute; top: 50%; transform: translateX(-50%); z-index: 5; --lvl: 0; }
+.tp-node-flag {
+  display: block; font-size: 11px; line-height: 1; cursor: default;
+  transform: translateY(-50%);
+  filter: drop-shadow(0 0 1px rgba(255,255,255,0.9));
 }
-.tp-frame-btn {
-  width: 28px;
-  height: 28px;
-  border: 1px solid rgba(15,23,42,0.08);
-  background: rgba(255,255,255,0.6);
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 14px;
-  color: var(--lmg-text-primary);
-  transition: background 0.12s, color 0.12s;
+.tp-node--stop .tp-node-flag { font-size: 9px; }
+
+/* 标签: 默认不显; active 条始终显 (按 --lvl 上方错位堆叠); 任意条 hover 节点也弹出 */
+.tp-node-label {
+  display: none; position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: calc(12px + var(--lvl) * 15px);
+  padding: 1px 5px; font-size: 10px; line-height: 1.4; white-space: nowrap;
+  background: rgba(255,255,255,0.95); border: 1px solid currentColor; border-radius: 3px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.12); pointer-events: none; z-index: 8;
 }
-.tp-frame-btn:hover {
-  background: var(--lmg-hover-bg);
-  color: var(--lmg-accent-strong);
+.tp-node--labeled .tp-node-label { display: block; }   /* active 条全显 */
+.tp-node:hover .tp-node-label { display: block; z-index: 9; }  /* 非 active 条 hover 出 */
+/* 标签到节点的引导竖线 (仅 active 全显时, 错位高时帮助对位) */
+.tp-node--labeled .tp-node-label::after {
+  content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+  width: 1px; height: calc(var(--lvl) * 15px); background: currentColor; opacity: 0.3;
 }
 </style>

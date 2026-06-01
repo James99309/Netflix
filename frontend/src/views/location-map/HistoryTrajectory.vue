@@ -26,6 +26,10 @@
         :project-id="projectId"
         :read-only="false"
         :external-indoor-mount="true"
+        :suppress-alarm="true"
+        :area-fill-scale="0.45"
+        :area-stroke="false"
+        :area-label-min-zoom="16"
         @map:ready="onMapReady"
         @area:dblclick="onAreaDblclick"
       />
@@ -110,7 +114,8 @@
         v-model:current-ts="currentTs"
         v-model:playing="playing"
         v-model:speed="speed"
-        :indoor-segments="indoorSegments"
+        :tracks="playerTracks"
+        v-model:active-id="statsActiveId"
         @frame:prev="onFramePrev"
         @frame:next="onFrameNext"
         class="history__player lmg-z-tracking"
@@ -154,6 +159,7 @@ import MapToolbar from './components/MapToolbar.vue'
 import { createTrajectoryRenderer } from './history/trajectoryRenderer'
 import { simplifyTrajectory } from './history/douglasPeucker'
 import { detectStops, computeFullStats } from './history/trajectoryStats'
+import { deriveTrajectoryEvents } from './history/trajectoryEvents'
 
 // ===== 路由 / project =====
 const route = useRoute()
@@ -224,24 +230,38 @@ const enrichedDevices = computed(() => {
   return [...devices.value, ...ghost]
 })
 
-const indoorSegments = computed(() => {
-  // 从 trajectoriesMap 抽出所有 indoor 段, 合并显示在 player 时间轴
+// 单条轨迹 → indoor 段 [{start_ts,end_ts}] (player 灰条用)
+function _extractIndoorSegments(points) {
   const segs = []
-  for (const [, t] of trajectoriesMap.value) {
-    if (!t.points) continue
-    let segStart = null
-    for (let i = 0; i < t.points.length; i++) {
-      const p = t.points[i]
-      const isIndoor = p.mode === 'indoor'
-      if (isIndoor && segStart == null) segStart = new Date(p.ts).getTime()
-      if ((!isIndoor || i === t.points.length - 1) && segStart != null) {
-        const segEnd = new Date(t.points[isIndoor ? i : i - 1].ts).getTime()
-        segs.push({ start_ts: segStart, end_ts: segEnd })
-        segStart = null
-      }
+  if (!Array.isArray(points)) return segs
+  let segStart = null
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i]
+    const isIndoor = p.mode === 'indoor'
+    if (isIndoor && segStart == null) segStart = new Date(p.ts).getTime()
+    if ((!isIndoor || i === points.length - 1) && segStart != null) {
+      const segEnd = new Date(points[isIndoor ? i : i - 1].ts).getTime()
+      segs.push({ start_ts: segStart, end_ts: segEnd })
+      segStart = null
     }
   }
   return segs
+}
+
+// 多轨播放器数据: 每个查询设备一条 track
+const playerTracks = computed(() => {
+  const out = []
+  for (const [id, t] of trajectoriesMap.value) {
+    out.push({
+      device_id: id,
+      name: t._device?.name || `设备 ${id}`,
+      color: t.color,
+      indoorSegments: _extractIndoorSegments(t.points),
+      events: deriveTrajectoryEvents(t),
+      isActive: id === statsActiveId.value,
+    })
+  }
+  return out
 })
 
 // ===== 初始加载 (devices/areas/projectTypes/systems) =====
@@ -573,14 +593,14 @@ onUnmounted(() => {
   position: absolute;
   top: 72px;
   left: 16px;
-  bottom: 90px;  /* 留 player 高度 */
+  bottom: 220px;  /* 留多轨 player 高度 (最多 3 条 ~200px) */
   height: auto;
 }
 .history__stats {
   position: absolute;
   top: 72px;
   right: 16px;
-  bottom: 90px;
+  bottom: 220px;
   height: auto;
   width: 320px;
 }
@@ -615,7 +635,7 @@ onUnmounted(() => {
 .history__dwell-toggle {
   position: absolute;
   left: 16px;
-  bottom: 70px;
+  bottom: 210px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
