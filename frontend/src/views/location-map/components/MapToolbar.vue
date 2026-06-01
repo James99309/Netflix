@@ -40,13 +40,13 @@
       <span class="mt-icon">┃</span><span class="mt-lbl">图层</span>
     </button>
 
-    <!-- divider -->
-    <div class="mt-divider"></div>
-
-    <!-- 系统组: 全屏 -->
-    <button class="mt-btn" @click="$emit('toggle-fullscreen')" title="全屏">
-      <span class="mt-icon">⛶</span><span class="mt-lbl">全屏</span>
-    </button>
+    <!-- divider + 系统组: 全屏 (室内传 showFullscreen=false 隐藏) -->
+    <template v-if="showFullscreen">
+      <div class="mt-divider"></div>
+      <button class="mt-btn" @click="$emit('toggle-fullscreen')" title="全屏">
+        <span class="mt-icon">⛶</span><span class="mt-lbl">全屏</span>
+      </button>
+    </template>
 
     <!-- zoom 数值 (最右) -->
     <div class="mt-meta" v-if="zoomLevel != null" title="当前缩放级别">{{ Math.round(zoomLevel) }}x</div>
@@ -64,6 +64,8 @@ defineProps({
   showFollow: { type: Boolean, default: true },
   // 2026-06-01: 竖排 (实时定位移到右下角竖向显示, 让出顶部给跟踪卡片)
   vertical: { type: Boolean, default: false },
+  // 2026-06-01: 室内地图复用工具栏时隐藏"全屏" (室内无独立全屏概念)
+  showFullscreen: { type: Boolean, default: true },
   // 历史轨迹用 "回到当前播放点", 实时定位用 "跟随主目标"
   followLabel: { type: String, default: '跟随' },
 })

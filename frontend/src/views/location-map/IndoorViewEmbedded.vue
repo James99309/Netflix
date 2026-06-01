@@ -127,7 +127,11 @@
       <!-- T4_FLOORPLAN_3D: 楼层平面图 + CSS 3D 透视 -->
       <!-- P3_WHEEL_AXIS_FIX: 事件挂稳定父 -->
       <main class="indoor-center" ref="centerEl"
+            :class="{ 'has-marker-hover': !!hoverTip }"
             @mousedown="onMouseDown"
+            @mousemove="onFloorHover"
+            @mouseleave="hideTip"
+            @click="onFloorClick"
             @contextmenu.prevent>
         <div v-if="loading" class="center-state">加载中…</div>
         <div v-else-if="!currentFloor" class="center-state">
@@ -152,50 +156,65 @@
               <img :src="floorImgUrl" class="floor-img"
                    :style="cropPath ? { clipPath: cropPath, WebkitClipPath: cropPath } : null"
                    @load="onFloorImgLoad" @error="onFloorImgError" />
-              <div class="markers-layer" v-if="canRenderMarkers">
+              <div class="markers-layer" v-if="canRenderMarkers"
+                   :style="{ '--inv-zoom': markerInvScale }">
+                <!-- 2026-06-01: 标识物图层 (建筑标识物, 图标居中锚定 + billboard, 纯展示不拦交互) -->
+                <div v-for="lm in shownLandmarks" :key="`lm${lm.id}`"
+                     class="lm-marker"
+                     :style="landmarkStyle(lm)">
+                  <div class="lm-inner" :style="landmarkBillboard" :data-htip="'lm:' + lm.id">
+                    <IconAssetThumb v-if="lm.icon_asset" :asset="lm.icon_asset" :size="30" />
+                    <span v-else class="lm-fallback">◆</span>
+                    <span v-if="lm.name" class="lm-label">{{ lm.name }}</span>
+                  </div>
+                </div>
                 <!-- 5.13: 聚合开启后 v-for 数据源 floorDevices → devSingles (clusters 单独渲染) -->
-                <div v-for="d in devSingles" :key="d.id"
+                <div v-for="d in shownDevSingles" :key="d.id"
                      class="dev-marker"
                      :class="[`mk-${devKind(d)}`, { highlighted: d.id === highlightedDeviceId }]"
                      :style="markerStyle(d)"
                      :data-device-id="d.id"
-                     :title="`${d.name || d.device_type} (${devKind(d)}) · 单击查看详情`"
                      @pointerdown.stop
                      @mousedown.stop
                      @mouseup.stop
                      @click.stop="onMarkerClick(d)">
-                  <div class="dev-pin-line"></div>
-                  <div class="dev-pin-cap" :style="capBillboard">
-                    <span class="dev-pin-label">{{ devShort(d) }}</span>
+                  <!-- 整根针 (线+帽) 用 stem 一起 billboard 立起, 不再各自处理 -->
+                  <div class="dev-pin-stem" :style="capBillboard">
+                    <div class="dev-pin-line"></div>
+                    <div class="dev-pin-cap" :data-htip="'dev:' + d.id">
+                      <span class="dev-pin-label">{{ devShort(d) }}</span>
+                    </div>
+                    <!-- S6.B 跨层关联角标 — 2026-06-01 移进 stem 跟随大头针一起 billboard 立起;
+                         data-cfbadge 供 3D 委托点击 (原生命中在 3D 不可靠) -->
+                    <button v-if="crossFloorMap[d.id]"
+                            type="button"
+                            class="cf-badge"
+                            :data-cfbadge="d.id"
+                            :title="`${crossFloorMap[d.id].cross_count} 个跨层关联设备 · 点击查看`"
+                            @pointerdown.stop
+                            @pointerup.stop
+                            @mousedown.stop
+                            @mouseup.stop
+                            @click.stop.prevent="openCrossPopover(d)">↕{{ crossFloorMap[d.id].cross_count }}</button>
                   </div>
                   <div class="dev-pin-glow"></div>
-                  <!-- S6.B 跨层关联角标 — 提到 cap 外 (绕开 capBillboard 3D transform 影响命中区域)
-                       button + 全套 pointer/mouse stop + onMouseDown 兜底 (.cf-badge target return) -->
-                  <button v-if="crossFloorMap[d.id]"
-                          type="button"
-                          class="cf-badge"
-                          :title="`${crossFloorMap[d.id].cross_count} 个跨层关联设备 · 点击查看`"
-                          @pointerdown.stop
-                          @pointerup.stop
-                          @mousedown.stop
-                          @mouseup.stop
-                          @click.stop.prevent="openCrossPopover(d)">↕{{ crossFloorMap[d.id].cross_count }}</button>
                 </div>
                 <!-- P4B_PERSON_MARKER: 人员 marker (amber) — 同样换为 personSingles -->
-                <div v-for="p in personSingles" :key="`p${p.id}`"
+                <div v-for="p in shownPersonSingles" :key="`p${p.id}`"
                      class="dev-marker mk-person"
                      :class="{ highlighted: p.id === highlightedPersonnelId }"
                      :style="personMarkerStyle(p)"
-                     :data-device-id="p.bound_device_id || ''"
-                     :title="`${p.name || '人员'} (${p.department_name || '未分组'})`">
-                  <div class="dev-pin-line"></div>
-                  <div class="dev-pin-cap" :style="capBillboard">
-                    <span class="dev-pin-label">{{ personShort(p) }}</span>
+                     :data-device-id="p.bound_device_id || ''">
+                  <div class="dev-pin-stem" :style="capBillboard">
+                    <div class="dev-pin-line"></div>
+                    <div class="dev-pin-cap" :data-htip="'person:' + p.id">
+                      <span class="dev-pin-label">{{ personShort(p) }}</span>
+                    </div>
                   </div>
                   <div class="dev-pin-glow"></div>
                 </div>
                 <!-- 5.13: 设备聚合 bubble -->
-                <div v-for="c in devClusters" :key="`dc-${c.id}`"
+                <div v-for="c in shownDevClusters" :key="`dc-${c.id}`"
                      class="cluster-bubble cluster-dev"
                      :class="{
                        'cluster-expanded': expandedCluster && expandedCluster.id === c.id,
@@ -208,7 +227,7 @@
                   <div class="cluster-inner" :style="clusterBillboard">{{ c.count }}</div>
                 </div>
                 <!-- 5.13: 人员聚合 bubble (amber 区分) -->
-                <div v-for="c in personClusters" :key="`pc-${c.id}`"
+                <div v-for="c in shownPersonClusters" :key="`pc-${c.id}`"
                      class="cluster-bubble cluster-person"
                      :class="{
                        'cluster-expanded': expandedCluster && expandedCluster.id === c.id,
@@ -483,14 +502,52 @@
         </div>
         </template>
       </aside>
+
+      <!-- 2026-06-01: 复位/图层 工具栏卡片 (复用室外 MapToolbar) — 仅浮窗(实时定位)室内.
+           复位 → resetView; 图层 → LayerPopover(设备/人员/聚合); 全屏隐藏. -->
+      <template v-if="floatingLayout">
+        <MapToolbar
+          class="lmg-z-toolbar"
+          :style="toolbarStyle"
+          :zoom-level="null"
+          :show-follow="false"
+          :show-fullscreen="false"
+          :vertical="true"
+          @reset-view="resetView"
+          @open-layers="onOpenLayers"
+        />
+        <LayerPopover
+          v-if="layerPopoverOpen"
+          v-model="indoorLayers"
+          :layers="INDOOR_LAYERS"
+          :anchor-rect="layerAnchorRect"
+          @close="layerPopoverOpen = false"
+        />
+      </template>
     </div>
+
+    <!-- 2026-06-01: 悬浮信息气泡 (跟随光标; Teleport 到 body 避免祖先 transform 影响 fixed 定位) -->
+    <Teleport to="body">
+      <div v-if="hoverTip" class="indoor-hover-tip" :class="`iht-${hoverTip.kind}`"
+           :style="{ left: hoverTip.x + 'px', top: hoverTip.y + 'px' }">
+        <div class="iht-title">
+          <span class="iht-dot" :class="`st-${hoverTip.status}`"></span>{{ hoverTip.title }}
+        </div>
+        <div v-for="(ln, i) in hoverTip.lines" :key="i" class="iht-line">{{ ln }}</div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, watchEffect, nextTick, defineAsyncComponent } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch, watchEffect, nextTick, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Building2, LogOut, Square, Box, ImageOff, Search, X, ChevronDown, ChevronLeft, ChevronRight, Cpu, Users, ClipboardList, RotateCcw } from 'lucide-vue-next'
+// 2026-06-01: 室内复用室外的复位/图层工具栏卡片
+import MapToolbar from './components/MapToolbar.vue'
+import LayerPopover from './components/LayerPopover.vue'
+// 2026-06-01: 标识物图层 — 楼层建筑标识物 (FloorCalibrationView 里摆放), 图标走 IconAssetThumb
+import IconAssetThumb from '../../components/IconAssetThumb.vue'
 // S8 perf: DeviceDetailPanel 只在选中第一台 marker 时才下载 (跟 TopologyView 共享同一份 chunk)
 //   加 errorComponent + loadingComponent fallback: 多次部署清 assets 后, 旧 tab 引用的旧 chunk hash 会 404,
 //   原来 defineAsyncComponent 默认对失败渲染为空 → 用户看到空白. 给出明确提示让用户刷新.
@@ -790,6 +847,8 @@ const orbitTransform = computed(() =>
 const boardTransform = computed(() =>
   `translate(${panX.value}px, ${panY.value}px) scale(${zoom.value})`
 )
+// 2026-06-01: 大头针固定屏幕尺寸 — board 整体 scale(zoom), marker 反向 scale(1/zoom) 抵消, 不随缩放变大变小
+const markerInvScale = computed(() => 1 / (zoom.value || 1))
 // cap billboard: 抵消 orbit rotation, 始终面向相机 (逆序 Rx*Rz)
 const capBillboard = computed(() => ({
   transform: `translateX(-50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg)`,
@@ -797,6 +856,10 @@ const capBillboard = computed(() => ({
 // 5.13: cluster bubble 用的 billboard: 居中 (X+Y 都要 -50%) 而非只 X (cluster 圆心要居中在 0,0 锚点)
 const clusterBillboard = computed(() => ({
   transform: `translate(-50%, -50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg)`,
+}))
+// 2026-06-01: 标识物 billboard — 居中锚点 + 始终面向相机 + 反向 scale 抵消 board 缩放 (与大头针一样固定屏幕尺寸)
+const landmarkBillboard = computed(() => ({
+  transform: `translate(-50%, -50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg) scale(${markerInvScale.value})`,
 }))
 function setMode(m) {
   mapMode.value = m
@@ -808,6 +871,18 @@ function resetView() {
   zoom.value = 1; yaw.value = 0
   pitch.value = mapMode.value === 'perspective' ? 30 : 0
 }
+// 2026-06-01: 室内复位/图层工具栏 (复用 MapToolbar + LayerPopover)
+const layerPopoverOpen = ref(false)
+const layerAnchorRect = ref(null)
+function onOpenLayers(rect) {
+  layerAnchorRect.value = rect || null
+  layerPopoverOpen.value = !layerPopoverOpen.value
+}
+// 右侧人员设备面板打开时工具栏左移让位 (floating 下面板固定 300px @ right:16)
+const toolbarStyle = computed(() => {
+  const panelShown = rightPanelOpen.value || !!selectedDeviceId.value
+  return { right: panelShown ? '328px' : '16px', bottom: '16px' }
+})
 // 滚轮 zoom (锚定鼠标点) — rAF 节流避免高 zoom 时事件堆积造成的卡顿
 let _pendingZoomDelta = 0
 let _zoomRafScheduled = false
@@ -827,6 +902,7 @@ function onWheel(e) {
 }
 // drag state
 let _drag = null
+let _dragMoved = false   // 拖拽中是否移动过 → 委托点击据此区分"点击 vs 拖拽收尾的伪点击"
 // P3_WHEEL_AXIS_FIX: wheel 绑定响应 centerEl mount
 let _wheelTarget = null
 function _bindWheel() {
@@ -841,6 +917,7 @@ function _bindWheel() {
 }
 const AXIS_LOCK_THRESHOLD = 8  // px
 function onMouseDown(e) {
+  _dragMoved = false
   // S6.B + S7.C 兜底: 跨层角标 / popover / marker 上的点击不应触发 pan 拖拽
   // (3D transform + preserve-3d 下 stopPropagation 偶尔不可靠, 此处 target 自检兜底)
   if (e.target && e.target.closest && (
@@ -850,6 +927,8 @@ function onMouseDown(e) {
   )) {
     return
   }
+  // 3D 兜底: 原生 target 在 3D 下命中不到 marker/角标 → 用 gBCR 反查, 命中则不起 pan (交给 @click 委托)
+  if (e.button === 0 && _hitTest('[data-cfbadge],[data-htip]', e.clientX, e.clientY)) return
   if (e.button === 0) {
     _drag = { mode: 'pan', x: e.clientX, y: e.clientY, panX: panX.value, panY: panY.value }
     isInteracting.value = true
@@ -866,6 +945,7 @@ function onMouseMoveGlobal(e) {
   if (!_drag) return
   const dx = e.clientX - _drag.x
   const dy = e.clientY - _drag.y
+  if (Math.abs(dx) > 4 || Math.abs(dy) > 4) _dragMoved = true
   if (_drag.mode === 'pan') {
     panX.value = _drag.panX + dx
     panY.value = _drag.panY + dy
@@ -915,6 +995,22 @@ const floorImgUrl = computed(() => {
 })
 function onFloorImgLoad() { /* placeholder, 实际需求再扩 */ }
 function onFloorImgError() { console.warn('[Indoor] floor image load failed') }
+// 2026-06-01: 当前楼层建筑标识物 (图层开关 landmark 控制显隐)
+const floorLandmarks = ref([])
+async function loadFloorLandmarks() {
+  const f = currentFloor.value
+  if (!f?.id || !f.scale) { floorLandmarks.value = []; return }
+  const fid = f.id
+  try {
+    const resp = await api.get(`/api/floors/${fid}/building-markers`)
+    if (currentFloor.value?.id !== fid) return  // 切楼层竞态保护
+    const arr = resp?.items || resp || []
+    floorLandmarks.value = arr.filter(m => m.indoor_pos_x != null && m.indoor_pos_y != null)
+  } catch (e) {
+    console.warn('[Indoor] loadFloorLandmarks error', e)
+    floorLandmarks.value = []
+  }
+}
 // T4B_DEVICES_LAYER: 当前楼层设备点位
 const floorDevices = ref([])
 async function loadFloorDevices() {
@@ -936,7 +1032,7 @@ async function loadFloorDevices() {
 const canRenderMarkers = computed(() => {
   const f = currentFloor.value
   if (!f || !f.scale || !f.image_width || !f.image_height) return false
-  return floorDevices.value.length > 0 || floorPersons.value.length > 0
+  return floorDevices.value.length > 0 || floorPersons.value.length > 0 || floorLandmarks.value.length > 0
 })
 // P3D_MARKER_PIN: marker 整体不旋转 (line/glow 随 orbit 倾斜), cap 自己 billboard
 function markerStyle(d) {
@@ -945,6 +1041,17 @@ function markerStyle(d) {
   const ip = Array.isArray(d.indoorPos) ? d.indoorPos : [d.indoor_pos_x, d.indoor_pos_y]
   const pxX = (ip[0] || 0) * f.scale
   const pxY = (ip[1] || 0) * f.scale
+  return {
+    left: `${(pxX / f.image_width) * 100}%`,
+    top:  `${(pxY / f.image_height) * 100}%`,
+  }
+}
+// 2026-06-01: 标识物定位 (indoor_pos_x/y 米 → 楼层图百分比, 锚点居中由 landmarkBillboard 处理)
+function landmarkStyle(lm) {
+  const f = currentFloor.value
+  if (!f?.scale || !f.image_width || !f.image_height) return { display: 'none' }
+  const pxX = (lm.indoor_pos_x || 0) * f.scale
+  const pxY = (lm.indoor_pos_y || 0) * f.scale
   return {
     left: `${(pxX / f.image_width) * 100}%`,
     top:  `${(pxY / f.image_height) * 100}%`,
@@ -995,6 +1102,22 @@ const highlightedPersonnelId = ref(null)
 
 // 5.13 聚合 — Pinia store + 设备/人员 双独立聚合
 const clusterStore = useClusterSettings()
+// 2026-06-01: 室内图层开关 (复位/图层卡片复用室外) — 设备/人员/聚合; localStorage 持久
+const INDOOR_LAYERS = [
+  { key: 'device', label: '设备 marker', hint: '关闭后地图无设备点' },
+  { key: 'person', label: '人员 marker', hint: '关闭后地图无人员点' },
+  { key: 'landmark', label: '标识物', hint: '楼层建筑标识 (灭火器/出口等)' },
+  { key: 'cluster', label: '聚合 cluster', hint: '密集时合并显示' },
+]
+const indoorLayers = ref({ device: true, person: true, landmark: true, cluster: true })
+try { const _lv = localStorage.getItem('lmg.indoor.layers'); if (_lv) Object.assign(indoorLayers.value, JSON.parse(_lv)) } catch (_) {}
+watch(indoorLayers, (v) => { try { localStorage.setItem('lmg.indoor.layers', JSON.stringify(v)) } catch (_) {} }, { deep: true })
+// 聚合 layer 关 → 强制不聚合 (不改共享 store, 用只读代理叠加本地开关)
+const clusterSettingsForView = reactive({
+  get enabled() { return clusterStore.enabled && indoorLayers.value.cluster },
+  get radiusM() { return clusterStore.radiusM },
+  get minPxPerM() { return clusterStore.minPxPerM },
+})
 // 当前屏幕 px/m: 楼层 native scale × 当前 zoom (透视模式取中心近似值)
 const currentPxPerM = computed(() => {
   const f = currentFloor.value
@@ -1004,19 +1127,25 @@ const currentPxPerM = computed(() => {
 const _devCluster = useDeviceClustering({
   items: floorDevices,
   pxPerM: currentPxPerM,
-  settings: clusterStore,
+  settings: clusterSettingsForView,
   getPos: (d) => Array.isArray(d.indoorPos) ? d.indoorPos : [d.indoor_pos_x, d.indoor_pos_y],
 })
 const _personCluster = useDeviceClustering({
   items: floorPersons,
   pxPerM: currentPxPerM,
-  settings: clusterStore,
+  settings: clusterSettingsForView,
   getPos: (p) => Array.isArray(p.indoorPos) ? p.indoorPos : [p.indoor_pos_x, p.indoor_pos_y],
 })
 const devSingles = _devCluster.singles
 const devClusters = _devCluster.clusters
 const personSingles = _personCluster.singles
 const personClusters = _personCluster.clusters
+// 2026-06-01: 图层开关过滤 — 设备/人员 layer 关时不渲染对应 marker (含聚合 bubble)
+const shownDevSingles = computed(() => indoorLayers.value.device ? devSingles.value : [])
+const shownDevClusters = computed(() => indoorLayers.value.device ? devClusters.value : [])
+const shownPersonSingles = computed(() => indoorLayers.value.person ? personSingles.value : [])
+const shownPersonClusters = computed(() => indoorLayers.value.person ? personClusters.value : [])
+const shownLandmarks = computed(() => indoorLayers.value.landmark ? floorLandmarks.value : [])
 
 // 聚合展开状态 (设备 / 人员 互斥, 同一时刻只能展开一个 cluster)
 const expandedCluster = ref(null)  // {id, cx, cy, items, count, _kind: 'dev'|'person'}
@@ -1074,7 +1203,8 @@ function triggerClusterPulse(itemId, kind) {
   if (!cid) return false
   pulsedClusterId.value = cid
   if (_pulsedClusterTimer) clearTimeout(_pulsedClusterTimer)
-  _pulsedClusterTimer = setTimeout(() => { pulsedClusterId.value = null }, 1800)
+  // 3000ms: 让 cluster bounce(1.5s) + 定位水波纹(3s) 都跑完再撤 class
+  _pulsedClusterTimer = setTimeout(() => { pulsedClusterId.value = null }, 3000)
   return true
 }
 let _hlPersonTimer = null
@@ -1102,6 +1232,94 @@ function devKindLabel(k) {
   if (k === 'offline') return '离线'
   return '在线'
 }
+
+// 2026-06-01: 悬浮信息气泡 — 跟随光标 (clientX/Y, fixed 定位); 设备/人员/标识物
+//   3D(preserve-3d+perspective)下浏览器原生 mouseenter/over 命中不可靠 → 不依赖原生命中,
+//   改为在地图区域挂单个 mousemove, 用各 marker 的 getBoundingClientRect()(能正确返回 3D 投影后的屏幕框) 反查光标命中谁.
+const hoverTip = ref(null)   // { kind, title, status, lines:[], x, y }
+function _setDevTip(d, x, y) {
+  const k = devKind(d)
+  hoverTip.value = {
+    kind: 'dev', status: k,
+    title: d.name || d.device_type || '设备',
+    lines: [
+      d.product_type || d.device_category || d.product_name || d.device_type,
+      devKindLabel(k),
+      d.location_desc,
+    ].filter(Boolean),
+    x, y,
+  }
+}
+function _setPersonTip(p, x, y) {
+  hoverTip.value = {
+    kind: 'person', status: 'person',
+    title: p.name || '人员',
+    lines: [
+      p.department_name || '未分组',
+      personDeviceCode(p) ? `对讲机 ${personDeviceCode(p)}` : null,
+    ].filter(Boolean),
+    x, y,
+  }
+}
+function _setLandmarkTip(lm, x, y) {
+  hoverTip.value = {
+    kind: 'landmark', status: 'landmark',
+    title: lm.name || (lm.icon_asset && lm.icon_asset.name) || '标识物',
+    lines: [lm.icon_asset?.category?.name, lm.notes].filter(Boolean),
+    x, y,
+  }
+}
+function hideTip() { if (hoverTip.value) hoverTip.value = null }
+
+// 委托式命中: getBoundingClientRect 反查光标命中的元素 (2D/3D 通用; 3D 原生 hit-test 不可靠)
+function _hitTest(sel, x, y) {
+  const root = centerEl.value
+  if (!root) return null
+  let best = null, bestDist = Infinity
+  for (const el of root.querySelectorAll(sel)) {
+    const r = el.getBoundingClientRect()
+    if (r.width === 0 && r.height === 0) continue
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2
+      const d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+      if (d < bestDist) { bestDist = d; best = el }
+    }
+  }
+  return best
+}
+// 委托式 hover (rAF 节流)
+let _hoverRaf = 0
+function onFloorHover(e) {
+  if (isInteracting.value) { hideTip(); return }   // 拖拽/旋转中不弹
+  const x = e.clientX, y = e.clientY
+  if (_hoverRaf) return
+  _hoverRaf = requestAnimationFrame(() => { _hoverRaf = 0; _resolveHover(x, y) })
+}
+function _resolveHover(x, y) {
+  const best = _hitTest('[data-htip]', x, y)
+  if (!best) { hideTip(); return }
+  const [kind, idStr] = (best.getAttribute('data-htip') || '').split(':')
+  const id = Number(idStr)
+  if (kind === 'dev') { const o = floorDevices.value.find(v => v.id === id); if (o) _setDevTip(o, x, y) }
+  else if (kind === 'person') { const o = floorPersons.value.find(v => v.id === id); if (o) _setPersonTip(o, x, y) }
+  else if (kind === 'lm') { const o = floorLandmarks.value.find(v => v.id === id); if (o) _setLandmarkTip(o, x, y) }
+}
+// 委托式点击: 3D 下跨层角标 / 设备帽 原生点击不可靠 → 用 gBCR 反查 (2D 时原生 @click.stop 已消费, 不会重复)
+function onFloorClick(e) {
+  if (_dragMoved) { _dragMoved = false; return }   // 刚才是拖拽, 不当点击
+  const x = e.clientX, y = e.clientY
+  const badge = _hitTest('[data-cfbadge]', x, y)
+  if (badge) {
+    const o = floorDevices.value.find(v => v.id === Number(badge.getAttribute('data-cfbadge')))
+    if (o) openCrossPopover(o)
+    return
+  }
+  const cap = _hitTest('[data-htip^="dev:"]', x, y)
+  if (cap) {
+    const o = floorDevices.value.find(v => v.id === Number(cap.getAttribute('data-htip').split(':')[1]))
+    if (o) onMarkerClick(o)
+  }
+}
 let _hlDevTimer = null
 // 2026-06-01: 室内定位 → marker 水波纹 (复用 markerRenderer.css 的 is-locate-halo, 跟户外一致)
 function _pulseMarkerHalo(deviceId) {
@@ -1119,9 +1337,10 @@ function jumpToDeviceFromList(d) {
   highlightedDeviceId.value = d.id
   _pulseMarkerHalo(d.id)
   if (_hlDevTimer) clearTimeout(_hlDevTimer)
+  // 3000ms: 跟水波纹同长, 波纹结束列表选中立即恢复 (不再多等 2s)
   _hlDevTimer = setTimeout(() => {
     if (highlightedDeviceId.value === d.id) highlightedDeviceId.value = null
-  }, 5000)
+  }, 3000)
 }
 function jumpToPerson(p) {
   // 5.13: 人员若属于聚合 → cluster bubble 跳动提示
@@ -1129,9 +1348,10 @@ function jumpToPerson(p) {
   highlightedPersonnelId.value = p.id
   _pulseMarkerHalo(p.bound_device_id)   // 人员 marker 的 data-device-id = bound_device_id
   if (_hlPersonTimer) clearTimeout(_hlPersonTimer)
+  // 3000ms: 跟水波纹同长, 波纹结束列表选中立即恢复
   _hlPersonTimer = setTimeout(() => {
     if (highlightedPersonnelId.value === p.id) highlightedPersonnelId.value = null
-  }, 5000)
+  }, 3000)
 }
 // T5_SEARCH_DEVICE: 设备搜索状态
 const searchKw = ref('')
@@ -1316,8 +1536,8 @@ async function jumpToCrossFloor(item) {
 
 // T4B_DEVICES_LAYER: 楼层切换时拉得 floor 图内设备
 watch(() => currentFloor.value?.id, (id) => {
-  if (id) { loadFloorDevices(); loadFloorPersons(); loadCrossFloorDevices() }
-  else { floorDevices.value = []; floorPersons.value = []; crossFloorMap.value = {} }
+  if (id) { loadFloorDevices(); loadFloorPersons(); loadCrossFloorDevices(); loadFloorLandmarks() }
+  else { floorDevices.value = []; floorPersons.value = []; crossFloorMap.value = {}; floorLandmarks.value = [] }
 })
 onMounted(() => {
   document.title = '室内楼层模式 — NETFLEX'
@@ -1345,6 +1565,7 @@ onUnmounted(() => {
   document.removeEventListener('mousemove', onMouseMoveGlobal)
   document.removeEventListener('mouseup', onMouseUpGlobal)
   if (_wheelTarget) { _wheelTarget.removeEventListener('wheel', onWheel); _wheelTarget = null }
+  if (_hoverRaf) cancelAnimationFrame(_hoverRaf)
 })
 </script>
 
@@ -2033,6 +2254,8 @@ onUnmounted(() => {
 .dev-marker { transform-style: preserve-3d; }
 .center-floor { cursor: grab; user-select: none; }
 .center-floor:active { cursor: grabbing; }
+/* hover 到 marker 时光标变指示手型 (3D 下原生 hover 不可靠, 由委托 hover 驱动 .has-marker-hover) */
+.indoor-center.has-marker-hover .center-floor { cursor: pointer; }
 .floor-img {
   display: block;
   max-width: 100%; max-height: calc(100vh - 240px);
@@ -2050,7 +2273,71 @@ onUnmounted(() => {
   pointer-events: auto;
   cursor: pointer;
   z-index: 1;
+  /* 2026-06-01: 反向缩放抵消 board 的 scale(zoom), 让大头针保持固定屏幕尺寸; origin=锚点(针尖) */
+  transform: scale(var(--inv-zoom, 1));
+  transform-origin: center bottom;
 }
+
+/* 2026-06-01: 标识物 marker — 0×0 锚点 + 居中 billboard 内层 (含反向 scale); 纯展示不拦交互 */
+.lm-marker {
+  position: absolute;
+  width: 0; height: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.lm-inner {
+  position: absolute;
+  left: 0; top: 0;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 2px;
+  pointer-events: auto;   /* 接收 hover 弹气泡 (marker root 仍 none, 不拦地图拖拽) */
+  cursor: default;
+}
+.lm-label {
+  font-size: 10px;
+  color: #475569;
+  background: rgba(255, 255, 255, 0.82);
+  padding: 0 5px; border-radius: 6px;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(8, 15, 40, 0.12);
+  max-width: 96px; overflow: hidden; text-overflow: ellipsis;
+}
+.lm-fallback {
+  width: 30px; height: 30px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.85); color: #fff;
+  font-size: 16px;
+}
+
+/* 2026-06-01: 室内 marker 悬浮信息气泡 (Teleport 到 body, fixed 跟随光标) */
+.indoor-hover-tip {
+  position: fixed;
+  z-index: 1200;
+  pointer-events: none;
+  transform: translate(14px, 14px);
+  min-width: 110px; max-width: 240px;
+  padding: 8px 11px;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(8, 15, 40, 0.18);
+  font-size: 12px; color: #0f172a;
+  line-height: 1.4;
+}
+.indoor-hover-tip .iht-title {
+  font-weight: 600;
+  display: flex; align-items: center; gap: 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.indoor-hover-tip .iht-line { font-size: 11px; color: #64748b; margin-top: 3px; }
+.indoor-hover-tip .iht-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.indoor-hover-tip .iht-dot.st-online   { background: #06b6d4; box-shadow: 0 0 5px rgba(6,182,212,0.7); }
+.indoor-hover-tip .iht-dot.st-alarm    { background: #ef4444; box-shadow: 0 0 5px rgba(239,68,68,0.7); }
+.indoor-hover-tip .iht-dot.st-offline  { background: #94a3b8; }
+.indoor-hover-tip .iht-dot.st-person   { background: #f59e0b; box-shadow: 0 0 5px rgba(245,158,11,0.7); }
+.indoor-hover-tip .iht-dot.st-landmark { background: #10b981; box-shadow: 0 0 5px rgba(16,185,129,0.7); }
 
 /* 5.13: 室内聚合 bubble (设备 cyan, 人员 amber) + 蛛网展开 */
 .cluster-bubble {
@@ -2092,6 +2379,31 @@ onUnmounted(() => {
   0%   { transform: translate(-50%, -50%) scale(1); box-shadow: 0 4px 16px rgba(6,182,212,0.55); }
   50%  { transform: translate(-50%, -50%) scale(1.45); box-shadow: 0 0 32px rgba(251,191,36,0.95); }
   100% { transform: translate(-50%, -50%) scale(1); box-shadow: 0 4px 16px rgba(6,182,212,0.55); }
+}
+/* 2026-06-01: 聚合态快速定位 → 在 bubble 锚点扩散水波纹环 (跟单 marker 的 is-locate-halo 视觉一致).
+   ::before/::after 落在 0×0 bubble 锚点居中, scale-only 动画 (合成器属性, 不触发逐帧重绘). */
+.cluster-bubble.cluster-pulse::before,
+.cluster-bubble.cluster-pulse::after {
+  content: '';
+  position: absolute;
+  top: 0; left: 0;
+  width: 52px; height: 52px;
+  margin: -26px 0 0 -26px;
+  border-radius: 50%;
+  border: 2px solid #06b6d4;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  animation: cluster-locate-ring 1s ease-out 3 forwards;
+  will-change: transform, opacity;
+}
+.cluster-bubble.cluster-pulse::after { animation-delay: 0.35s; }
+.cluster-bubble.cluster-person.cluster-pulse::before,
+.cluster-bubble.cluster-person.cluster-pulse::after { border-color: #f59e0b; }
+@keyframes cluster-locate-ring {
+  0%   { transform: scale(0.45); opacity: 1; }
+  50%  { opacity: 0.6; }
+  100% { transform: scale(3.4); opacity: 0; }
 }
 .spider-lines-indoor {
   position: absolute; inset: 0;
@@ -2150,6 +2462,13 @@ onUnmounted(() => {
 .spider-member .cf-badge-spider:hover {
   transform: scale(1.1);
 }
+/* 2026-06-01: 针杆容器 — 线+帽一起 billboard 立起 (capBillboard 走 inline), origin 在地面锚点 */
+.dev-pin-stem {
+  position: absolute;
+  left: 50%; bottom: 0;
+  width: 0; height: 0;
+  transform-origin: center bottom;
+}
 /* P3D_MARKER_PIN: cap 悬空地图上方 + line 地面长线 + glow 贴地 */
 .dev-pin-cap {
   position: absolute;
@@ -2164,6 +2483,7 @@ onUnmounted(() => {
     0 0 14px var(--mk-color);
   color: var(--mk-color);
   font-size: 13px; font-weight: 700;
+  transform: translateX(-50%);   /* 原靠 inline capBillboard 居中, 移到 stem 后这里补 */
   transform-origin: center bottom;
   transition: box-shadow 0.15s;
   z-index: 3;
@@ -2510,10 +2830,13 @@ onUnmounted(() => {
 .right-table tbody tr:hover td {
   background: rgba(6, 182, 212, 0.08);
 }
+/* 选中行: 白字 + 青色行底 (原黄字在浅底上看不清) */
 .right-table tbody tr.active td {
-  background: rgba(251, 191, 36, 0.18);
-  color: #fde68a;
+  background: rgba(6, 182, 212, 0.92);
+  color: #fff;
 }
+.right-table tbody tr.active:hover td { background: rgba(6, 182, 212, 0.92); }
+.right-table tbody tr.active td .status-dot { box-shadow: 0 0 0 1px rgba(255,255,255,0.6); }
 .row-alarm td:nth-child(4) { color: #fca5a5; font-weight: 600; }
 .row-offline td:nth-child(4) { color: var(--lmg-text-muted); }
 .empty-row {
@@ -2619,8 +2942,11 @@ onUnmounted(() => {
   z-index: 55;
 }
 
-/* 跨层关联 popover */
+/* 跨层关联 popover — 必须高于自己的 click-away 遮罩 (.cf-overlay z=999), 否则遮罩盖住列表无法点楼层 */
 .indoor-screen.indoor-floating .cf-popover {
-  z-index: 100;
+  z-index: 1001;
+}
+.indoor-screen.indoor-floating .cf-overlay {
+  z-index: 1000;
 }
 </style>

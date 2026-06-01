@@ -22,6 +22,11 @@ const ENTER_FADE = 200    // markers fade + fog up
 const ENTER_TAIL = 60     // mount 后停留, 让浏览器 paint 完
 const EXIT_FADE_OUT = 150 // 浮窗 out
 const EXIT_FADE_IN = 220  // fog 散 + markers 复现
+// 2026-06-01: 镜头拉近 (CSS scale 假动作) — #1 双击 / #2 缩放阈值 进入用
+//   时长加长 (足以并行预加载室内图): scale 动画跑 DIVE_MS, midpoint 再 await preload 才挂载.
+const DIVE_MS = 900       // 拉近时长 (与 setMapScale transition 一致); 加长到肉眼可见 + 覆盖预加载
+const DIVE_SCALE = 2.6    // 拉近峰值缩放
+const DIVE_TAIL = 60      // mount 后停留让 paint 完
 
 function _wait(ms) { return new Promise(r => setTimeout(r, ms)) }
 function _raf() { return new Promise(r => requestAnimationFrame(() => r())) }
@@ -49,6 +54,43 @@ export async function enterIndoorWithTransition(opts) {
   await onMidpoint?.()
   await _raf()  // 让 Vue patch + 浏览器 paint
   await _wait(ENTER_TAIL)
+
+  await onComplete?.()
+}
+
+/**
+ * 镜头拉近进入 (CSS scale 假动作) — #1 双击 / #2 缩放阈值 用.
+ * 把 outdoor 地图画面朝目标点放大 + 雾化升起, 峰值挂载 indoor, 再瞬时复位 scale (被全白雾遮住, 看不到回弹).
+ * 不触发高德 zoom/瓦片重载, 因此无"加载中"卡顿.
+ *
+ * @param {Object} opts
+ * @param {function} opts.setFogOpacity
+ * @param {function} opts.setOutdoorMarkerOpacity
+ * @param {function} opts.setMapScale            (originPx|null, scale) — originPx={x,y} 带 transition 放大; null 瞬时复位
+ * @param {{x:number,y:number}|null} opts.originPx 拉近中心 (屏幕像素)
+ * @param {function} opts.onMidpoint             midpoint 时调用, 应在此 mount indoor 容器
+ * @param {function} opts.onComplete
+ */
+export async function enterIndoorWithZoomDive(opts) {
+  const { setFogOpacity, setOutdoorMarkerOpacity, setMapScale, originPx, onMidpoint, onComplete } = opts
+
+  // 基线: 瞬时设 origin + scale 1 (无 transition), 给随后放大做干净起点
+  setMapScale?.(originPx, 1, 0)
+  await _raf()
+
+  // 拉近 (DIVE_MS 平滑) + 雾起 + markers 淡出 (并行)
+  setOutdoorMarkerOpacity?.(0)
+  setFogOpacity?.(0.92)
+  setMapScale?.(originPx, DIVE_SCALE, DIVE_MS)
+  await _wait(DIVE_MS)
+
+  // midpoint: 全白雾已遮住, 挂 indoor (调用方在此 await 预加载, 确保室内图已就绪)
+  await onMidpoint?.()
+  await _raf()
+  await _wait(DIVE_TAIL)
+
+  // 瞬时复位 map scale (被雾遮住看不到回弹)
+  setMapScale?.(null, 1, 0)
 
   await onComplete?.()
 }

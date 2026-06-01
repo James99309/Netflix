@@ -68,7 +68,10 @@ const hasIndoorOption = computed(() =>
 
 function onAreaChange(e) {
   const v = e.target.value
-  emit('update:selectedAreaId', v === '' ? null : Number(v))
+  const id = v === '' ? null : Number(v)
+  emit('update:selectedAreaId', id)
+  // 2026-06-01 #3: outdoor 态选区域 → 直接进入该区域室内 (父走雾化淡入); indoor 态仅切区域
+  if (id && props.mode === 'outdoor') emit('request-enter-indoor', id)
 }
 
 function onClickOutdoor() {

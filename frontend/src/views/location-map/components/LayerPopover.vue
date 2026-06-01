@@ -16,7 +16,7 @@
       <button class="lp-close" @click="$emit('close')" title="关闭" type="button">×</button>
     </div>
     <ul class="lp-list">
-      <li v-for="item in LAYERS" :key="item.key" class="lp-row">
+      <li v-for="item in effectiveLayers" :key="item.key" class="lp-row">
         <label class="lp-label">
           <input
             type="checkbox"
@@ -44,8 +44,12 @@ const LAYERS = [
 const props = defineProps({
   modelValue: { type: Object, required: true },
   anchorRect: { type: Object, default: null },
+  // 2026-06-01: 允许调用方自定义图层项 (室内地图传 设备/人员/聚合); 不传时用户外默认集
+  layers: { type: Array, default: null },
 })
 const emit = defineEmits(['update:modelValue', 'close'])
+
+const effectiveLayers = computed(() => props.layers && props.layers.length ? props.layers : LAYERS)
 
 // 提供 anchorRect 时改用 fixed, 右对齐到"图层"按钮右边缘.
 // 按钮在视口下半 (右下角竖排工具栏) → 面板向上弹, 避免下方溢出; 否则向下弹.

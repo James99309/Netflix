@@ -149,6 +149,31 @@
       </template>
     </div>
 
+    <!-- 进入室内过渡提示: "正在进入 XX 区域室内模式" -->
+    <transition name="enter-tip-fade">
+      <div v-if="enteringText" class="entering-tip">
+        <div class="entering-tip-spinner"></div>
+        <span class="entering-tip-text">{{ enteringText }}</span>
+      </div>
+    </transition>
+
+    <!-- #2: 视口内多区域时选择进入哪个 -->
+    <div v-if="areaPickOpen" class="area-pick-mask" @click="closeAreaPick">
+      <div class="area-pick lmg-panel" @click.stop>
+        <div class="area-pick-head">
+          <span class="area-pick-title">选择进入的区域</span>
+          <button class="area-pick-close" @click="closeAreaPick" title="关闭" type="button">×</button>
+        </div>
+        <div class="area-pick-list">
+          <button v-for="a in areaPickList" :key="a.id" class="area-pick-item"
+                  type="button" @click="onAreaPickChoose(a.id)">
+            <span class="area-pick-name">{{ a.name }}</span>
+            <span class="area-pick-meta">{{ a.floorCount }} 层</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
     <transition name="toast-fade">
       <div v-if="toastMessage" class="rt-toast">{{ toastMessage }}</div>
     </transition>
@@ -178,7 +203,7 @@ import IndoorViewEmbedded from './IndoorViewEmbedded.vue'
 
 import { createMarkerEl, updateMarkerEl, deriveStatus } from './realtime/markerRenderer'
 import { createCluster } from './realtime/markerCluster'
-import { enterIndoorWithTransition, exitIndoorWithTransition } from './realtime/cinematicTransition'
+import { enterIndoorWithTransition, enterIndoorWithZoomDive, exitIndoorWithTransition } from './realtime/cinematicTransition'
 import { locateEntity as _locateEntityHelper } from './realtime/locateEntity'
 
 // ===== 路由 / store =====
@@ -217,6 +242,8 @@ const cardHiddenKeys = ref(new Set())
 
 // Sprint 2: 影院过渡进行中标志, 防止用户连点
 const transitionInFlight = ref(false)
+// 2026-06-01: 进入室内过渡提示文案 ("正在进入 XX 区域室内模式")
+const enteringText = ref('')
 
 // ===== 业务数据 =====
 const baseRef = ref(null)
@@ -236,6 +263,7 @@ const departments = ref([])
 const outdoorMarkers = new globalThis.Map()
 let cluster = null
 let sseHandle = null
+let _wheelEl = null   // #1: 监听了 wheel 的地图容器, onUnmounted 解绑
 
 // 2026-06-01: 静态图层 — 标识物 (building markers) + 系统设备 (positionable outdoor devices)
 // 数据来自"系统构建 → 设备地图"定义; 静态不随 SSE 更新, 默认隐藏, 由图层开关 show/hide.
@@ -552,8 +580,15 @@ async function onMapReady(mapInst) {
   refreshOutdoorMarkers()
   // Sprint 3.2: MapToolbar zoom 数值显示
   currentZoom.value = mapInst.getZoom()
-  mapInst.on('zoomend', () => { currentZoom.value = mapInst.getZoom() })
-  mapInst.on('zoomchange', () => { currentZoom.value = mapInst.getZoom() })
+  const _onZoomUpdate = () => { currentZoom.value = mapInst.getZoom() }
+  mapInst.on('zoomend', _onZoomUpdate)
+  mapInst.on('zoomchange', _onZoomUpdate)
+  // #1: 在地图容器上监听滚轮 — 到 20x 顶格后继续上推则进入区域 (passive 只观测, 不拦高德缩放)
+  const wheelEl = baseRef.value?.getMapContainer?.()
+  if (wheelEl) {
+    wheelEl.addEventListener('wheel', onMapWheel, { passive: true, capture: true })
+    _wheelEl = wheelEl
+  }
   startStream()
   // 2026-06-01: 静态图层 (标识物 + 系统设备) — 数据若已加载则渲染
   renderStaticLayers()
@@ -892,8 +927,9 @@ watch(selectedAreaId, (id) => {
   if (area) baseRef.value?.enterIndoor(area)
 })
 
+// 2026-06-01 #1: 双击区域进入 → 镜头拉近俯冲 (origin = 该区域中心)
 function onAreaDblclick(area) {
-  onRequestEnterIndoor(area.id)
+  _doEnterIndoor(area.id, { dive: true })
 }
 
 // Sprint 2: indoor 进入由 onRequestEnterIndoor 走 cinematic transition 处理.
@@ -928,7 +964,8 @@ function _preloadImage(url, timeoutMs = 2000) {
 // Sprint 2 (v3): cinematic transition enter
 // 设计原则: outdoor 地图视野从头到尾**不动** (不调 setZoomAndCenter/setPitch).
 // 进入前先 preload 默认楼层图片, 避免 IndoorView mount 后 <img> progressive 半图.
-async function onRequestEnterIndoor(areaId) {
+// 2026-06-01: 公共进入体. dive=true → 镜头拉近俯冲 (#1 双击 / #2 缩放); dive=false → 雾化淡入 (#3 卡片选 / 室内按钮)
+async function _doEnterIndoor(areaId, { dive = false } = {}) {
   if (transitionInFlight.value) return
   if (!areaId) return
   const area = areas.value.find(a => a.id === areaId)
@@ -936,6 +973,8 @@ async function onRequestEnterIndoor(areaId) {
 
   transitionInFlight.value = true
   selectedAreaId.value = areaId
+  // 进入提示 (覆盖在拉近/雾化动画之上)
+  enteringText.value = `正在进入 ${area.name || '该'} 区域室内模式`
 
   // outdoor markers 集体淡出 (走 CSS class)
   const fadeOutdoor = (v) => {
@@ -945,33 +984,111 @@ async function onRequestEnterIndoor(areaId) {
     }
   }
 
-  // Preload 默认楼层图片: 从 LocationMapBase 拿带 floors 的完整 area, 找 is_basis 或首楼, /api/floors/<id>/image
-  // 加载完再走 transition, 让 IndoorView mount 时图已 cache 完整显示 (避免 progressive 半图)
+  // 预加载默认楼层图 — 并行启动 (不阻塞动画开始), midpoint 前再 await, 确保挂载时图已 cache (避免半图)
+  // 2026-06-01: 之前在动画前 await 导致双击后先卡顿再突现, 看不到进入动画 → 改并行
   const cachedAreas = baseRef.value?.getCachedAreas?.() || []
   const fullArea = cachedAreas.find(a => a.id === areaId)
+  let preloadPromise = Promise.resolve()
   if (fullArea) {
     const floors = fullArea.floors || []
     const basis = floors.find(f => f.is_basis)
     const sortedPositive = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((x, y) => (x.floor_num || 0) - (y.floor_num || 0))
     const defaultFloor = basis || sortedPositive[0] || floors[0]
     if (defaultFloor?.id) {
-      await _preloadImage(`/api/floors/${defaultFloor.id}/image`, 2000)
+      preloadPromise = _preloadImage(`/api/floors/${defaultFloor.id}/image`, 3000)
     }
   }
 
-  await enterIndoorWithTransition({
-    setFogOpacity: (v) => baseRef.value?.setFogOpacity?.(v),
-    setOutdoorMarkerOpacity: fadeOutdoor,
-    onMidpoint: async () => {
-      // mount IndoorViewEmbedded (mode='indoor' 触发 v-if)
-      currentFloorId.value = null
-      mode.value = 'indoor'
-      await nextTick()
-    },
-    onComplete: async () => {
-      transitionInFlight.value = false
-    },
-  })
+  const enterMidpoint = async () => {
+    // mount IndoorViewEmbedded (mode='indoor' 触发 v-if); currentFloorId=null → IndoorView 自选基准层
+    await preloadPromise            // 动画跑完后确保室内图已加载再挂载
+    currentFloorId.value = null
+    mode.value = 'indoor'
+    await nextTick()
+  }
+  const enterComplete = async () => { transitionInFlight.value = false; enteringText.value = '' }
+
+  if (dive) {
+    const originPx = baseRef.value?.getAreaScreenPoint?.(fullArea || area) || null
+    await enterIndoorWithZoomDive({
+      setFogOpacity: (v) => baseRef.value?.setFogOpacity?.(v),
+      setOutdoorMarkerOpacity: fadeOutdoor,
+      setMapScale: (o, s) => baseRef.value?.setMapScale?.(o, s),
+      originPx,
+      onMidpoint: enterMidpoint,
+      onComplete: enterComplete,
+    })
+  } else {
+    await enterIndoorWithTransition({
+      setFogOpacity: (v) => baseRef.value?.setFogOpacity?.(v),
+      setOutdoorMarkerOpacity: fadeOutdoor,
+      onMidpoint: enterMidpoint,
+      onComplete: enterComplete,
+    })
+  }
+}
+
+// ModeCapsule 的 [室内] 按钮 / #3 区域下拉 → 雾化淡入
+function onRequestEnterIndoor(areaId) {
+  _doEnterIndoor(areaId, { dive: false })
+}
+
+// ===== #1: 放大到 20x 顶格后"继续放大"(滚轮再上推) → 进入区域 (单区域直接进, 多区域弹窗) =====
+const ZOOM_ENTER_AT = 19.99   // 地图 zooms 上限 20; ≥此值即视为"已放大到 20x"
+const areaPickOpen = ref(false)
+const areaPickList = ref([])
+let _zoomEnterCooldown = false   // 防一次滚轮手势多次触发 / 退出后惯性立刻复触发
+
+function _triggerZoomEntry() {
+  if (mode.value !== 'outdoor' || transitionInFlight.value || areaPickOpen.value) return
+  const inView = _areasInViewport()
+  if (inView.length === 1) {
+    _doEnterIndoor(inView[0].id, { dive: true })
+  } else if (inView.length > 1) {
+    areaPickList.value = inView.map(a => ({
+      id: a.id, name: a.name, floorCount: Array.isArray(a.floors) ? a.floors.length : 0,
+    }))
+    areaPickOpen.value = true
+  }
+  // 0 个: 不进入
+}
+// 滚轮上推(放大意图)且已在 20x 顶格 → 触发进入流程; 未到 20x 时不拦, 正常放大
+function onMapWheel(e) {
+  if (!e || e.deltaY >= 0) return                          // 只关心放大 (deltaY<0)
+  if (_zoomEnterCooldown) return
+  if (mode.value !== 'outdoor' || transitionInFlight.value || areaPickOpen.value) return
+  if ((currentZoom.value ?? 0) < ZOOM_ENTER_AT) return     // 未到 20x: 让高德正常放大
+  _zoomEnterCooldown = true
+  setTimeout(() => { _zoomEnterCooldown = false }, 1200)
+  _triggerZoomEntry()
+}
+function _armZoomEnterCooldown(ms = 1000) {
+  _zoomEnterCooldown = true
+  setTimeout(() => { _zoomEnterCooldown = false }, ms)
+}
+function _areasInViewport() {
+  const mapInst = map.value
+  if (!mapInst) return []
+  let bounds
+  try { bounds = mapInst.getBounds() } catch (_) { return [] }
+  if (!bounds) return []
+  const cached = baseRef.value?.getCachedAreas?.() || []
+  const out = []
+  for (const a of cached) {
+    if (!(Array.isArray(a.floors) && a.floors.length > 0)) continue   // 仅可进 (有楼层) 的区域
+    const lng = a.center?.[0] ?? a.center_lng ?? a.bounds?.center?.[0]
+    const lat = a.center?.[1] ?? a.center_lat ?? a.bounds?.center?.[1]
+    if (lng == null || lat == null) continue
+    try {
+      if (bounds.contains(new window.AMap.LngLat(lng, lat))) out.push(a)
+    } catch (_) { /* skip */ }
+  }
+  return out
+}
+function closeAreaPick() { areaPickOpen.value = false; areaPickList.value = [] }
+function onAreaPickChoose(id) {
+  closeAreaPick()
+  _doEnterIndoor(id, { dive: true })
 }
 
 // Sprint 2 (v3): cinematic transition exit
@@ -998,6 +1115,12 @@ async function onRequestExitIndoor() {
     },
     onComplete: async () => {
       transitionInFlight.value = false
+      // #4: 退出后区域下拉恢复"未选择"
+      selectedAreaId.value = null
+      // 保险: 复位 map 拉近 transform (正常进入已复位, 防异常残留把 outdoor 卡在放大态)
+      baseRef.value?.setMapScale?.(null, 1)
+      // 退出后仍在 20x → 短暂冷却, 防惯性滚轮立刻又被吸进去
+      _armZoomEnterCooldown(1000)
     },
   })
 }
@@ -1090,6 +1213,7 @@ onUnmounted(() => {
   tracking.clear()
   sseHandle?.close?.()
   cluster?.destroy?.()
+  if (_wheelEl) { _wheelEl.removeEventListener('wheel', onMapWheel, { capture: true }); _wheelEl = null }
   if (statsTimer) clearInterval(statsTimer)
   if (toastTimer) clearTimeout(toastTimer)
   for (const [, mk] of outdoorMarkers) map.value?.remove?.(mk)
@@ -1226,4 +1350,76 @@ onUnmounted(() => {
 }
 .toast-fade-enter-active, .toast-fade-leave-active { transition: opacity 0.2s; }
 .toast-fade-enter-from, .toast-fade-leave-to { opacity: 0; }
+
+/* 进入室内过渡提示 */
+.entering-tip {
+  position: absolute;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1280;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: 22px 30px;
+  background: rgba(17, 24, 39, 0.82);
+  backdrop-filter: blur(8px);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(8, 15, 40, 0.28);
+  color: #fff; font-size: 15px; font-weight: 600;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.entering-tip-spinner {
+  width: 30px; height: 30px;
+  border: 3px solid rgba(255, 255, 255, 0.22);
+  border-top-color: #22d3ee;
+  border-radius: 50%;
+  animation: entering-spin 0.8s linear infinite;
+}
+@keyframes entering-spin { to { transform: rotate(360deg); } }
+.enter-tip-fade-enter-active, .enter-tip-fade-leave-active { transition: opacity 0.25s; }
+.enter-tip-fade-enter-from, .enter-tip-fade-leave-to { opacity: 0; }
+
+/* #2: 多区域选择弹窗 */
+.area-pick-mask {
+  position: absolute; inset: 0;
+  background: rgba(8, 15, 40, 0.28);
+  backdrop-filter: blur(2px);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 1300;
+  animation: area-pick-fade 0.18s ease-out;
+}
+@keyframes area-pick-fade { from { opacity: 0; } to { opacity: 1; } }
+.area-pick {
+  width: 300px; max-height: 60vh;
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.97);
+}
+.area-pick-head {
+  display: flex; align-items: center;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+.area-pick-title { flex: 1; font-weight: 600; font-size: 13px; color: var(--lmg-text-primary); }
+.area-pick-close {
+  width: 24px; height: 24px; border: 0; background: transparent;
+  font-size: 18px; line-height: 1; cursor: pointer; border-radius: 4px;
+  color: var(--lmg-text-muted);
+}
+.area-pick-close:hover { background: var(--lmg-hover-bg); color: var(--lmg-text-primary); }
+.area-pick-list { padding: 8px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.area-pick-item {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border: 1px solid rgba(15, 23, 42, 0.06);
+  background: rgba(255, 255, 255, 0.6); border-radius: 8px;
+  cursor: pointer; font-size: 13px; color: var(--lmg-text-primary);
+  transition: background 0.15s, border-color 0.15s, transform 0.15s;
+  text-align: left; font-family: inherit;
+}
+.area-pick-item:hover {
+  background: rgba(6, 182, 212, 0.1);
+  border-color: rgba(6, 182, 212, 0.4);
+  transform: translateX(3px);
+}
+.area-pick-name { font-weight: 500; }
+.area-pick-meta { font-size: 11px; color: var(--lmg-text-muted); }
 </style>

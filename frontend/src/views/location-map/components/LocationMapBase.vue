@@ -815,6 +815,42 @@ function getMapInstance() {
   return map
 }
 
+// 2026-06-01: 镜头拉近假动作 — 对 AMap 挂载层 (.map-container = mapEl) 做 CSS scale.
+//   originPx={x,y} 屏幕像素: 设 transform-origin + transition + scale; originPx=null: 瞬时复位.
+//   .map-wrap overflow:hidden 裁掉放大溢出; .map-fog 是兄弟层不被缩放, 正好盖白.
+function setMapScale(originPx, scale, durationMs = 0) {
+  const el = mapEl.value
+  if (!el) return
+  if (originPx) {
+    el.style.transformOrigin = `${originPx.x}px ${originPx.y}px`
+    el.style.transition = durationMs > 0 ? `transform ${durationMs}ms cubic-bezier(0.22, 0.61, 0.36, 1)` : 'none'
+    el.style.transform = `scale(${scale})`
+  } else {
+    el.style.transition = 'none'
+    el.style.transform = 'none'
+    el.style.transformOrigin = ''
+  }
+}
+
+// 2026-06-01: 区域中心 → 屏幕像素 (拉近 origin 用); 取不到退回容器中心.
+function getAreaScreenPoint(area) {
+  const el = mapEl.value
+  const fallback = () => {
+    const r = el?.getBoundingClientRect()
+    return r ? { x: r.width / 2, y: r.height / 2 } : null
+  }
+  if (!map || !area) return fallback()
+  const lng = area.center?.[0] ?? area.center_lng ?? area.bounds?.center?.[0]
+  const lat = area.center?.[1] ?? area.center_lat ?? area.bounds?.center?.[1]
+  if (lng == null || lat == null) return fallback()
+  try {
+    const px = map.lngLatToContainer(new window.AMap.LngLat(lng, lat))
+    return { x: px.x, y: px.y }
+  } catch (_) {
+    return fallback()
+  }
+}
+
 /**
  * 当前 indoor 楼层米坐标 → marker 容器内像素坐标.
  * 楼层米尺度推导: image_width / scale (= 楼层图纸的米宽度), image_height / scale.
@@ -860,6 +896,8 @@ defineExpose({
   getMapContainer() { return mapEl.value },       // Sprint 2: marker 钉位 (Tooltip 用)
   getCachedAreas() { return _cachedAreas.value }, // Sprint 2 调优: 业务层 preload floor image 用 (含 floors/bounds)
   fitMapToAreas,                                  // Sprint 3.2: MapToolbar "复位" 按钮用
+  setMapScale,                                    // 2026-06-01: 镜头拉近假动作
+  getAreaScreenPoint,                             // 2026-06-01: 区域中心屏幕像素 (拉近 origin)
 })
 </script>
 
