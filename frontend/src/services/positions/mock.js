@@ -22,18 +22,51 @@ const MOCK_DEVICES = [
     base: { area_id: 10, area_name: '真实图纸区域', floor_id: 26, floor_label: '6F', x: 140.0, y: 90.0 },
     trajectoryTemplate: 'long-dwell'     // 2026-06-01: outdoor 短 → indoor(真实区域 6F) 长停 → outdoor 短
   },
-  // 2026-06-01: 真实图纸区域 (area 10) 落点演示人员绑定的对讲机 (DB device_bindings: 560-564 ↔ 11256-11260),
-  //   给实时位置让左侧人员列表可显示在线/定位/跟踪; floor 与 DB indoor 落点一致 (live 用 base, 不跑轨迹).
-  { device_id: 11256, name: '演示对讲机-3F-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
-    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 25.0, y: 14.0 }, trajectoryTemplate: 'long-dwell' },
-  { device_id: 11257, name: '演示对讲机-3F-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
-    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 40.0, y: 18.0 }, trajectoryTemplate: 'long-dwell' },
-  { device_id: 11258, name: '演示对讲机-3F-03', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
-    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 50.0, y: 12.0 }, trajectoryTemplate: 'long-dwell' },
-  { device_id: 11259, name: '演示对讲机-1F-01', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
-    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 24, floor_label: '1F', x: 30.0, y: 20.0 }, trajectoryTemplate: 'long-dwell' },
-  { device_id: 11260, name: '演示对讲机-1F-02', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
-    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 24, floor_label: '1F', x: 55.0, y: 30.0 }, trajectoryTemplate: 'long-dwell' },
+  // 2026-06-01: 真实图纸区域 (area 10) 落点演示人员绑定的对讲机 (DB device_bindings: 560-564 ↔ 11256-11260).
+  //   live 用 base; 2026-06-02 回放改用各自独立 legs (跨楼层场景, 不再共用 long-dwell 导致轨迹重叠).
+  //   area 10 楼层: 1F=24 / 2F=25 / 3F=21 / 6F=26. 各设备 x/y 分带 + 楼层序列各异 (含逐层 & 跳层).
+  { device_id: 11256, name: '演示对讲机-A', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 24, floor_label: '1F', x: 25.0, y: 20.0 },
+    trajectoryTemplate: 'legs',
+    // 坐标须落在图纸内: area10 ≈ 86.4m(x) × 61.1m(y); 统一约束 x∈[8,78] y∈[8,52]
+    legs: [ // 逐层上行 1F→2F→3F
+      { floor: 24, label: '1F', x0: 12, y0: 12, x1: 42, y1: 30, w: 1 },
+      { floor: 25, label: '2F', x0: 42, y0: 30, x1: 20, y1: 22, w: 1 },
+      { floor: 21, label: '3F', x0: 20, y0: 22, x1: 40, y1: 46, w: 1.5 },
+    ] },
+  { device_id: 11257, name: '演示对讲机-B', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 21, floor_label: '3F', x: 70.0, y: 25.0 },
+    trajectoryTemplate: 'legs',
+    legs: [ // 3F 长走 → 跳 6F (电梯式跨层)
+      { floor: 21, label: '3F', x0: 46, y0: 12, x1: 72, y1: 38, w: 1.5 },
+      { floor: 26, label: '6F', x0: 50, y0: 24, x1: 68, y1: 48, w: 1.5 },
+    ] },
+  { device_id: 11258, name: '演示对讲机-C', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 24, floor_label: '1F', x: 100.0, y: 30.0 },
+    trajectoryTemplate: 'legs',
+    legs: [ // 室外 → 1F → 跳 6F → 回 1F
+      { out: true, lng0: 121.3775, lat0: 31.2780, lng1: 121.3779, lat1: 31.2782, w: 0.5 },
+      { floor: 24, label: '1F', x0: 48, y0: 14, x1: 74, y1: 40, w: 1 },
+      { floor: 26, label: '6F', x0: 56, y0: 28, x1: 72, y1: 48, w: 1 },
+      { floor: 24, label: '1F', x0: 74, y0: 40, x1: 50, y1: 14, w: 0.5 },
+    ] },
+  { device_id: 11259, name: '演示对讲机-D', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 26, floor_label: '6F', x: 40.0, y: 30.0 },
+    trajectoryTemplate: 'legs',
+    legs: [ // 逐层下行 6F→3F→2F→1F
+      { floor: 26, label: '6F', x0: 16, y0: 16, x1: 40, y1: 40, w: 1 },
+      { floor: 21, label: '3F', x0: 40, y0: 40, x1: 22, y1: 20, w: 1 },
+      { floor: 25, label: '2F', x0: 22, y0: 20, x1: 46, y1: 38, w: 1 },
+      { floor: 24, label: '1F', x0: 46, y0: 38, x1: 26, y1: 16, w: 1 },
+    ] },
+  { device_id: 11260, name: '演示对讲机-E', product_type_id: 0, icon_asset: null, is_alive: true, alarm_active: false, mode: 'indoor',
+    base: { area_id: 10, area_name: '真实图纸区域', floor_id: 25, floor_label: '2F', x: 90.0, y: 20.0 },
+    trajectoryTemplate: 'legs',
+    legs: [ // 2F↔3F 来回, 3F 长停
+      { floor: 25, label: '2F', x0: 50, y0: 12, x1: 70, y1: 36, w: 1 },
+      { floor: 21, label: '3F', x0: 58, y0: 34, x1: 59, y1: 35, w: 1.5 },
+      { floor: 25, label: '2F', x0: 70, y0: 36, x1: 48, y1: 16, w: 1 },
+    ] },
 ]
 
 /** 给 RealtimePositioning 拿 mock device meta, 合成 ghost device 用 */
@@ -176,6 +209,9 @@ function _generateTemplate(template, mock, startTs, endTs) {
   const N = 80  // 总点数
   const points = []
 
+  // 2026-06-02: legs 模板 — 按 mock.legs 顺序走段 (indoor 跨楼层 / outdoor), 各设备独立路径
+  if (template === 'legs') return _generateLegsTemplate(mock, startTs, endTs, N)
+
   if (template === 'outdoor-loop') {
     // 全程 outdoor, 在 mock.base 附近巡回 (圆形 radius ~80m)
     const cx = mock.base.lng, cy = mock.base.lat
@@ -254,8 +290,9 @@ function _generateTemplate(template, mock, startTs, endTs) {
           area_id: 10, area_name: '真实图纸区域',
           floor_id: floors[floorIdx].id,
           floor_label: floors[floorIdx].label,
-          x: 80 + fp * 100,
-          y: 50 + Math.cos(fp * Math.PI * 2) * 25,
+          // area10 ≈ 86×61m, 约束在图纸内
+          x: 15 + fp * 55,
+          y: 30 + Math.cos(fp * Math.PI * 2) * 16,
         },
       })
     }
@@ -263,7 +300,7 @@ function _generateTemplate(template, mock, startTs, endTs) {
     // outdoor 短(10%) → indoor 长停 (60%) → outdoor 短(30%)
     const outdoorCx = mock.base.lng || 121.3775
     const outdoorCy = mock.base.lat || 31.2780
-    const dwellX = 140, dwellY = 90
+    const dwellX = 45, dwellY = 35   // area10 图纸内 (≈86×61m)
     for (let i = 0; i < N; i++) {
       const ts = new Date(startTs + (span * i) / N).toISOString()
       const t = i / N
@@ -303,6 +340,52 @@ function _generateTemplate(template, mock, startTs, endTs) {
     }
   }
 
+  return points
+}
+
+/**
+ * 2026-06-02: legs 模板生成器 — 按 mock.legs 顺序分段, 每段按 w 占比分配点数, 段内线性插值.
+ * leg: indoor { floor, label, x0,y0,x1,y1, w } | outdoor { out:true, lng0,lat0,lng1,lat1, w }
+ */
+function _generateLegsTemplate(mock, startTs, endTs, N) {
+  const span = endTs - startTs
+  const legs = mock.legs || []
+  const points = []
+  if (!legs.length) return points
+  const totalW = legs.reduce((s, l) => s + (l.w || 1), 0) || 1
+  // 累计分数边界
+  let acc = 0
+  const bounds = legs.map(l => {
+    const start = acc
+    acc += (l.w || 1) / totalW
+    return { l, start, end: acc }
+  })
+  for (let i = 0; i < N; i++) {
+    const t = N > 1 ? i / (N - 1) : 0   // 0..1 闭区间, 末点到达终点
+    const ts = new Date(startTs + span * t).toISOString()
+    const seg = bounds.find(b => t <= b.end + 1e-9) || bounds[bounds.length - 1]
+    const local = seg.end > seg.start ? (t - seg.start) / (seg.end - seg.start) : 0
+    const l = seg.l
+    if (l.out) {
+      points.push({
+        ts, mode: 'outdoor',
+        outdoor: {
+          lng: l.lng0 + (l.lng1 - l.lng0) * local,
+          lat: l.lat0 + (l.lat1 - l.lat0) * local,
+        },
+      })
+    } else {
+      points.push({
+        ts, mode: 'indoor',
+        indoor: {
+          area_id: mock.base.area_id, area_name: mock.base.area_name,
+          floor_id: l.floor, floor_label: l.label,
+          x: l.x0 + (l.x1 - l.x0) * local,
+          y: l.y0 + (l.y1 - l.y0) * local,
+        },
+      })
+    }
+  }
   return points
 }
 
