@@ -1,45 +1,32 @@
 <!--
-  TitleCapsule.vue — 沉浸式左上标题胶囊 (历史轨迹专用, Spec §3)
-  HT-S1 (2026-05-28): 跟 ModeCapsule 区别在不允许手动切 mode (历史轨迹 mode 由播放进度自动 flip).
-  2026-05-28 修: indoor 时加 "强制室外" 按钮 (用户应急退回看全貌, 暂停播放 + 防 auto-flip 立刻 revert).
+  TitleCapsule.vue — 沉浸式左上标题胶囊 (历史轨迹专用).
+  历史轨迹 mode 由播放进度自动 flip; 室内外切换靠拖动进度条 (2026-06-02 移除强制室外按钮).
 
   Props:
-    mode: 'outdoor' | 'indoor'   只读, 显示当前 mode (●●指示器)
-    selectedAreaId: number | null
-    areas: Array<{id, name}>
+    mode: 'outdoor' | 'indoor'   只读, 显示当前 mode (醒目状态徽章)
     pageTitle: string            默认 "历史轨迹"
-
-  Emits:
-    update:selectedAreaId (id)
-    force-outdoor ()             用户在 indoor 模式点 "强制室外" 按钮 (父组件接管: 暂停播放 + currentMode='outdoor' + 防 auto-flip 立刻 revert)
 -->
 <template>
   <div class="title-capsule lmg-panel lmg-z-capsule">
     <span class="tc-title">{{ pageTitle }}</span>
 
-    <div class="tc-mode" :class="`is-${mode}`" :title="`当前模式: ${mode === 'outdoor' ? '室外' : '室内'} (跟随播放进度自动切换)`">
-      <span class="tc-mode-dot tc-mode-dot--l"></span>
-      <span class="tc-mode-dot tc-mode-dot--r"></span>
+    <div
+      class="tc-mode"
+      :class="`is-${mode}`"
+      :title="`当前: ${mode === 'outdoor' ? '室外' : '室内'} (随播放进度自动切换, 拖动进度条可切换室内外)`"
+    >
+      <span class="tc-mode-dot"></span>
       <span class="tc-mode-label">{{ mode === 'outdoor' ? '室外' : '室内' }}</span>
     </div>
-
-    <button
-      v-if="mode === 'indoor'"
-      class="tc-force-outdoor"
-      title="退出室内看全貌 (会暂停播放, 点播放或拖时间轴恢复自动 flip)"
-      @click="$emit('force-outdoor')"
-    >⤴ 强制室外</button>
   </div>
 </template>
 
 <script setup>
-// 2026-06-02: 移除区域下拉 (查询面板接管目标选择); 宽度对齐左侧查询面板 (360px).
+// 2026-06-02: 移除区域下拉 + 强制室外按钮 (室内外切换改由拖进度条); 宽度对齐查询面板 360px; 状态提示更醒目.
 defineProps({
   mode: { type: String, default: 'outdoor' },
   pageTitle: { type: String, default: '历史轨迹' },
 })
-
-defineEmits(['force-outdoor'])
 </script>
 
 <style scoped>
@@ -47,7 +34,7 @@ defineEmits(['force-outdoor'])
   position: absolute;
   top: 16px;
   left: 16px;
-  width: 360px;             /* 2026-06-02: 与左侧查询面板同宽 */
+  width: 360px;
   box-sizing: border-box;
   height: 40px;
   display: inline-flex;
@@ -57,6 +44,8 @@ defineEmits(['force-outdoor'])
   font-size: 13px;
   color: var(--lmg-text-primary);
   user-select: none;
+  /* 2026-06-02: 透明度对齐其它卡片 (0.96) */
+  background: rgba(255, 255, 255, 0.96);
 }
 
 .tc-title {
@@ -65,52 +54,51 @@ defineEmits(['force-outdoor'])
   white-space: nowrap;
 }
 
-/* 模式指示器: ●● 双圆点 + 文字 */
+/* 室内外状态徽章 — 右对齐 + 语义色填充, 醒目 */
 .tc-mode {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  background: var(--lmg-hover-bg);
-  border-radius: 12px;
-  color: var(--lmg-text-secondary);
-  font-size: 11px;
-  transition: color 0.4s;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  transition: background 0.3s, color 0.3s, border-color 0.3s;
 }
 .tc-mode-dot {
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  background: var(--lmg-text-muted);
-  transition: background 0.4s, box-shadow 0.4s;
+  flex-shrink: 0;
+  animation: tc-mode-pulse 1.6s ease-in-out infinite;
 }
-.tc-mode.is-outdoor .tc-mode-dot--l {
-  background: var(--lmg-accent);
-  box-shadow: 0 0 6px rgba(6,182,212,0.5);
+.tc-mode-label { line-height: 1; }
+
+/* 室外: 绿 */
+.tc-mode.is-outdoor {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  border-color: rgba(16, 185, 129, 0.35);
 }
-.tc-mode.is-indoor .tc-mode-dot--r {
-  background: var(--lmg-status-warning);
-  box-shadow: 0 0 6px rgba(245,158,11,0.5);
+.tc-mode.is-outdoor .tc-mode-dot {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
 }
-.tc-mode-label {
-  margin-left: 2px;
-  font-variant-numeric: tabular-nums;
+/* 室内: 琥珀 */
+.tc-mode.is-indoor {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+.tc-mode.is-indoor .tc-mode-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
 }
 
-.tc-force-outdoor {
-  padding: 4px 10px;
-  border: 1px solid var(--lmg-accent);
-  background: var(--lmg-accent-soft);
-  color: var(--lmg-accent-strong);
-  font-size: 11px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background 0.15s;
-}
-.tc-force-outdoor:hover {
-  background: var(--lmg-accent);
-  color: var(--lmg-text-on-accent);
+@keyframes tc-mode-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 </style>
