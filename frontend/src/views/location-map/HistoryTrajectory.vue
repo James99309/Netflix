@@ -18,7 +18,8 @@
   <div class="history-trajectory">
     <!-- HT-S1 (2026-05-28): 沉浸式重构 — LocationMapBase 始终 mount, HistoryIndoorView 仅作 overlay
          切 indoor/outdoor 时 AMap 实例/zoom/center/pitch 都不动 → 无加载提示无飞入 -->
-    <div class="history__map-wrap history__map-wrap--immersive">
+    <div class="history__map-wrap history__map-wrap--immersive"
+         :style="{ '--ht-player-h': playerHeight + 'px' }">
       <LocationMapBase
         ref="baseRef"
         :project-id="projectId"
@@ -58,15 +59,26 @@
         page-title="历史轨迹"
       />
 
-      <!-- 图层选择 (室内外通用, 高 z 浮在 indoor overlay 之上) -->
-      <button class="history__layers-btn lmg-panel" type="button"
-              @click="onOpenLayers($event.currentTarget.getBoundingClientRect())" title="图层">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polygon points="12 2 2 7 12 12 22 7 12 2"/>
-          <polyline points="2 17 12 22 22 17"/>
-          <polyline points="2 12 12 17 22 12"/>
-        </svg>
-      </button>
+      <!-- 右上角图标栈: 图层 + 对象数据卡 (各自展开时对应图标消失, 收起时图标垂直排列) -->
+      <div class="history__toprt">
+        <button v-show="!layerPopoverOpen" class="history__icon-btn lmg-panel" type="button"
+                @click="onOpenLayers($event.currentTarget.getBoundingClientRect())" title="图层">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+            <polyline points="2 17 12 22 22 17"/>
+            <polyline points="2 12 12 17 22 12"/>
+          </svg>
+        </button>
+        <button v-if="playbackActive && statsCollapsed && trajectoriesMap.size"
+                class="history__icon-btn history__stats-icon lmg-panel" type="button"
+                @click="statsCollapsed = false" :title="`展开 ${activeName} 数据卡`">
+          <span class="hsi-dot" :style="{ background: activeColor }"></span>
+          <span class="hsi-text">
+            <span class="hsi-name">{{ activeName }}</span>
+            <span class="hsi-brief" v-if="activeBrief">{{ activeBrief }}</span>
+          </span>
+        </button>
+      </div>
       <LayerPopover
         v-if="layerPopoverOpen"
         v-model="layerVisibility"
@@ -93,11 +105,12 @@
       <!-- 右侧统计 (回放态显示) -->
       <TrajectoryStatsCard
         v-if="trajectoriesMap.size > 0"
-        v-show="playbackActive"
+        v-show="playbackActive && !statsCollapsed"
         :trajectories="trajectoriesMap"
         v-model:active-id="statsActiveId"
         :mode="'outdoor'"
         class="history__stats lmg-z-drawer"
+        @collapse="statsCollapsed = true"
       />
 
       <!-- 浮窗 7: 右下 MapToolbar (简化版, 历史轨迹专用 props) -->
@@ -154,7 +167,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import { useProjectStore } from '../../stores/project'
 import { useFavoritesStore } from '../../stores/favorites'
@@ -213,6 +226,23 @@ const detailTrackingStub = { isTracked: () => false, focusKey: null, focusDevice
 const dwellLabelVisible = ref(true)
 
 const currentZoom = ref(null)
+
+// 2026-06-02: 测播放器实际高度 → CSS 变量 --ht-player-h, 供室内浮窗(楼层spine/模式切换条)避让
+const playerHeight = ref(0)
+let _playerRO = null
+function _observePlayer() {
+  _playerRO?.disconnect?.()
+  const el = document.querySelector('.history__player')
+  if (!el) { playerHeight.value = 0; return }
+  _playerRO = new globalThis.ResizeObserver(() => { playerHeight.value = el.offsetHeight })
+  _playerRO.observe(el)
+  playerHeight.value = el.offsetHeight
+}
+watch(playbackActive, async (v) => {
+  await nextTick()
+  if (v) _observePlayer()
+  else { _playerRO?.disconnect?.(); _playerRO = null; playerHeight.value = 0 }
+})
 
 // 2026-06-02: 图层显隐 (室内外通用; 室外应用 trajectory/stops, 室内 4 项全用)
 // 室内沿用 device/landmark(默认开, 传 HistoryIndoorView); 室外用 outDevice/outLandmark(默认关 + zoom>16, 同实时)
@@ -310,6 +340,16 @@ function _extractIndoorSegments(points) {
   return segs
 }
 
+// 2026-06-02: 轨迹起/止点的区域标签 (室内→区域+楼层, 室外→"室外"); 供播放条收尾 tip
+function _endpointArea(points, which) {
+  if (!Array.isArray(points) || !points.length) return null
+  const p = which === 'start' ? points[0] : points[points.length - 1]
+  if (p.mode === 'indoor' && p.indoor) {
+    return `${p.indoor.area_name || '区域'} ${p.indoor.floor_label || ''}`.trim()
+  }
+  return '室外'
+}
+
 // 多轨播放器数据: 每个查询设备一条 track
 const playerTracks = computed(() => {
   const out = []
@@ -320,10 +360,26 @@ const playerTracks = computed(() => {
       color: t.color,
       indoorSegments: _extractIndoorSegments(t.points),
       events: deriveTrajectoryEvents(t),
+      startArea: _endpointArea(t.points, 'start'),
+      endArea: _endpointArea(t.points, 'end'),
       isActive: id === statsActiveId.value,
     })
   }
   return out
+})
+
+// 2026-06-02: 对象数据卡 收起/展开 + 收起态图标展示的主对象摘要
+const statsCollapsed = ref(false)
+const _activeTraj = computed(() => trajectoriesMap.value.get(statsActiveId.value))
+const activeName = computed(() => _activeTraj.value?._device?.name || (statsActiveId.value ? `设备 ${statsActiveId.value}` : '对象数据'))
+const activeColor = computed(() => _activeTraj.value?.color || '#3b82f6')
+const activeBrief = computed(() => {
+  const t = _activeTraj.value
+  if (!t?.stats) return ''
+  const dist = t.stats.total_distance_m
+  const distStr = dist == null ? '' : dist >= 1000 ? `${(dist / 1000).toFixed(1)}km` : `${Math.round(dist)}m`
+  const stops = t.stops?.length || 0
+  return [distStr, stops ? `${stops}处停留` : ''].filter(Boolean).join(' · ')
 })
 
 // ===== 初始加载 (devices/areas/projectTypes/systems) =====
@@ -702,6 +758,7 @@ onUnmounted(() => {
   trajectoryRenderer?.destroy?.()
   for (const mk of landmarkMarkers) map.value?.remove?.(mk)
   for (const mk of sysDeviceMarkers) map.value?.remove?.(mk)
+  _playerRO?.disconnect?.()
 })
 </script>
 
@@ -748,12 +805,18 @@ onUnmounted(() => {
 }
 
 /* 图层按钮 (室内外通用, 高于 indoor overlay) */
-.history__layers-btn {
+/* 2026-06-02: 右上角图标栈 (图层 + 对象数据卡收起态), 垂直排列 */
+.history__toprt {
   position: absolute;
   top: 16px;
   right: 16px;
   z-index: 60;
-  width: 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.history__icon-btn {
   height: 40px;
   border-radius: 10px;
   border: 0;
@@ -763,10 +826,22 @@ onUnmounted(() => {
   justify-content: center;
   color: var(--lmg-text-secondary);
   background: rgba(255, 255, 255, 0.96);
-  transition: color 0.15s;
+  transition: color 0.15s, box-shadow 0.15s;
 }
-.history__layers-btn:hover { color: var(--lmg-accent-strong, #0891b2); }
-.history__layers-btn svg { width: 20px; height: 20px; display: block; }
+.history__icon-btn:hover { color: var(--lmg-accent-strong, #0891b2); box-shadow: 0 4px 14px rgba(8,15,40,0.14); }
+.history__icon-btn > svg { width: 20px; height: 20px; display: block; }
+/* 图层图标固定方形 */
+.history__toprt > .history__icon-btn:first-child { width: 40px; }
+/* 对象数据卡收起态图标: 主对象色点 + 名称 + 摘要 */
+.history__stats-icon {
+  padding: 0 12px 0 10px;
+  gap: 8px;
+  max-width: 240px;
+}
+.hsi-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+.hsi-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; min-width: 0; }
+.hsi-name { font-size: 12px; font-weight: 600; color: var(--lmg-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.hsi-brief { font-size: 10px; color: var(--lmg-text-muted); white-space: nowrap; }
 .history__stats {
   position: absolute;
   top: 72px;

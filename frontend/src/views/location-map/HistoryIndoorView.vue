@@ -392,9 +392,11 @@ function trackShort(t) {
 }
 
 // 轨迹线宽 (SVG viewBox 单位 = 楼层原像素): 取图宽 0.6%, 最小 6 unit
+// 2026-06-02: SVG 随 .floor-board scale(zoom) 一起放大, 故除以 zoom 逆缩放, 保持屏幕恒定粗细 (同 marker --inv-zoom)
 const trajectoryStrokeWidth = computed(() => {
   const W = currentFloor.value?.image_width || 1000
-  return Math.max(W * 0.006, 6)
+  const base = Math.max(W * 0.006, 6)
+  return base / (zoom.value || 1)
 })
 
 const floorStops = computed(() => {
@@ -1278,7 +1280,8 @@ onUnmounted(() => {
 
 /* 2026-06-02: 楼栋垂直 spine — 视口左下角浮窗 (clear 底部播放器), 只显涉及楼层, 右侧名称 tip */
 .indoor-spine {
-  position: absolute; left: 16px; bottom: 200px; z-index: 22;
+  /* 2026-06-02: bottom 随播放器实测高度 --ht-player-h 避让 (父级 HistoryTrajectory 注入) */
+  position: absolute; left: 16px; bottom: calc(var(--ht-player-h, 184px) + 24px); z-index: 22;
   width: 168px; max-height: 48%;
   display: flex; flex-direction: column; gap: 8px; padding: 10px;
   background: linear-gradient(135deg, rgba(255,255,255,0.86), rgba(255,255,255,0.72));
@@ -2190,9 +2193,9 @@ onUnmounted(() => {
   border: 1px solid color-mix(in srgb, var(--ut-color) 35%, transparent);
   font-size: 11px;
 }
-/* 2026-06-02: 控制条移到视口下方正中 (在底部播放器之上, 避开右上角图层按钮) */
+/* 2026-06-02: 控制条移到视口下方正中, bottom 随播放器实测高度 --ht-player-h 避让 */
 .floor-controls {
-  position: absolute; bottom: 232px; left: 50%; transform: translateX(-50%);
+  position: absolute; bottom: calc(var(--ht-player-h, 184px) + 24px); left: 50%; transform: translateX(-50%);
   display: flex; gap: 4px;
   padding: 5px;
   background: rgba(255, 255, 255, 0.80);

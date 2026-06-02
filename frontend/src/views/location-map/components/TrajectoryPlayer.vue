@@ -45,20 +45,20 @@
       <button class="tp-exit" @click="$emit('exit')" title="退出回放, 重新选择" type="button">✕ 退出回放</button>
     </div>
 
-    <!-- 共享控制行 -->
+    <!-- 共享控制行: 快退/播放/快进 同款圆钮成组 + 倍速 + 放大时间 -->
     <div class="tp-controls">
-      <button class="tp-play" @click="$emit('update:playing', !playing)" :title="playing ? '暂停' : '播放'">
-        <span v-if="!playing">▶</span><span v-else>❚❚</span>
-      </button>
+      <div class="tp-transport">
+        <button class="tp-tbtn" @click="$emit('frame:prev')" title="上一帧 / 快退">⋘</button>
+        <button class="tp-tbtn tp-tbtn--play" @click="$emit('update:playing', !playing)" :title="playing ? '暂停' : '播放'">
+          <span v-if="!playing">▶</span><span v-else>❚❚</span>
+        </button>
+        <button class="tp-tbtn" @click="$emit('frame:next')" title="下一帧 / 快进">⋙</button>
+      </div>
       <div class="tp-speeds">
         <button v-for="s in SPEEDS" :key="s" class="tp-speed" :class="{ active: speed === s }"
                 @click="$emit('update:speed', s)">{{ s }}x</button>
       </div>
       <div class="tp-time">{{ fmtTime(currentTs) }} <small>/ {{ fmtTime(endTs) }}</small></div>
-      <div class="tp-frame">
-        <button class="tp-frame-btn" @click="$emit('frame:prev')" title="上一帧">⋘</button>
-        <button class="tp-frame-btn" @click="$emit('frame:next')" title="下一帧">⋙</button>
-      </div>
     </div>
 
     <!-- 多轨区 -->
@@ -72,7 +72,7 @@
           </button>
           <div class="tp-lane" :class="{ seekable: track.isActive }"
                :ref="(el) => setLaneRef(track, el)"
-               @click="onLaneClick($event, track)"
+               @mousedown="onLaneDown($event, track)"
                @mousemove="onLaneHover($event, track)"
                @mouseleave="onLaneLeave">
             <div class="tp-lane-bg"></div>
@@ -81,11 +81,16 @@
                  :style="{ left: seg.leftPct + '%', width: seg.widthPct + '%' }"></div>
             <!-- 事件节点 -->
             <div v-for="node in nodesFor(track)" :key="node.key"
-                 class="tp-node" :class="[`tp-node--${node.type}`, { 'tp-node--labeled': track.isActive }]"
+                 class="tp-node tp-node--labeled" :class="`tp-node--${node.type}`"
                  :style="{ left: node.leftPct + '%', color: track.color }">
               <span class="tp-node-flag">{{ node.glyph }}</span>
               <span class="tp-node-label">{{ node.label }}</span>
             </div>
+            <!-- #4 收尾区域 tip (仅 active 条): 起点(左) / 终点(右) -->
+            <template v-if="track.isActive">
+              <span v-if="track.startArea" class="tp-endcap tp-endcap--start" title="起点区域">起 {{ track.startArea }}</span>
+              <span v-if="track.endArea" class="tp-endcap tp-endcap--end" title="终点区域">终 {{ track.endArea }}</span>
+            </template>
           </div>
         </div>
         <!-- 共享播放头: 贯穿所有行 -->
@@ -176,13 +181,40 @@ function _tsFromEvent(e, laneEl) {
   return props.startTs + r * totalSpan.value
 }
 
-// 仅 active 条可 seek
-function onLaneClick(e, track) {
+// 仅 active 条可 seek — 2026-06-02: 改 mousedown + 拖动 scrub (拖动时暂停便于精确定位)
+const dragging = ref(false)
+function onLaneDown(e, track) {
   if (!track.isActive) return
   const ts = _tsFromEvent(e, laneRefs.get(track.device_id))
   if (ts != null) emit('update:currentTs', ts)
+  if (props.playing) emit('update:playing', false)
+  dragging.value = true
+  window.addEventListener('mousemove', onDragMove)
+  window.addEventListener('mouseup', onDragUp)
+  e.preventDefault()
+}
+function onDragMove(e) {
+  if (!dragging.value) return
+  const laneEl = laneRefs.get(props.activeId)
+  const ts = _tsFromEvent(e, laneEl)
+  if (ts != null) emit('update:currentTs', ts)
+  if (laneEl) {
+    const rect = laneEl.getBoundingClientRect()
+    if (rect.width && totalSpan.value) {
+      const r = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+      hoverTs.value = props.startTs + r * totalSpan.value
+      hoverLeftPct.value = r * 100
+    }
+  }
+}
+function onDragUp() {
+  dragging.value = false
+  hoverTs.value = 0
+  window.removeEventListener('mousemove', onDragMove)
+  window.removeEventListener('mouseup', onDragUp)
 }
 function onLaneHover(e, track) {
+  if (dragging.value) return   // 拖动中由 onDragMove 接管
   if (!track.isActive) return
   const laneEl = laneRefs.get(track.device_id)
   if (!laneEl) return
@@ -207,16 +239,15 @@ function fmtTime(ts) {
   return `${h}:${m}:${s}`
 }
 
-// ===== active 条标签碰撞规避: 测量标签宽, 贪心分配垂直层级 (上下错位) =====
+// ===== 标签碰撞规避: 每条 lane 各自测量标签宽, 贪心分配垂直层级 (上下错位) =====
+// 2026-06-02: 改为所有 track 都算 (各 lane 独立), 不再只算 active 条
 const LABEL_GAP_PX = 6
 const MAX_LEVELS = 4
-function computeActiveLabelLevels() {
-  const laneEl = laneRefs.get(props.activeId)
+function _computeLaneLevels(laneEl) {
   if (!laneEl) return
   const laneW = laneEl.getBoundingClientRect().width
   if (!laneW) return
   const nodeEls = laneEl.querySelectorAll('.tp-node--labeled')
-  // 收集 {el, labelEl, centerPx} 并按 centerPx 升序
   const items = []
   nodeEls.forEach((el) => {
     const labelEl = el.querySelector('.tp-node-label')
@@ -225,28 +256,35 @@ function computeActiveLabelLevels() {
     items.push({ el, centerPx: (leftPct / 100) * laneW, w: labelEl.offsetWidth })
   })
   items.sort((a, b) => a.centerPx - b.centerPx)
-  const lastRight = []  // 每层已占右沿 px
+  const lastRight = []
   for (const it of items) {
     const half = it.w / 2
     const leftEdge = it.centerPx - half
     let level = 0
     while (level < MAX_LEVELS && lastRight[level] != null && leftEdge < lastRight[level] + LABEL_GAP_PX) level++
-    if (level >= MAX_LEVELS) level = MAX_LEVELS - 1  // 封顶, 极密时同层叠
+    if (level >= MAX_LEVELS) level = MAX_LEVELS - 1
     lastRight[level] = it.centerPx + half
     it.el.style.setProperty('--lvl', String(level))
   }
 }
+function computeLabelLevels() {
+  for (const [, laneEl] of laneRefs) _computeLaneLevels(laneEl)
+}
 
 let _resizeObs = null
 onMounted(() => {
-  _resizeObs = new globalThis.ResizeObserver(() => computeActiveLabelLevels())
+  _resizeObs = new globalThis.ResizeObserver(() => computeLabelLevels())
   const wrap = document.querySelector('.tp-tracks')
   if (wrap) _resizeObs.observe(wrap)
 })
-onUnmounted(() => { _resizeObs?.disconnect?.() })
+onUnmounted(() => {
+  _resizeObs?.disconnect?.()
+  window.removeEventListener('mousemove', onDragMove)
+  window.removeEventListener('mouseup', onDragUp)
+})
 watch(() => [props.tracks, props.activeId], async () => {
   await nextTick()
-  computeActiveLabelLevels()
+  computeLabelLevels()
 }, { deep: true })
 </script>
 
@@ -289,28 +327,34 @@ watch(() => [props.tracks, props.activeId], async () => {
 .tp-dwell:hover { color: var(--lmg-text-primary); }
 .tp-dwell input { cursor: pointer; }
 
-/* 控制行 */
-.tp-controls { display: flex; align-items: center; gap: 12px; }
-.tp-play {
-  width: 34px; height: 34px; border-radius: 50%; border: 0;
-  background: var(--lmg-accent); color: var(--lmg-text-on-accent);
-  cursor: pointer; font-size: 14px; flex-shrink: 0; transition: background 0.15s;
+/* 控制行 — 2026-06-02: 快退/播放/快进 同款圆钮成组 + 放大时间 */
+.tp-controls { display: flex; align-items: center; gap: 14px; }
+.tp-transport { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.tp-tbtn {
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 1px solid var(--lmg-accent); background: rgba(255,255,255,0.85);
+  color: var(--lmg-accent-strong, #0891b2); cursor: pointer; font-size: 14px;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background 0.15s, color 0.15s, transform 0.1s;
 }
-.tp-play:hover { background: var(--lmg-accent-strong); }
+.tp-tbtn:hover { background: var(--lmg-hover-bg); }
+.tp-tbtn:active { transform: scale(0.92); }
+.tp-tbtn--play {
+  width: 42px; height: 42px; font-size: 16px; border: 0;
+  background: var(--lmg-accent); color: var(--lmg-text-on-accent);
+}
+.tp-tbtn--play:hover { background: var(--lmg-accent-strong); }
 .tp-speeds { display: inline-flex; gap: 2px; background: var(--lmg-hover-bg); border-radius: 4px; padding: 2px; }
-.tp-speed { padding: 4px 8px; border: 0; background: transparent; cursor: pointer; font-size: 11px; color: var(--lmg-text-secondary); border-radius: 3px; }
+.tp-speed { padding: 5px 9px; border: 0; background: transparent; cursor: pointer; font-size: 12px; color: var(--lmg-text-secondary); border-radius: 3px; }
 .tp-speed:hover { color: var(--lmg-text-primary); }
 .tp-speed.active { background: #fff; color: var(--lmg-accent-strong); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
-.tp-time { font-family: var(--font-mono, monospace); color: var(--lmg-text-primary); font-size: 13px; min-width: 150px; margin-left: auto; }
-.tp-time small { color: var(--lmg-text-muted); font-size: 11px; }
-.tp-frame { display: inline-flex; gap: 2px; }
-.tp-frame-btn { width: 28px; height: 28px; border: 1px solid rgba(15,23,42,0.08); background: rgba(255,255,255,0.6); border-radius: 4px; cursor: pointer; font-size: 14px; color: var(--lmg-text-primary); transition: background 0.12s, color 0.12s; }
-.tp-frame-btn:hover { background: var(--lmg-hover-bg); color: var(--lmg-accent-strong); }
+.tp-time { font-family: var(--font-mono, monospace); color: var(--lmg-text-primary); font-size: 17px; font-weight: 700; letter-spacing: 0.5px; min-width: 168px; margin-left: auto; }
+.tp-time small { color: var(--lmg-text-muted); font-size: 13px; font-weight: 500; }
 
 /* 多轨区 */
 .tp-tracks { position: relative; }
 .tp-rows { position: relative; display: flex; flex-direction: column; gap: 6px; }
-.tp-row { display: flex; align-items: center; gap: 0; min-height: 34px; }
+.tp-row { display: flex; align-items: center; gap: 0; min-height: 40px; }
 
 /* 设备 chip (左侧固定 gutter = 96px, 须与 JS GUTTER_PX 一致) */
 .tp-row-chip {
@@ -324,17 +368,28 @@ watch(() => [props.tracks, props.activeId], async () => {
 .tp-chip-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .tp-chip-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* lane */
-.tp-lane { position: relative; flex: 1; height: 26px; display: flex; align-items: center; }
+/* lane — 2026-06-02: 加粗便于点击/拖动 (条 6→10px, lane 26→36px) */
+.tp-lane { position: relative; flex: 1; height: 36px; display: flex; align-items: center; }
 .tp-lane.seekable { cursor: pointer; }
-.tp-lane-bg { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); height: 6px; background: rgba(15,23,42,0.08); border-radius: 3px; }
+.tp-lane.seekable:hover .tp-lane-bg { background: rgba(15,23,42,0.12); }
+.tp-lane-bg { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); height: 10px; background: rgba(15,23,42,0.08); border-radius: 5px; transition: background 0.12s; }
 .tp-row:not(.active) .tp-lane-bg { opacity: 0.6; }
-.tp-lane-played { position: absolute; left: 0; top: 50%; transform: translateY(-50%); height: 6px; background: var(--lmg-accent); border-radius: 3px; opacity: 0.85; }
+.tp-lane-played { position: absolute; left: 0; top: 50%; transform: translateY(-50%); height: 10px; background: var(--lmg-accent); border-radius: 5px; opacity: 0.85; }
 .tp-row:not(.active) .tp-lane-played { opacity: 0.35; }
 .tp-lane-indoor {
-  position: absolute; top: 50%; transform: translateY(-50%); height: 6px; border-radius: 3px; opacity: 0.7;
+  position: absolute; top: 50%; transform: translateY(-50%); height: 10px; border-radius: 5px; opacity: 0.7;
   background: repeating-linear-gradient(45deg, var(--lmg-text-muted), var(--lmg-text-muted) 3px, rgba(15,23,42,0.08) 3px, rgba(15,23,42,0.08) 6px);
 }
+/* #4 收尾区域 tip — 起点(左)/终点(右), 浮于条上方两端 */
+.tp-endcap {
+  position: absolute; bottom: calc(50% + 8px); z-index: 7;
+  max-width: 42%; padding: 1px 7px; font-size: 11px; line-height: 1.5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: rgba(15,23,42,0.82); color: #fff; border-radius: 8px;
+  pointer-events: none; box-shadow: 0 1px 4px rgba(8,15,40,0.25);
+}
+.tp-endcap--start { left: 0; }
+.tp-endcap--end { right: 0; }
 
 /* 共享播放头 */
 .tp-playhead { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--lmg-accent-strong, #0891b2); box-shadow: 0 0 0 1px rgba(255,255,255,0.6); pointer-events: none; z-index: 6; }
@@ -355,16 +410,17 @@ watch(() => [props.tracks, props.activeId], async () => {
 /* 标签: 默认不显; active 条始终显 (按 --lvl 上方错位堆叠); 任意条 hover 节点也弹出 */
 .tp-node-label {
   display: none; position: absolute; left: 50%; transform: translateX(-50%);
-  bottom: calc(12px + var(--lvl) * 15px);
-  padding: 1px 5px; font-size: 10px; line-height: 1.4; white-space: nowrap;
-  background: rgba(255,255,255,0.95); border: 1px solid currentColor; border-radius: 3px;
+  /* 2026-06-02: 统一在条上侧 + 拉开与条的距离 (24px 起), 错位层 16px 步进 */
+  bottom: calc(24px + var(--lvl) * 16px);
+  padding: 2px 6px; font-size: 11px; line-height: 1.45; white-space: nowrap;
+  background: rgba(255,255,255,0.96); border: 1px solid currentColor; border-radius: 4px;
   box-shadow: 0 1px 3px rgba(0,0,0,0.12); pointer-events: none; z-index: 8;
 }
 .tp-node--labeled .tp-node-label { display: block; }   /* active 条全显 */
 .tp-node:hover .tp-node-label { display: block; z-index: 9; }  /* 非 active 条 hover 出 */
-/* 标签到节点的引导竖线 (仅 active 全显时, 错位高时帮助对位) */
+/* 标签到节点的引导竖线: 从标签底一直连到条 (base 18px + 错位 lvl*16px), 让每个 tip 清晰对位 */
 .tp-node--labeled .tp-node-label::after {
   content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
-  width: 1px; height: calc(var(--lvl) * 15px); background: currentColor; opacity: 0.3;
+  width: 1px; height: calc(18px + var(--lvl) * 16px); background: currentColor; opacity: 0.35;
 }
 </style>

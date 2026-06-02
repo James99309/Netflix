@@ -13,47 +13,47 @@
 <template>
   <aside class="trajectory-stats-card">
     <header class="tsc-tabs">
-      <button v-for="t in tabs" :key="t.id"
-              class="tsc-tab"
-              :class="{ active: t.id === activeId }"
-              @click="$emit('update:activeId', t.id)">
-        <span class="tsc-tab-dot" :style="{ background: t.color }"></span>
-        {{ t.name }}
+      <div class="tsc-tablist">
+        <button v-for="t in tabs" :key="t.id"
+                class="tsc-tab"
+                :class="{ active: t.id === activeId }"
+                @click="$emit('update:activeId', t.id)">
+          <span class="tsc-tab-dot" :style="{ background: t.color }"></span>
+          {{ t.name }}
+        </button>
+      </div>
+      <button class="tsc-collapse" type="button" @click="$emit('collapse')" title="收起卡片">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 6 15 12 9 18"/>
+        </svg>
       </button>
     </header>
 
     <div v-if="active" class="tsc-body">
-      <div class="row">
-        <div class="row__label">总距离</div>
-        <div class="row__value">{{ fmtDist(active.stats?.total_distance_m) }}</div>
+      <!-- 2026-06-02: 指标改 2 列 stat grid, 更紧凑美观 -->
+      <div class="tsc-grid">
+        <div class="stat"><span class="stat-k">总距离</span><span class="stat-v">{{ fmtDist(active.stats?.total_distance_m) }}</span></div>
+        <div class="stat"><span class="stat-k">总时长</span><span class="stat-v">{{ fmtDuration(active.stats?.total_duration_s) }}</span></div>
+        <div class="stat"><span class="stat-k">平均速度</span><span class="stat-v">{{ fmtSpeed(active.stats?.avg_speed_mps) }}</span></div>
+        <div class="stat"><span class="stat-k">最大速度</span><span class="stat-v">{{ fmtSpeed(active.stats?.max_speed_mps) }}</span></div>
+        <div class="stat"><span class="stat-k">停留点</span><span class="stat-v">{{ active.stops?.length || 0 }} 处</span></div>
+        <div class="stat" v-if="active.stats?.floor_switches != null"><span class="stat-k">楼层切换</span><span class="stat-v">{{ active.stats.floor_switches }} 次</span></div>
       </div>
-      <div class="row">
-        <div class="row__label">总时长</div>
-        <div class="row__value">{{ fmtDuration(active.stats?.total_duration_s) }}</div>
-      </div>
-      <div class="row">
-        <div class="row__label">平均速度</div>
-        <div class="row__value">{{ fmtSpeed(active.stats?.avg_speed_mps) }}</div>
-      </div>
-      <div class="row">
-        <div class="row__label">最大速度</div>
-        <div class="row__value">{{ fmtSpeed(active.stats?.max_speed_mps) }}</div>
-      </div>
-      <div class="row">
-        <div class="row__label">停留点</div>
-        <div class="row__value">{{ active.stops?.length || 0 }} 处</div>
-      </div>
-      <!-- Sprint 2B Plan B: 楼层切换 + 区域停留 Top -->
-      <div class="row" v-if="active.stats?.floor_switches != null">
-        <div class="row__label">楼层切换</div>
-        <div class="row__value">{{ active.stats.floor_switches }} 次</div>
-      </div>
-      <div class="row row-block" v-if="active.stats?.area_dwell_top?.length">
-        <div class="row__label">区域停留 Top</div>
+
+      <div class="tsc-section" v-if="areaFloorDwell.length">
+        <div class="tsc-section-title">区域停留 Top</div>
         <ul class="dwell-list">
-          <li v-for="d in active.stats.area_dwell_top" :key="d.area_id">
-            <span class="dwell-name">{{ d.area_name }}</span>
-            <span class="dwell-time">{{ fmtDwellDuration(d.duration_s) }}</span>
+          <li v-for="d in areaFloorDwell" :key="d.area_id" class="dwell-area">
+            <div class="dwell-area-head">
+              <span class="dwell-name">{{ d.area_name }}</span>
+              <span class="dwell-time">{{ fmtDwellDuration(d.duration_s) }}</span>
+            </div>
+            <ul class="dwell-floors" v-if="d.floors.length">
+              <li v-for="f in d.floors" :key="f.floor_id">
+                <span class="dwell-floor-name">{{ f.floor_label }}</span>
+                <span class="dwell-time">{{ fmtDwellDuration(f.duration_s) }}</span>
+              </li>
+            </ul>
           </li>
         </ul>
       </div>
@@ -82,6 +82,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { computeAreaFloorDwell } from '../history/trajectoryStats'
 
 const props = defineProps({
   trajectories: { type: Object, default: () => new globalThis.Map() },
@@ -89,7 +90,12 @@ const props = defineProps({
   mode: { type: String, default: 'outdoor' },
 })
 
-defineEmits(['update:activeId'])
+defineEmits(['update:activeId', 'collapse'])
+
+// 2026-06-02: 区域停留 Top 加楼层维度 (从 active.points 客户端算, 不依赖 mock stats 形状)
+const areaFloorDwell = computed(() =>
+  active.value?.points ? computeAreaFloorDwell(active.value.points) : []
+)
 
 const tabs = computed(() => {
   const arr = []
@@ -145,11 +151,20 @@ function fmtDwellDuration(s) {
 /* Tabs (跟踪 3 目标) */
 .tsc-tabs {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   padding: 8px;
   border-bottom: 1px solid rgba(15,23,42,0.06);
-  overflow-x: auto;
 }
+.tsc-tablist { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; }
+.tsc-collapse {
+  flex-shrink: 0; width: 26px; height: 26px; border-radius: 8px;
+  border: 1px solid rgba(15,23,42,0.08); background: rgba(255,255,255,0.6);
+  color: var(--lmg-text-secondary); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; transition: background 0.12s, color 0.12s;
+}
+.tsc-collapse:hover { background: var(--lmg-hover-bg); color: var(--lmg-accent-strong, #0891b2); }
+.tsc-collapse svg { width: 15px; height: 15px; }
 .tsc-tab {
   display: inline-flex;
   align-items: center;
@@ -176,10 +191,25 @@ function fmtDwellDuration(s) {
 
 /* Body */
 .tsc-body {
-  padding: 12px 16px;
+  padding: 14px 16px;
   flex: 1;
   overflow-y: auto;
   font-size: 13px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+/* 2026-06-02: 指标 2 列卡片 */
+.tsc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.stat {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 8px 10px; border-radius: 9px;
+  background: rgba(15,23,42,0.03); border: 1px solid rgba(15,23,42,0.05);
+}
+.stat-k { font-size: 11px; color: var(--lmg-text-muted); }
+.stat-v { font-size: 15px; font-weight: 700; color: var(--lmg-text-primary); font-variant-numeric: tabular-nums; }
+/* 分区标题 */
+.tsc-section-title {
+  font-size: 12px; font-weight: 600; color: var(--lmg-text-secondary);
+  margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid rgba(15,23,42,0.06);
 }
 
 .row {
@@ -242,12 +272,14 @@ function fmtDwellDuration(s) {
   list-style: none;
   width: 100%;
 }
-.dwell-list li {
-  display: flex;
-  justify-content: space-between;
-  padding: 2px 0;
-}
-.dwell-name { color: var(--lmg-text-secondary); }
+.dwell-area { padding: 3px 0; }
+.dwell-area + .dwell-area { border-top: 1px solid rgba(15,23,42,0.04); }
+.dwell-area-head { display: flex; justify-content: space-between; align-items: baseline; }
+.dwell-name { color: var(--lmg-text-secondary); font-weight: 600; }
+.dwell-floors { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; }
+.dwell-floors li { display: flex; justify-content: space-between; padding: 1px 0; }
+.dwell-floor-name { color: var(--lmg-text-muted); font-size: 11px; }
+.dwell-floor-name::before { content: '· '; opacity: 0.6; }
 .dwell-time {
   color: var(--lmg-text-muted);
   font-family: var(--font-mono, monospace);

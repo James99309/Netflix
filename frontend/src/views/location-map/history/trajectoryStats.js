@@ -168,6 +168,42 @@ export function computeAreaDwellTop(points) {
 }
 
 /**
+ * 2026-06-02: 区域停留 Top + 楼层维度细分 (按 indoor.area_id 累加, 内含各 floor 细分).
+ * 与播放条的 area_change/floor_change 事件呼应.
+ * @param {Array} points
+ * @returns {Array<{area_id, area_name, duration_s, floors:Array<{floor_id, floor_label, duration_s}>}>}
+ */
+export function computeAreaFloorDwell(points) {
+  if (!points?.length) return []
+  const areas = new globalThis.Map()
+  for (let i = 0; i < points.length - 1; i++) {
+    const p = points[i]
+    if (p.mode !== 'indoor' || !p.indoor) continue
+    const next = points[i + 1]
+    const dt = (new Date(next.ts).getTime() - new Date(p.ts).getTime()) / 1000
+    if (dt <= 0) continue
+    const aid = p.indoor.area_id
+    if (!areas.has(aid)) {
+      areas.set(aid, { area_id: aid, area_name: p.indoor.area_name || `区域 ${aid}`, duration_s: 0, _floors: new globalThis.Map() })
+    }
+    const a = areas.get(aid)
+    a.duration_s += dt
+    const fid = p.indoor.floor_id
+    if (!a._floors.has(fid)) {
+      a._floors.set(fid, { floor_id: fid, floor_label: p.indoor.floor_label || `F${fid}`, duration_s: 0 })
+    }
+    a._floors.get(fid).duration_s += dt
+  }
+  return Array.from(areas.values())
+    .map(a => ({
+      area_id: a.area_id, area_name: a.area_name, duration_s: a.duration_s,
+      floors: Array.from(a._floors.values()).sort((x, y) => y.duration_s - x.duration_s),
+    }))
+    .sort((x, y) => y.duration_s - x.duration_s)
+    .slice(0, 5)
+}
+
+/**
  * 一站式: 给 trajectory points 返回完整 stats + stops (Sprint 2A 客户端算).
  * 若 mock 已带 stats/stops, 调用方可优先用 mock 的, 此 helper 是兜底.
  */
