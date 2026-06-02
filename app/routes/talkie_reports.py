@@ -66,6 +66,26 @@ def create_talkie_report():
         created_ids.append(tr.id)
 
     db.session.commit()
+
+    # ── 位置服务中台 (LOC-A): 调引擎, try/except 不阻塞 ingest 响应 ──
+    try:
+        from app.positioning import pipeline
+        from app.positioning.adapters.talkie_p1 import TalkieP1Adapter
+        from flask import current_app
+        adapter = TalkieP1Adapter()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            try:
+                obs = adapter.to_observation(item)
+                if obs is not None:
+                    pipeline.process(obs)
+            except Exception as e:
+                current_app.logger.warning('positioning pipeline failed for item: %s', e)
+    except Exception as e:
+        from flask import current_app
+        current_app.logger.error('positioning pipeline import failed: %s', e)
+
     return jsonify({'created': len(created_ids), 'ids': created_ids}), 201
 
 

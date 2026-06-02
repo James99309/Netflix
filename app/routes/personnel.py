@@ -92,7 +92,7 @@ def list_personnel():
     online = None
     if online_param is not None:
         online = online_param.lower() == 'true'
-    return jsonify(personnel_facade.list_personnel(
+    result = personnel_facade.list_personnel(
         project_id=request.args.get('project_id', type=int),
         view_mode=request.args.get('view_mode', personnel_facade.VIEW_USER),
         q=request.args.get('q'),
@@ -102,7 +102,78 @@ def list_personnel():
         role=request.args.get('role'),
         status=request.args.get('status'),
         online=online,
-    ))
+    )
+    # 位置服务中台: 给每个人员附 live_pos (其活动绑定设备的实时位置)
+    _attach_live_pos(result)
+    return jsonify(result)
+
+
+def _attach_live_pos(result):
+    """为人员列表批量附加 live_pos 字段 (2 次批查询, 无 N+1).
+
+    result 可能是裸 list 或 {'items': [...]}; 两种都兼容。
+    live_pos 取自该人员**活动绑定设备**的 device_position_current 快照,
+    无活动绑定或无快照行则为 None。不改动 personnel 上的静态
+    floor_id/indoor_pos_x/y 字段。
+    """
+    # 取出人员 dict 列表
+    if isinstance(result, dict):
+        people = result.get('items') or []
+    elif isinstance(result, list):
+        people = result
+    else:
+        return
+    if not people:
+        return
+
+    pids = [p.get('id') for p in people if isinstance(p, dict) and p.get('id') is not None]
+    if not pids:
+        return
+
+    from app.models.device import DeviceBinding
+    from app.models.position import DevicePositionCurrent
+
+    # 批查询 1: 活动绑定 personnel_id -> device_id (取最新一条活动绑定)
+    bindings = (DeviceBinding.query
+                .filter(DeviceBinding.personnel_id.in_(pids))
+                .filter(DeviceBinding.unbound_at.is_(None))
+                .order_by(DeviceBinding.id.asc())
+                .all())
+    pid_to_devid = {}
+    for b in bindings:
+        # 同一人多条活动绑定时取最后扫描到的 (id 最大), 与单机语义一致
+        pid_to_devid[b.personnel_id] = b.device_id
+    dev_ids = list({d for d in pid_to_devid.values() if d is not None})
+
+    # 批查询 2: device_position_current
+    pos_by_dev = {}
+    if dev_ids:
+        rows = (DevicePositionCurrent.query
+                .filter(DevicePositionCurrent.device_id.in_(dev_ids))
+                .all())
+        for r in rows:
+            pos_by_dev[r.device_id] = r
+
+    for p in people:
+        if not isinstance(p, dict):
+            continue
+        live = None
+        dev_id = pid_to_devid.get(p.get('id'))
+        if dev_id is not None:
+            r = pos_by_dev.get(dev_id)
+            if r is not None:
+                live = {
+                    'device_id': r.device_id,
+                    'mode': r.mode,
+                    'area_id': r.area_id,
+                    'floor_id': r.floor_id,
+                    'indoor_pos_x': r.indoor_x,
+                    'indoor_pos_y': r.indoor_y,
+                    'nearest_beacon_id': r.nearest_beacon_id,
+                    'is_stale': r.is_stale,
+                    'ts': r.ts.isoformat() if r.ts else None,
+                }
+        p['live_pos'] = live
 
 
 @bp.route('/api/personnel', methods=['POST'])

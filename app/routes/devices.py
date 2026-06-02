@@ -1131,7 +1131,8 @@ def confirm_device(did):
     return jsonify(d.to_dict())
 
 
-@bp.route('/api/devices/<int:did>/trajectory', methods=['GET'])
+# 旧 talkie_reports 轨迹, 已被 positioning 中台 /trajectory 取代 (LOC-A), 保留备查
+@bp.route('/api/devices/<int:did>/talkie-trajectory', methods=['GET'])
 @login_required
 def device_trajectory(did):
     """历史轨迹 — 从 talkie_reports 拉时间序列点.

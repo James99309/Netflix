@@ -6,7 +6,7 @@
 #   - 关键操作走 Makefile, 不让人记 docker-compose 长命令
 #   - smoke 强制跑, 避免"deploy 完不验证"
 
-.PHONY: help dev prod build build-fe deploy redeploy logs status restart smoke ssh down version
+.PHONY: help dev prod build build-fe deploy redeploy logs status restart smoke ssh down version mock-up mock-down mock-logs
 
 .DEFAULT_GOAL := help
 
@@ -101,3 +101,17 @@ version:
 
 down:
 	$(COMPOSE) down
+
+# ========== Mock 定位 publisher (位置中台 Spec A, profile=mock) ==========
+# 只起 mock-position-publisher 这一个服务, 不碰运行中的 app (保持 dev 模式).
+# 需要 MOCK_INGEST_TOKEN env (长效 JWT, identity=管理员用户 id).
+mock-up:
+	@if [ -z "$$MOCK_INGEST_TOKEN" ]; then echo "ERROR: MOCK_INGEST_TOKEN env required (export MOCK_INGEST_TOKEN=<jwt>)"; exit 1; fi
+	$(COMPOSE) --profile mock up -d --build mock-position-publisher
+	@echo "[OK] mock-position-publisher 启动. 看日志: make mock-logs"
+
+mock-down:
+	$(COMPOSE) --profile mock rm -sf mock-position-publisher
+
+mock-logs:
+	docker logs -f mock-position-publisher

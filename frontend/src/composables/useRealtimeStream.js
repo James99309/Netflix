@@ -27,7 +27,7 @@ const RETRY_MS = 5000
 
 // ★ 跟后端 app/services/event_registry.py EVENT_REGISTRY keys 双侧白名单.
 // Sprint 4 reactor 加新事件时, 两侧必须同步更新.
-const KNOWN_EVENTS = new Set(['alarm.new', 'alarm.transition'])
+const KNOWN_EVENTS = new Set(['alarm.new', 'alarm.transition', 'position_update', 'position_lost'])
 
 
 export function useRealtimeStream(projectIdRef, handlers = {}) {

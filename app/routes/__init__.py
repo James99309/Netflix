@@ -82,3 +82,7 @@ def register_blueprints(app):
     app.register_blueprint(telemetry_stream_bp)  # S4-2 1Hz SSE 推送 (2026-05-23)
     from app.routes.favorites import bp as favorites_bp
     app.register_blueprint(favorites_bp)  # RTP-PL S2 收藏夹 (2026-05-29)
+    from app.routes.positions import bp as positions_bp
+    app.register_blueprint(positions_bp)  # 位置服务中台 Spec A S2 (2026-05-29)
+    from app.routes.location_rules import bp as location_rules_bp
+    app.register_blueprint(location_rules_bp)  # 位置服务中台 Spec A S2 配置中心 (2026-06-02)

@@ -30,6 +30,16 @@ EVENT_REGISTRY = {
         'required': ['id', 'device_id', 'action', 'status'],
         'optional': [],
     },
+    'position_update': {
+        'description': '定位中台 1Hz 推送 (position_broadcaster diff)',
+        'required': ['ts', 'items'],
+        'optional': [],
+    },
+    'position_lost': {
+        'description': '设备 last_update_at 超 stale_threshold (30s)',
+        'required': ['ts', 'device_id', 'last_known'],
+        'optional': [],
+    },
     # Sprint 4 reactor 留位 (现在不发, 注释占位防 future 加事件忘了同步前端):
     #   'device.online_changed'    — 设备在线状态变化
     #   'health.score_refresh'     — 健康度分数刷新

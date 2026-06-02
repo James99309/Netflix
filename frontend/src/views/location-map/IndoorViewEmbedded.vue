@@ -199,17 +199,21 @@
                   </div>
                   <div class="dev-pin-glow"></div>
                 </div>
-                <!-- P4B_PERSON_MARKER: 人员 marker (amber) — 同样换为 personSingles -->
+                <!-- P4B_PERSON_MARKER: 人员 marker (amber) — 同样换为 personSingles
+                     2026-06-02: 占用信标的人员显示头像 + 姓名 (头像走 p.avatar, 缺省回退首字 glyph) -->
                 <div v-for="p in shownPersonSingles" :key="`p${p.id}`"
                      class="dev-marker mk-person"
-                     :class="{ highlighted: p.id === highlightedPersonnelId }"
+                     :class="{ highlighted: p.id === highlightedPersonnelId, 'is-stale': p.is_stale }"
                      :style="personMarkerStyle(p)"
                      :data-device-id="p.bound_device_id || ''">
                   <div class="dev-pin-stem" :style="capBillboard">
                     <div class="dev-pin-line"></div>
-                    <div class="dev-pin-cap" :data-htip="'person:' + p.id">
-                      <span class="dev-pin-label">{{ personShort(p) }}</span>
+                    <div class="dev-pin-cap dev-pin-cap-person" :data-htip="'person:' + p.id">
+                      <img v-if="p.avatar" :src="p.avatar" class="person-avatar" alt=""
+                           @error="$event.target.style.display='none'" />
+                      <span v-else class="dev-pin-label">{{ personShort(p) }}</span>
                     </div>
+                    <span class="person-name-label" :data-htip="'person:' + p.id">{{ p.name || '未命名' }}</span>
                   </div>
                   <div class="dev-pin-glow"></div>
                 </div>
@@ -234,10 +238,11 @@
                        'cluster-pulse': pulsedClusterId === c.id,
                      }"
                      :style="posStyle(c.cx, c.cy)"
-                     :title="`聚合 ${c.count} 个人员 — 点击展开`"
+                     :title="`聚合 ${c.count} 个人员 — 悬停看名单 · 点击展开`"
                      @click.stop="onClusterClick(c, 'person', $event)"
                      @pointerdown.stop @mousedown.stop @mouseup.stop>
-                  <div class="cluster-inner" :style="clusterBillboard">{{ c.count }}</div>
+                  <!-- 2026-06-02: data-htip 接入 hover-tip 系统 → 悬停列出 N 人姓名 -->
+                  <div class="cluster-inner" :style="clusterBillboard" :data-htip="'pcluster:' + c.id">{{ c.count }}</div>
                 </div>
                 <!-- 5.13: 蜘蛛式展开 — halo 底色 + 引线 + 圆形成员 (视觉中心 = 锚点 = 线终点) -->
                 <template v-if="expandedCluster">
@@ -260,7 +265,8 @@
                           :stroke="expandedCluster._kind === 'person' ? 'rgba(245,158,11,0.85)' : 'rgba(6,182,212,0.85)'"
                           stroke-width="2" />
                   </svg>
-                  <!-- 成员: 圆形 badge, 居中在 (cx+dx, cy+dy) 锚点, 视觉中心 = 引线终点 -->
+                  <!-- 成员: 圆形 badge, 居中在 (cx+dx, cy+dy) 锚点, 视觉中心 = 引线终点
+                       2026-06-02: 人员成员显示头像(缺省回退首字) + 姓名标签, 且 data-htip 接 hover 弹人员详情 -->
                   <div v-for="(m, mi) in spiderfyMembers" :key="`sm-${mi}`"
                        class="spider-member"
                        :class="m.kind === 'person' ? 'spider-person' : `spider-dev mk-${devKind(m.item)}`"
@@ -268,9 +274,18 @@
                        :title="m.item.name || m.item.device_type || ''"
                        @click.stop="onSpiderMemberClick(m)"
                        @pointerdown.stop @mousedown.stop @mouseup.stop>
-                    <div class="spider-inner" :style="clusterBillboard">
-                      {{ m.kind === 'person' ? personShort(m.item) : devShort(m.item) }}
+                    <div class="spider-inner" :style="clusterBillboard"
+                         :data-htip="m.kind === 'person' ? ('person:' + m.item.id) : null">
+                      <template v-if="m.kind === 'person'">
+                        <img v-if="m.item.avatar" :src="m.item.avatar" class="spider-person-avatar" alt=""
+                             @error="$event.target.style.display='none'" />
+                        <span v-else class="spider-person-glyph">{{ personShort(m.item) }}</span>
+                      </template>
+                      <template v-else>{{ devShort(m.item) }}</template>
                     </div>
+                    <!-- 人员成员姓名标签 (圆下方小标) -->
+                    <span v-if="m.kind === 'person'" class="spider-person-name"
+                          :data-htip="'person:' + m.item.id">{{ m.item.name || '未命名' }}</span>
                     <!-- 5.13: spider 设备成员也带 ↕N 跨层关联徽标, 跟普通 marker 行为一致 -->
                     <button v-if="m.kind === 'dev' && crossFloorMap[m.item.id]"
                             type="button"
@@ -563,6 +578,8 @@ const DeviceDetailPanel = defineAsyncComponent({
   timeout: 12000,
 })
 import { api } from '../../api'
+// 2026-06-02 LIVE_SSE: 复用 RealtimePositioning 同一份定位 service, 让室内图与人员列表 SSE 同步 (≈1s)
+import { positionsService } from '../../services/positions'
 // 5.13: 聚合显示 — 全局设置 (跟 FloorCalibrationView 同一份 store)
 import { useClusterSettings } from '../../stores/clusterSettings'
 import { useDeviceClustering, spiderfyOffsets } from '../../composables/useDeviceClustering'
@@ -1097,8 +1114,111 @@ function personShort(p) {
 }
 // P4_RIGHT_TABS: 人员列表数据 + Tab 状态
 const rightTab = ref('person')
-const floorPersons = ref([])
 const highlightedPersonnelId = ref(null)
+
+// 2026-06-02 LIVE_SSE: 人员"元数据" (name/avatar/bound_device_id/active_bindings/部门) 每次进楼层拉一次;
+//   位置则从 SSE 驱动的 livePosByDevice 实时派生, 与人员列表同步.
+const personnelMeta = ref([])
+// device_id -> { area_id, floor_id, indoor_pos_x, indoor_pos_y, nearest_beacon_id, mode, is_stale }
+const livePosByDevice = reactive({})
+
+// SSE item.indoor (后端 positions 路由) 形如 { area_id, floor_id, x, y, nearest_beacon_id, ... }
+//   统一映射为内部 indoor_pos_x / indoor_pos_y 命名 (与 personnel live_pos 一致, 下游 personMarkerStyle 复用)
+function _ingestLiveItem(it) {
+  if (!it || it.device_id == null) return
+  const ind = it.indoor
+  if (it.mode === 'indoor' && ind && ind.floor_id != null) {
+    livePosByDevice[it.device_id] = {
+      area_id: ind.area_id ?? null,
+      floor_id: ind.floor_id,
+      indoor_pos_x: ind.x ?? null,
+      indoor_pos_y: ind.y ?? null,
+      nearest_beacon_id: ind.nearest_beacon_id ?? null,
+      mode: it.mode,
+      is_stale: !!it.is_stale,
+    }
+  } else {
+    // 非室内 (outdoor/unknown) — 该设备不在任何楼层, 清掉室内位置 (人员会从楼层退出)
+    if (livePosByDevice[it.device_id]) delete livePosByDevice[it.device_id]
+  }
+}
+
+// 已拉取的人员元数据是否就绪 (用于初始 fallback 判定)
+let _personnelMetaLoaded = false
+async function loadPersonnelMeta() {
+  try {
+    const resp = await api.get(`/api/personnel?page_size=1000`)
+    personnelMeta.value = resp?.items || (Array.isArray(resp) ? resp : [])
+    _personnelMetaLoaded = true
+    // 用 live_pos 给 livePosByDevice 做初始 seed (SSE snapshot 之外的兜底, 二者最终一致)
+    for (const p of personnelMeta.value) {
+      const lp = p.live_pos
+      if (lp && lp.floor_id != null && p.bound_device_id != null && livePosByDevice[p.bound_device_id] == null) {
+        livePosByDevice[p.bound_device_id] = {
+          area_id: lp.area_id ?? null,
+          floor_id: lp.floor_id,
+          indoor_pos_x: lp.indoor_pos_x ?? null,
+          indoor_pos_y: lp.indoor_pos_y ?? null,
+          nearest_beacon_id: lp.nearest_beacon_id ?? null,
+          mode: lp.mode || 'indoor',
+          is_stale: !!lp.is_stale,
+        }
+      }
+    }
+  } catch (e) {
+    console.warn('[Indoor] loadPersonnelMeta error', e)
+    if (!_personnelMetaLoaded) personnelMeta.value = []
+  }
+}
+
+// floorPersons: 元数据 × 实时位置 × 当前楼层 的派生 — 任一 SSE tick 都重算, 进/出楼层即时与列表同步.
+//   每个人 position 来源优先级: livePosByDevice[bound_device_id] > 人员静态 live_pos/floor_id (兜底).
+const floorPersons = computed(() => {
+  const f = currentFloor.value
+  if (!f?.id) return []
+  const out = []
+  for (const p of personnelMeta.value) {
+    const live = p.bound_device_id != null ? livePosByDevice[p.bound_device_id] : null
+    if (live && live.floor_id != null) {
+      // 实时位置优先
+      if (live.floor_id !== f.id) continue
+      if (live.indoor_pos_x == null || live.indoor_pos_y == null) continue
+      out.push({
+        ...p,
+        floor_id: live.floor_id,
+        indoor_pos_x: live.indoor_pos_x,
+        indoor_pos_y: live.indoor_pos_y,
+        indoorPos: [live.indoor_pos_x, live.indoor_pos_y],
+        nearest_beacon_id: live.nearest_beacon_id ?? null,
+        is_stale: live.is_stale,
+        _live: true,
+      })
+      continue
+    }
+    // 兜底: 无实时位置但人员自带 live_pos (初始) 或静态楼层坐标
+    const lp = p.live_pos
+    if (lp && lp.floor_id === f.id && lp.indoor_pos_x != null && lp.indoor_pos_y != null) {
+      out.push({
+        ...p,
+        floor_id: lp.floor_id,
+        indoor_pos_x: lp.indoor_pos_x,
+        indoor_pos_y: lp.indoor_pos_y,
+        indoorPos: [lp.indoor_pos_x, lp.indoor_pos_y],
+        nearest_beacon_id: lp.nearest_beacon_id ?? null,
+        _live: true,
+      })
+      continue
+    }
+    // 纯静态人员 (无 live 数据的项目): 用 personnel 表的 floor_id/indoor_pos_x/y
+    if (p.floor_id === f.id && p.indoor_pos_x != null && p.indoor_pos_y != null) {
+      out.push({
+        ...p,
+        indoorPos: [p.indoor_pos_x, p.indoor_pos_y],
+      })
+    }
+  }
+  return out
+})
 
 // 5.13 聚合 — Pinia store + 设备/人员 双独立聚合
 const clusterStore = useClusterSettings()
@@ -1140,11 +1260,89 @@ const devSingles = _devCluster.singles
 const devClusters = _devCluster.clusters
 const personSingles = _personCluster.singles
 const personClusters = _personCluster.clusters
+// 2026-06-02 MULTI_PERSON_BEACON: PNR2000 单信标 → 多人共享同一坐标 (完全重合).
+//   useDeviceClustering 只在 zoom 拉远到 px/m < 阈值 且 enabled 时才聚合; 默认 enabled=false,
+//   所以重合的人会以 N 个完全叠在一起的头像渲染, 永远点不开/数不清. 这里再叠一层"强制重合聚合":
+//   把 personSingles 里坐标(优先 nearest_beacon_id, 否则取整到 0.01m)相同的 ≥2 人合成 person cluster,
+//   不依赖 zoom/cluster 开关 — 重合永远成 bubble. grid 已聚合出来的真 cluster 原样透传.
+const _personDisplay = computed(() => {
+  const singles = personSingles.value || []
+  const gridClusters = personClusters.value || []
+  // 重合 key: 信标 id 优先 (同信标即同点); 无信标回退到取整坐标
+  const keyOf = (p) => {
+    if (p.nearest_beacon_id != null) return `b:${p.nearest_beacon_id}`
+    const ip = Array.isArray(p.indoorPos) ? p.indoorPos : [p.indoor_pos_x, p.indoor_pos_y]
+    const rx = Math.round((ip?.[0] ?? 0) * 100) / 100
+    const ry = Math.round((ip?.[1] ?? 0) * 100) / 100
+    return `xy:${rx},${ry}`
+  }
+  const groups = new Map()
+  for (const p of singles) {
+    const k = keyOf(p)
+    if (!groups.has(k)) groups.set(k, [])
+    groups.get(k).push(p)
+  }
+  const outSingles = []
+  const forced = []
+  for (const [k, arr] of groups.entries()) {
+    if (arr.length === 1) { outSingles.push(arr[0]); continue }
+    // ≥2 人重合 → 合成 cluster, 圆心取首个 (坐标本就相同)
+    const ip0 = Array.isArray(arr[0].indoorPos) ? arr[0].indoorPos : [arr[0].indoor_pos_x, arr[0].indoor_pos_y]
+    forced.push({
+      id: `pco-${k.replace(/:/g, '_')}`,  // 稳定 id (信标/坐标决定); 去掉冒号避免 data-htip 'pcluster:<id>' 解析歧义
+      cx: ip0?.[0] ?? 0,
+      cy: ip0?.[1] ?? 0,
+      items: arr,
+      count: arr.length,
+      _colocated: true,
+    })
+  }
+  return { singles: outSingles, clusters: [...gridClusters, ...forced] }
+})
+// item.id -> personDisplay cluster.id (含强制重合), list 点击反查跳动用 (覆盖 composable 的, 因为强制层不在其内)
+const personDisplayClusterMap = computed(() => {
+  const m = new Map()
+  for (const c of _personDisplay.value.clusters) {
+    for (const it of (c.items || [])) m.set(it.id, c.id)
+  }
+  return m
+})
+// id -> cluster, pcluster hover tip 反查成员名用
+const personClusterById = computed(() => {
+  const m = new Map()
+  for (const c of _personDisplay.value.clusters) m.set(c.id, c)
+  return m
+})
+// 2026-06-02 OCCUPIED_BEACON: 当前楼层上"有人正驻留"的信标设备 id 集合 (person.nearest_beacon_id).
+//   这些信标的大头钉被人员 marker 取代渲染 (头像+姓名), 故从设备 singles/clusters 中剔除.
+const occupiedBeaconIds = computed(() => {
+  const s = new Set()
+  for (const p of floorPersons.value) {
+    if (p.nearest_beacon_id != null) s.add(p.nearest_beacon_id)
+  }
+  return s
+})
 // 2026-06-01: 图层开关过滤 — 设备/人员 layer 关时不渲染对应 marker (含聚合 bubble)
-const shownDevSingles = computed(() => indoorLayers.value.device ? devSingles.value : [])
-const shownDevClusters = computed(() => indoorLayers.value.device ? devClusters.value : [])
-const shownPersonSingles = computed(() => indoorLayers.value.person ? personSingles.value : [])
-const shownPersonClusters = computed(() => indoorLayers.value.person ? personClusters.value : [])
+//   2026-06-02: 叠加 occupiedBeaconIds 剔除 — 被人占用的信标不再画设备针.
+const shownDevSingles = computed(() =>
+  indoorLayers.value.device
+    ? devSingles.value.filter(d => !occupiedBeaconIds.value.has(d.id))
+    : [])
+const shownDevClusters = computed(() => {
+  if (!indoorLayers.value.device) return []
+  const occ = occupiedBeaconIds.value
+  if (!occ.size) return devClusters.value
+  // 聚合 bubble: 从成员里剔除被占用信标, count 同步; 成员清零的 cluster 整体丢弃
+  return devClusters.value
+    .map(c => {
+      const items = (c.items || []).filter(it => !occ.has(it.id))
+      if (items.length === c.items?.length) return c
+      return { ...c, items, count: items.length }
+    })
+    .filter(c => (c.count ?? (c.items ? c.items.length : 0)) > 0)
+})
+const shownPersonSingles = computed(() => indoorLayers.value.person ? _personDisplay.value.singles : [])
+const shownPersonClusters = computed(() => indoorLayers.value.person ? _personDisplay.value.clusters : [])
 const shownLandmarks = computed(() => indoorLayers.value.landmark ? floorLandmarks.value : [])
 
 // 聚合展开状态 (设备 / 人员 互斥, 同一时刻只能展开一个 cluster)
@@ -1184,13 +1382,43 @@ const spiderHaloR = computed(() => {
 // pan / zoom / 楼层切换 → 收起 (位置漂移避免)
 watch([zoom, () => currentFloor.value?.id], () => { expandedCluster.value = null })
 
-// 蛛网成员点击 → 设备打开详情面板, 人员暂不处理 (没有人员详情页)
-//   同时收起 spider, 让右栏详情面板清楚出现, 用户视线焦点切到右栏
+// 2026-06-02 MULTI_PERSON_BEACON 反应式: floorPersons 是 live computed (SSE 驱动), 信标上人数随时增减.
+//   展开的人员 cluster 需跟随刷新: 用 cluster.id 在最新 _personDisplay 里重查 —
+//   - 仍是 cluster (≥2 人): 用最新 items/count/cx/cy 刷新 expandedCluster (spiderfyMembers 随之重算)
+//   - 已不存在或退化成单人: 收起 (expandedCluster=null), 避免展示陈旧成员
+//   同时若当前 hover 的是该 cluster 的 tip, hideTip() 防止悬浮名单陈旧.
+watch(() => _personDisplay.value.clusters, (clusters) => {
+  const ec = expandedCluster.value
+  if (!ec || ec._kind !== 'person') return
+  const fresh = clusters.find(c => c.id === ec.id)
+  if (!fresh) {
+    expandedCluster.value = null
+    if (hoverTip.value && hoverTip.value.kind === 'person') hideTip()
+    return
+  }
+  // 成员数/成员集变化 → 刷新快照 (保 _kind), 让 spider 重排; 否则不动避免无谓重算
+  const sameCount = fresh.count === ec.count
+  const sameIds = sameCount && (fresh.items || []).every((it, i) => it.id === ec.items?.[i]?.id)
+  if (!sameIds) {
+    expandedCluster.value = { ...fresh, _kind: 'person' }
+    if (hoverTip.value && hoverTip.value.kind === 'person') hideTip()
+  }
+})
+
+// 蛛网成员点击 → 设备打开详情面板; 人员 focus (高亮列表 + 头像水波纹), 不收 spider 保留同点其他人上下文
 function onSpiderMemberClick(m) {
   if (!m || !m.item) return
   if (m.kind === 'dev') {
     onMarkerClick(m.item)
     expandedCluster.value = null
+  } else if (m.kind === 'person') {
+    // 2026-06-02: 人员成员 focus — 高亮右栏对应行 + spider 头像水波纹 (无人员详情页, 跟点单人 marker 一致)
+    highlightedPersonnelId.value = m.item.id
+    _pulseMarkerHalo(m.item.bound_device_id)
+    if (_hlPersonTimer) clearTimeout(_hlPersonTimer)
+    _hlPersonTimer = setTimeout(() => {
+      if (highlightedPersonnelId.value === m.item.id) highlightedPersonnelId.value = null
+    }, 3000)
   }
 }
 
@@ -1198,7 +1426,8 @@ function onSpiderMemberClick(m) {
 const pulsedClusterId = ref(null)
 let _pulsedClusterTimer = null
 function triggerClusterPulse(itemId, kind) {
-  const map = kind === 'person' ? _personCluster.itemClusterMap.value : _devCluster.itemClusterMap.value
+  // 人员用 personDisplayClusterMap (含强制重合层); 设备仍用 composable map
+  const map = kind === 'person' ? personDisplayClusterMap.value : _devCluster.itemClusterMap.value
   const cid = map.get(itemId)
   if (!cid) return false
   pulsedClusterId.value = cid
@@ -1208,18 +1437,6 @@ function triggerClusterPulse(itemId, kind) {
   return true
 }
 let _hlPersonTimer = null
-async function loadFloorPersons() {
-  const f = currentFloor.value
-  if (!f?.id) { floorPersons.value = []; return }
-  try {
-    const resp = await api.get(`/api/personnel?page_size=1000`)
-    const all = resp?.items || (Array.isArray(resp) ? resp : [])
-    floorPersons.value = all.filter(p => p.floor_id === f.id)
-  } catch (e) {
-    console.warn('[Indoor] loadFloorPersons error', e)
-    floorPersons.value = []
-  }
-}
 function personDeviceCode(p) {
   if (Array.isArray(p.active_devs) && p.active_devs.length) {
     const d = p.active_devs[0]
@@ -1251,13 +1468,48 @@ function _setDevTip(d, x, y) {
   }
 }
 function _setPersonTip(p, x, y) {
+  const f = currentFloor.value
+  const floorLabel = f ? (f.name || (f.floor_num != null ? `${f.floor_num}F` : null)) : null
+  let beaconLabel = null
+  if (p.nearest_beacon_id != null) {
+    const b = floorDevices.value.find(d => d.id === p.nearest_beacon_id)
+    beaconLabel = `信标 ${b?.name || ('#' + p.nearest_beacon_id)}`
+  }
   hoverTip.value = {
     kind: 'person', status: 'person',
     title: p.name || '人员',
     lines: [
-      p.department_name || '未分组',
+      [p.department_name || '未分组', p.title].filter(Boolean).join(' · '),
       personDeviceCode(p) ? `对讲机 ${personDeviceCode(p)}` : null,
+      floorLabel,
+      beaconLabel,
+      p.is_stale ? '位置可能已失联' : null,
     ].filter(Boolean),
+    x, y,
+  }
+}
+// 2026-06-02 MULTI_PERSON_BEACON: 人员聚合 bubble hover → 标题 "N 人 @ <信标/楼层>" + 成员名(带部门/职务)
+function _setPersonClusterTip(cluster, x, y) {
+  if (!cluster) return
+  const items = cluster.items || []
+  const f = currentFloor.value
+  const floorLabel = f ? (f.name || (f.floor_num != null ? `${f.floor_num}F` : '本层')) : '本层'
+  // 锚点描述: 重合聚合优先信标名, 否则楼层
+  let anchor = floorLabel
+  const p0 = items[0]
+  if (cluster._colocated && p0 && p0.nearest_beacon_id != null) {
+    const b = floorDevices.value.find(d => d.id === p0.nearest_beacon_id)
+    anchor = `信标 ${b?.name || ('#' + p0.nearest_beacon_id)}`
+  }
+  const lines = items.slice(0, 12).map(p => {
+    const sub = [p.department_name, p.title].filter(Boolean).join(' · ')
+    return sub ? `${p.name || '未命名'} · ${sub}` : (p.name || '未命名')
+  })
+  if (items.length > 12) lines.push(`… 共 ${items.length} 人`)
+  hoverTip.value = {
+    kind: 'person', status: 'person',
+    title: `${cluster.count ?? items.length} 人 @ ${anchor}`,
+    lines,
     x, y,
   }
 }
@@ -1298,10 +1550,14 @@ function onFloorHover(e) {
 function _resolveHover(x, y) {
   const best = _hitTest('[data-htip]', x, y)
   if (!best) { hideTip(); return }
-  const [kind, idStr] = (best.getAttribute('data-htip') || '').split(':')
+  const raw = best.getAttribute('data-htip') || ''
+  const ci = raw.indexOf(':')                 // 只按首个冒号切, idStr 可含冒号 (聚合 id)
+  const kind = ci >= 0 ? raw.slice(0, ci) : raw
+  const idStr = ci >= 0 ? raw.slice(ci + 1) : ''
   const id = Number(idStr)
   if (kind === 'dev') { const o = floorDevices.value.find(v => v.id === id); if (o) _setDevTip(o, x, y) }
   else if (kind === 'person') { const o = floorPersons.value.find(v => v.id === id); if (o) _setPersonTip(o, x, y) }
+  else if (kind === 'pcluster') { const c = personClusterById.value.get(idStr); if (c) _setPersonClusterTip(c, x, y); else hideTip() }
   else if (kind === 'lm') { const o = floorLandmarks.value.find(v => v.id === id); if (o) _setLandmarkTip(o, x, y) }
 }
 // 委托式点击: 3D 下跨层角标 / 设备帽 原生点击不可靠 → 用 gBCR 反查 (2D 时原生 @click.stop 已消费, 不会重复)
@@ -1535,10 +1791,57 @@ async function jumpToCrossFloor(item) {
 }
 
 // T4B_DEVICES_LAYER: 楼层切换时拉得 floor 图内设备
+//   floorPersons 现为 computed (元数据 × 实时位置 × 楼层), 不再随楼层手动重置; 仅人员元数据按需刷新.
 watch(() => currentFloor.value?.id, (id) => {
-  if (id) { loadFloorDevices(); loadFloorPersons(); loadCrossFloorDevices(); loadFloorLandmarks() }
-  else { floorDevices.value = []; floorPersons.value = []; crossFloorMap.value = {}; floorLandmarks.value = [] }
+  if (id) { loadFloorDevices(); loadPersonnelMeta(); loadCrossFloorDevices(); loadFloorLandmarks() }
+  else { floorDevices.value = []; crossFloorMap.value = {}; floorLandmarks.value = [] }
 })
+
+// 2026-06-02 LIVE_SSE: hover 防呆 — 当 floorPersons 成员变化 (有人进/出本楼层) 时, 若不靠鼠标移动,
+//   原 hoverTip 可能指向已离开的人 / 已占用或刚空出的信标, 直接清掉避免 stale.
+watch(() => floorPersons.value.map(p => p.id).join(','), () => { hideTip() })
+
+// ===== SSE 接入 (与 RealtimePositioning 同一 service, 实时驱动 livePosByDevice) =====
+let _sseHandle = null
+async function startLiveStream() {
+  const pid = projectId.value
+  if (!pid) return
+  // 先用 snapshot 一次性 seed (避免首帧空)
+  try {
+    const snap = await positionsService.getSnapshot(pid)
+    for (const it of (snap?.items || [])) _ingestLiveItem(it)
+  } catch (e) {
+    console.warn('[Indoor] positions snapshot failed', e)
+  }
+  // 再开 SSE 持续合并
+  try {
+    _sseHandle = positionsService.streamPositions(pid, {
+      onUpdate: ({ items }) => {
+        for (const it of (items || [])) _ingestLiveItem(it)
+      },
+      onLost: ({ device_id, last_known }) => {
+        // 标记失联: 保留最后位置但 is_stale=true (若有室内位置), 否则移除
+        const li = last_known && last_known.indoor
+        if (li && last_known.mode === 'indoor' && li.floor_id != null) {
+          livePosByDevice[device_id] = {
+            area_id: li.area_id ?? null,
+            floor_id: li.floor_id,
+            indoor_pos_x: li.x ?? null,
+            indoor_pos_y: li.y ?? null,
+            nearest_beacon_id: li.nearest_beacon_id ?? null,
+            mode: 'indoor',
+            is_stale: true,
+          }
+        } else if (livePosByDevice[device_id]) {
+          delete livePosByDevice[device_id]
+        }
+      },
+      onError: () => { /* EventSource 自动重连, 不额外处理 */ },
+    })
+  } catch (e) {
+    console.warn('[Indoor] streamPositions failed', e)
+  }
+}
 onMounted(() => {
   document.title = '室内楼层模式 — NETFLEX'
   // P3: 全局 mousemove/mouseup 保证拖拽不闠黑; wheel 挂在 centerEl，同步禁默
@@ -1555,13 +1858,21 @@ onMounted(() => {
   // T6_FLOOR_BADGES: 拉楼层角标 + 30s polling
   loadFloorBadges()
   _badgeTimer = setInterval(loadFloorBadges, 30000)
+  // 2026-06-02 LIVE_SSE: 人员元数据先拉一次, 位置由 SSE 实时驱动 (替代原 5s 轮询)
+  loadPersonnelMeta()
+  startLiveStream()
   window.addEventListener('keydown', onKey)
+})
+// projectId 异步就绪后再开流 (内嵌时 props.projectId 可能稍晚到)
+watch(projectId, (pid, old) => {
+  if (pid && !_sseHandle) startLiveStream()
 })
 // 5.13: 项目切换时同步重新加载聚合配置
 watch(projectId, (pid) => { clusterStore.load(pid) })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   if (_badgeTimer) clearInterval(_badgeTimer)
+  if (_sseHandle) { try { _sseHandle.close() } catch (_) {} _sseHandle = null }
   document.removeEventListener('mousemove', onMouseMoveGlobal)
   document.removeEventListener('mouseup', onMouseUpGlobal)
   if (_wheelTarget) { _wheelTarget.removeEventListener('wheel', onWheel); _wheelTarget = null }
@@ -2441,6 +2752,34 @@ onUnmounted(() => {
   background: rgba(245,158,11,0.95);
   box-shadow: 0 3px 12px rgba(0,0,0,0.5), 0 0 8px rgba(245,158,11,0.55);
 }
+/* 2026-06-02 MULTI_PERSON_BEACON: spider 人员成员 — 头像填满圆 + 缺省首字 glyph + 圆下姓名标 */
+.spider-member.spider-person .spider-inner {
+  overflow: hidden;
+  padding: 0;
+}
+.spider-person-avatar {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+.spider-person-glyph {
+  font-weight: 700; font-size: 14px; color: #fff;
+}
+.spider-person-name {
+  position: absolute;
+  left: 0; top: 24px;          /* 圆 (38px, 锚点居中 → 下沿约 +19px) 之下 */
+  transform: translateX(-50%);
+  font-size: 10px; line-height: 1.3;
+  color: #7c5b00;
+  background: rgba(255, 251, 235, 0.94);
+  padding: 1px 6px; border-radius: 6px;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(8, 15, 40, 0.22);
+  max-width: 96px; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: auto;
+  z-index: 6;
+}
 .spider-member:hover .spider-inner {
   filter: brightness(1.15);
 }
@@ -2518,6 +2857,34 @@ onUnmounted(() => {
 .mk-online  { --mk-color: #06b6d4; }
 .mk-person  { --mk-color: #fcd34d; }
 .mk-offline { --mk-color: var(--lmg-text-muted); }
+/* 2026-06-02 OCCUPIED_BEACON: 占用信标的人员 marker — 圆形头像 + 姓名标签 */
+.dev-pin-cap-person {
+  border-radius: 50%;
+  width: 30px; height: 30px;
+  overflow: hidden;
+  padding: 0;
+}
+.person-avatar {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
+.person-name-label {
+  position: absolute;
+  left: 50%; bottom: 96px;     /* 帽 (bottom:62px) + 头像高度 之上 */
+  transform: translateX(-50%);
+  font-size: 10px; line-height: 1.4;
+  color: #7c5b00;
+  background: rgba(255, 251, 235, 0.92);
+  padding: 0 5px; border-radius: 6px;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(8, 15, 40, 0.18);
+  max-width: 88px; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: auto;
+  z-index: 4;
+}
+.dev-marker.is-stale .dev-pin-cap-person { opacity: 0.55; filter: grayscale(0.5); }
 .mk-alarm   { --mk-color: #ef4444; }
 .mk-alarm .dev-pin-cap {
   animation: alarm-cap-blink 1s ease-in-out infinite;

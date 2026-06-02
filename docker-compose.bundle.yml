@@ -33,5 +33,18 @@ services:
     volumes:
       - ./uploads:/app/uploads
 
+  # 位置服务中台 Spec A — Mock 定位 publisher (开发/演示用, 生产默认不启)
+  # 启动: make mock-up (需 MOCK_INGEST_TOKEN env)
+  # 不写 depends_on: [app] — 避免在 dev 模式下重建/翻转正在运行的 app 容器;
+  # 共享 compose 默认网络 (netflex_default), http://app:5001 可解析.
+  mock-position-publisher:
+    profiles: ["mock"]
+    build: ./scripts/mock_position
+    container_name: mock-position-publisher
+    environment:
+      - DATABASE_URL=postgresql://netflex:netflex_dev_pw@db:5432/netflex
+      - PUBLISH_INTERVAL_MS=1000
+    restart: unless-stopped
+
 volumes:
   netflex-pgdata:

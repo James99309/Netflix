@@ -27,6 +27,11 @@ def create_app():
     # G-027 (2026-05-19): 健康度调度 (文件锁限制 single-instance, 多 worker 时只一个跑)
     _maybe_start_scheduler(app)
 
+    # S3-2 (位置中台 Spec A): 1Hz position_broadcaster daemon.
+    # ensure_started 幂等 (线程 alive → no-op), Flask reloader 多次 create_app 不双起。
+    from app.positioning.broadcaster.position_broadcaster import get_position_broadcaster
+    get_position_broadcaster().ensure_started(app)
+
     return app
 
 
@@ -2240,6 +2245,185 @@ def _auto_migrate():
     """))
     db.session.commit()
     print('[migrate] RTP-PL S2 T1: favorites table ready')
+
+    # === 定位中台 Spec A (LOC-A): devices.positioning_capability ===
+    try:
+        db.session.execute(text(
+            "ALTER TABLE devices ADD COLUMN IF NOT EXISTS positioning_capability VARCHAR(32)"))
+        db.session.execute(text(
+            "COMMENT ON COLUMN devices.positioning_capability IS "
+            "'定位能力声明 (规格属性). 取值: single_beacon/multi_beacon_rssi/gps/fusion/static/NULL'"))
+        # 回填 (幂等: 仅填 NULL, 不覆盖人工已配)
+        db.session.execute(text(
+            "UPDATE devices SET positioning_capability='static' "
+            "WHERE device_type IN ('信标','天线') AND positioning_capability IS NULL"))
+        db.session.execute(text(
+            "UPDATE devices SET positioning_capability='single_beacon' "
+            "WHERE device_type='对讲机' AND positioning_capability IS NULL"))
+        db.session.commit()
+        print('[migrate] LOC-A positioning_capability added + backfilled')
+    except Exception as e:
+        db.session.rollback()
+        print(f'[migrate] LOC-A positioning_capability skipped: {e}')
+
+    # === LOC-A: device_position_current (UPSERT 快照) ===
+    try:
+        db.session.execute(text("""
+            CREATE TABLE IF NOT EXISTS device_position_current (
+                device_id          INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+                project_id         INTEGER,
+                ts                 TIMESTAMPTZ NOT NULL,
+                mode               VARCHAR(16) NOT NULL,
+                source             VARCHAR(64) NOT NULL,
+                accuracy_m         REAL,
+                lng                DOUBLE PRECISION,
+                lat                DOUBLE PRECISION,
+                area_id            INTEGER REFERENCES areas(id) ON DELETE SET NULL,
+                floor_id           INTEGER REFERENCES floors(id) ON DELETE SET NULL,
+                indoor_x           REAL,
+                indoor_y           REAL,
+                nearest_beacon_id  INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+                algo_metadata      JSONB,
+                last_update_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+                is_stale           BOOLEAN NOT NULL DEFAULT false
+            )
+        """))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_dpc_project_area ON device_position_current (project_id, area_id)"))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_dpc_project_floor ON device_position_current (project_id, floor_id)"))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_dpc_project_mode ON device_position_current (project_id, mode)"))
+        db.session.commit()
+        print('[migrate] LOC-A device_position_current ready')
+    except Exception as e:
+        db.session.rollback()
+        print(f'[migrate] LOC-A device_position_current skipped: {e}')
+
+    # === LOC-A: device_positions_ts (Timescale hypertable) ===
+    try:
+        db.session.execute(text("""
+            CREATE TABLE IF NOT EXISTS device_positions_ts (
+                ts                 TIMESTAMPTZ NOT NULL,
+                device_id          INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+                project_id         INTEGER,
+                mode               VARCHAR(16) NOT NULL,
+                source             VARCHAR(64) NOT NULL,
+                accuracy_m         REAL,
+                lng                DOUBLE PRECISION,
+                lat                DOUBLE PRECISION,
+                area_id            INTEGER REFERENCES areas(id) ON DELETE SET NULL,
+                floor_id           INTEGER REFERENCES floors(id) ON DELETE SET NULL,
+                indoor_x           REAL,
+                indoor_y           REAL,
+                nearest_beacon_id  INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+                algo_metadata      JSONB
+            )
+        """))
+        db.session.execute(text(
+            "SELECT create_hypertable('device_positions_ts', 'ts', "
+            "chunk_time_interval => INTERVAL '1 day', if_not_exists => TRUE)"))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_dpts_device_ts ON device_positions_ts (device_id, ts DESC)"))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_dpts_project_ts ON device_positions_ts (project_id, ts DESC)"))
+        try:
+            db.session.execute(text("SELECT add_retention_policy('device_positions_ts', INTERVAL '90 days')"))
+        except Exception:
+            pass    # already exists
+        db.session.commit()
+        print('[migrate] LOC-A device_positions_ts hypertable ready')
+    except Exception as e:
+        db.session.rollback()
+        print(f'[migrate] LOC-A device_positions_ts skipped: {e}')
+
+    # === LOC-A: location_rules / location_calibrations / floor_zones ===
+    try:
+        db.session.execute(text("""
+            CREATE TABLE IF NOT EXISTS location_rules (
+                id           SERIAL PRIMARY KEY,
+                scope        VARCHAR(32) NOT NULL,
+                key          VARCHAR(64),
+                name         VARCHAR(128),
+                parameters   JSONB NOT NULL,
+                is_active    BOOLEAN NOT NULL DEFAULT true,
+                updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_by   INTEGER REFERENCES users(id) ON DELETE SET NULL
+            )
+        """))
+        # 部分唯一索引: 仅 active 行唯一 (允许 soft-deleted 同 scope/key 历史行)
+        db.session.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_location_rules_scope_key "
+            "ON location_rules (scope, key) WHERE is_active"))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_location_rules_scope ON location_rules (scope)"))
+
+        db.session.execute(text("""
+            CREATE TABLE IF NOT EXISTS location_calibrations (
+                id           SERIAL PRIMARY KEY,
+                floor_id     INTEGER NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+                x_m          REAL NOT NULL,
+                y_m          REAL NOT NULL,
+                rssi_vector  JSONB NOT NULL,
+                sampled_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+                sampled_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                status       VARCHAR(16) NOT NULL DEFAULT 'active',
+                notes        TEXT
+            )
+        """))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_lc_floor_xy ON location_calibrations (floor_id, x_m, y_m)"))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_lc_floor_status ON location_calibrations (floor_id, status)"))
+
+        db.session.execute(text("""
+            CREATE TABLE IF NOT EXISTS floor_zones (
+                id           SERIAL PRIMARY KEY,
+                floor_id     INTEGER NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+                name         VARCHAR(128),
+                polygon      JSONB NOT NULL,
+                scene_key    VARCHAR(64) NOT NULL,
+                override_n   REAL,
+                created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_fz_floor ON floor_zones (floor_id)"))
+        db.session.commit()
+        print('[migrate] LOC-A location_rules/calibrations/zones ready')
+    except Exception as e:
+        db.session.rollback()
+        print(f'[migrate] LOC-A config tables skipped: {e}')
+
+    # === LOC-A: location_rules 默认种子 (幂等) ===
+    try:
+        import json
+        from app.positioning.engine.rules.defaults import (
+            GLOBAL_PARAMS_DEFAULTS, SCENE_DEFAULTS, WALL_DEFAULTS,
+            BEACON_DEFAULTS, COVERAGE_THRESHOLDS_DEFAULT, KPI_PARAMS_DEFAULTS,
+        )
+
+        def _seed_singleton(scope, name, params):
+            db.session.execute(text("""
+                INSERT INTO location_rules (scope, key, name, parameters, is_active, updated_at)
+                SELECT :scope, 'singleton', :name, CAST(:params AS JSONB), true, now()
+                WHERE NOT EXISTS (SELECT 1 FROM location_rules WHERE scope=:scope AND key='singleton')
+            """), {'scope': scope, 'name': name, 'params': json.dumps(params)})
+
+        def _seed_list_item(scope, key, name, params):
+            db.session.execute(text("""
+                INSERT INTO location_rules (scope, key, name, parameters, is_active, updated_at)
+                SELECT :scope, :key, :name, CAST(:params AS JSONB), true, now()
+                WHERE NOT EXISTS (SELECT 1 FROM location_rules WHERE scope=:scope AND key=:key AND is_active)
+            """), {'scope': scope, 'key': key, 'name': name, 'params': json.dumps(params)})
+
+        _seed_singleton('global', '全局参数', GLOBAL_PARAMS_DEFAULTS)
+        for s in SCENE_DEFAULTS:
+            _seed_list_item('scene', s['key'], s['name'],
+                            {'name': s['name'], 'n': s['n'], 'description': s['description']})
+        for w in WALL_DEFAULTS:
+            _seed_list_item('wall', w['key'], w['name'],
+                            {'name': w['name'], 'extra_db': w['extra_db'], 'color': w['color']})
+        for b in BEACON_DEFAULTS:
+            _seed_list_item('beacon_default', b['key'], b['name'], b['parameters'])
+        _seed_singleton('coverage', '覆盖判定阈值', COVERAGE_THRESHOLDS_DEFAULT)
+        _seed_singleton('kpi', '业务 KPI', KPI_PARAMS_DEFAULTS)
+        db.session.commit()
+        print('[migrate] LOC-A location_rules seeds inserted')
+    except Exception as e:
+        db.session.rollback()
+        print(f'[migrate] LOC-A location_rules seeds skipped: {e}')
 
 
 # ──────────────────────────────────────────────────────────────────────────

@@ -118,6 +118,7 @@ class Device(db.Model):
     repeater_id = db.Column(db.Integer)                    # 信道机 Repeater ID, 项目内唯一 (1~65535)
     # Sprint 2.4: 位置归属互斥 (indoor/outdoor) — 取代 calibration_status 派生
     location_mode = db.Column(db.String(10))                # 'indoor' | 'outdoor' | NULL                          # iBeacon/BLE UUID (8-4-4-4-12 hex)
+    positioning_capability = db.Column(db.String(32), nullable=True)  # LOC-A 定位能力: static/single_beacon/... (DB 列已存在, 补 ORM 声明)
     remark = db.Column(db.String(255))                     # LEGACY
     tag = db.Column(db.String(255))                        # LEGACY
     sort_order = db.Column(db.Integer, default=50)         # LEGACY rename: old `order` is PG reserved word
