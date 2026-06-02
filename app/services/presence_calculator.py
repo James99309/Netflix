@@ -15,6 +15,27 @@ from app.models import Personnel, Device, DeviceBinding, Area
 from app.utils.geo import point_in_polygon
 
 
+def _positionable_personnel(project_id: int) -> List[Personnel]:
+    """项目内**可定位**人员 = 至少有 1 条 active binding (unbound_at IS NULL) 的人员.
+
+    定位分布只统计这类人 (与实时定位人员列表 derivePersonRows 口径一致):
+    无任何设备绑定的人员永远无法定位, 计入"离线"会虚高离线数 (本模块 source of truth).
+    单子查询取 personnel_id 集合, 避免 N+1.
+    """
+    bound_pids = (
+        db.session.query(DeviceBinding.personnel_id)
+        .filter(DeviceBinding.unbound_at.is_(None))
+        .filter(DeviceBinding.personnel_id.isnot(None))
+        .distinct()
+    )
+    return (
+        Personnel.query
+        .filter(Personnel.project_id == project_id)
+        .filter(Personnel.id.in_(bound_pids))
+        .all()
+    )
+
+
 def _primary_device_id(personnel: Personnel) -> Optional[int]:
     """返回人员第一个 active binding 的 device_id, 无则 None."""
     b = DeviceBinding.query.filter_by(
@@ -79,7 +100,7 @@ def compute_area_online_counts(project_id: int) -> Dict[Optional[int], int]:
     返回: { area_id_or_None: count }. 离线人员 / 无 binding 不计入任何 key.
     """
     areas = Area.query.filter_by(project_id=project_id).all()
-    persons = Personnel.query.filter_by(project_id=project_id).all()
+    persons = _positionable_personnel(project_id)
     counts: Dict[Optional[int], int] = defaultdict(int)
     for p in persons:
         if not is_personnel_online(p):
@@ -99,7 +120,7 @@ def compute_project_presence(project_id: int) -> dict:
         'areas_meta': [ {'area_id': ..., 'area_name': ..., 'sort_order': ...}, ... ]  # 含 {area_id: None, ...} 室外
       }
     """
-    persons = Personnel.query.filter_by(project_id=project_id).all()
+    persons = _positionable_personnel(project_id)
     online = sum(1 for p in persons if is_personnel_online(p))
     offline = len(persons) - online
     counts = compute_area_online_counts(project_id)

@@ -203,7 +203,7 @@
                      2026-06-02: 占用信标的人员显示头像 + 姓名 (头像走 p.avatar, 缺省回退首字 glyph) -->
                 <div v-for="p in shownPersonSingles" :key="`p${p.id}`"
                      class="dev-marker mk-person"
-                     :class="{ highlighted: p.id === highlightedPersonnelId, 'is-stale': p.is_stale }"
+                     :class="{ highlighted: p.id === highlightedPersonnelId, 'is-stale': p.is_stale, 'is-tracking-focus': isPersonFocused(p) }"
                      :style="personMarkerStyle(p)"
                      :data-device-id="p.bound_device_id || ''">
                   <div class="dev-pin-stem" :style="capBillboard">
@@ -236,6 +236,7 @@
                      :class="{
                        'cluster-expanded': expandedCluster && expandedCluster.id === c.id,
                        'cluster-pulse': pulsedClusterId === c.id,
+                       'has-tracking-focus': clusterHasFocus(c),
                      }"
                      :style="posStyle(c.cx, c.cy)"
                      :title="`聚合 ${c.count} 个人员 — 悬停看名单 · 点击展开`"
@@ -269,7 +270,10 @@
                        2026-06-02: 人员成员显示头像(缺省回退首字) + 姓名标签, 且 data-htip 接 hover 弹人员详情 -->
                   <div v-for="(m, mi) in spiderfyMembers" :key="`sm-${mi}`"
                        class="spider-member"
-                       :class="m.kind === 'person' ? 'spider-person' : `spider-dev mk-${devKind(m.item)}`"
+                       :class="[
+                         m.kind === 'person' ? 'spider-person' : `spider-dev mk-${devKind(m.item)}`,
+                         { 'is-tracking-focus': m.kind === 'person' && isPersonFocused(m.item) },
+                       ]"
                        :style="posStyle(expandedCluster.cx + m.dx, expandedCluster.cy + m.dy)"
                        :title="m.item.name || m.item.device_type || ''"
                        @click.stop="onSpiderMemberClick(m)"
@@ -593,6 +597,9 @@ const props = defineProps({
   initialAreaId: { type: Number, default: null },
   initialFloorId: { type: Number, default: null },
   focusDeviceId: { type: Number, default: null },
+  // 2026-06-02: 当前"激活聚焦"对象展开的设备 id 数组 (实时定位跟踪卡片点击聚焦 → tracking.focusDeviceIds).
+  //   驱动: 被聚焦人员 marker 持久波纹 ("跟踪中") + 跨楼层自动跟随. 与上面单值 focusDeviceId (URL 反查) 解耦.
+  focusDeviceIds: { type: Array, default: () => [] },
   embedded: { type: Boolean, default: false },  // true 时 exit emit 而非 router.push
   // Sprint 2.6 (2026-05-28): 浮窗模式 — 实时定位入口默认 true, 把三栏布局重排为左右浮窗叠在中央楼层图之上
   floatingLayout: { type: Boolean, default: false },
@@ -1142,6 +1149,39 @@ function _ingestLiveItem(it) {
     if (livePosByDevice[it.device_id]) delete livePosByDevice[it.device_id]
   }
 }
+
+// 2026-06-02: 聚焦跟踪 — 实时定位跟踪卡片点击聚焦的对象 (props.focusDeviceIds).
+//   驱动: 被聚焦人员 marker 持久波纹 ("跟踪中") + 跨楼层自动跟随.
+const focusDeviceIdSet = computed(() => new Set(props.focusDeviceIds || []))
+function isPersonFocused(p) {
+  return !!(p && p.bound_device_id != null && focusDeviceIdSet.value.has(p.bound_device_id))
+}
+function clusterHasFocus(c) {
+  return !!(c && Array.isArray(c.items) && c.items.some(isPersonFocused))
+}
+// 聚焦对象的实时楼层 (取首个有室内位置的聚焦设备) — 用于跨楼层跟随
+const focusedLiveTarget = computed(() => {
+  for (const id of (props.focusDeviceIds || [])) {
+    const lp = livePosByDevice[id]
+    if (lp && lp.floor_id != null) return { area_id: lp.area_id ?? null, floor_id: lp.floor_id }
+  }
+  return null
+})
+// 聚焦对象换楼层/区域 → 室内自动切到其所在楼层 ("人走哪里页面跟到哪里"; 楼内移动由 floorPersons computed 平移)
+watch(() => {
+  const t = focusedLiveTarget.value
+  return t ? `${t.area_id}:${t.floor_id}` : null
+}, () => {
+  const t = focusedLiveTarget.value
+  if (!t || currentFloor.value?.id === t.floor_id) return
+  let area = currentArea.value
+  if (t.area_id && area?.id !== t.area_id) {
+    const a = areas.value.find(x => x.id === t.area_id)
+    if (a) { currentArea.value = a; area = a }
+  }
+  const floor = (area?.floors || []).find(f => f.id === t.floor_id)
+  if (floor) selectFloor(floor)
+})
 
 // 已拉取的人员元数据是否就绪 (用于初始 fallback 判定)
 let _personnelMetaLoaded = false
@@ -2857,6 +2897,44 @@ onUnmounted(() => {
 .mk-online  { --mk-color: #06b6d4; }
 .mk-person  { --mk-color: #fcd34d; }
 .mk-offline { --mk-color: var(--lmg-text-muted); }
+
+/* 2026-06-02: 聚焦跟踪人员 — 持久波浪纹 (地面锚点 cyan 扩散环) + cap cyan 高亮 + "跟踪中"角标.
+   与户外 rt-marker--primary "跟踪中"呼吸环主题色一致 (cyan #06b6d4). 响应式: 取消聚焦自动消失. */
+.mk-person.is-tracking-focus { z-index: 50; }
+.mk-person.is-tracking-focus .dev-pin-glow {
+  width: 30px; height: 15px;
+  background: radial-gradient(ellipse, rgba(6,182,212,0.85) 0%, transparent 70%);
+  animation: person-track-ripple 1.3s ease-out infinite;
+}
+@keyframes person-track-ripple {
+  0%   { transform: translateX(-50%) scale(0.6); opacity: 1; }
+  100% { transform: translateX(-50%) scale(2.8); opacity: 0; }
+}
+.mk-person.is-tracking-focus .dev-pin-cap-person {
+  border-color: #06b6d4;
+  box-shadow: 0 6px 16px rgba(8,15,40,0.18), 0 0 16px rgba(6,182,212,0.9);
+}
+.mk-person.is-tracking-focus .dev-pin-stem::after {
+  content: '跟踪中';
+  position: absolute;
+  left: 50%; bottom: 44px;          /* 帽 (62px) 之下、线身上, 不压姓名标签 (96px) */
+  transform: translateX(-50%);
+  background: #06b6d4; color: #fff;
+  font-size: 9px; line-height: 1; padding: 2px 5px;
+  border-radius: 6px; white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+  z-index: 4;
+}
+/* 聚合 bubble / spider 成员里有被聚焦的人 → cyan 描边 */
+.cluster-bubble.cluster-person.has-tracking-focus {
+  outline: 2px solid #06b6d4; outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(6,182,212,0.25);
+}
+.spider-member.spider-person.is-tracking-focus .spider-inner {
+  outline: 2px solid #06b6d4; outline-offset: 2px;
+  box-shadow: 0 3px 12px rgba(0,0,0,0.4), 0 0 12px rgba(6,182,212,0.9);
+}
+
 /* 2026-06-02 OCCUPIED_BEACON: 占用信标的人员 marker — 圆形头像 + 姓名标签 */
 .dev-pin-cap-person {
   border-radius: 50%;

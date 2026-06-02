@@ -41,6 +41,7 @@
           :project-id="projectId"
           :initial-area-id="selectedAreaId"
           :initial-floor-id="currentFloorId"
+          :focus-device-ids="tracking.focusDeviceIds"
           :embedded="true"
           :floating-layout="true"
           :personnel-list-collapsed="plpCollapsed"
@@ -62,10 +63,9 @@
           @request-exit-indoor="onRequestExitIndoor"
         />
 
-        <!-- 浮窗 6: 跟踪芯片条 — outdoor 才显示.
+        <!-- 浮窗 6: 跟踪芯片条 — outdoor / indoor 都显示 (2026-06-02: 室内补齐, 方便室内操作跟踪).
              chips=卡片显示成员(可被隐藏的子集), allChips=跟踪集合全量(下拉用) -->
         <TrackingChipBar
-          v-if="mode === 'outdoor'"
           :chips="visibleChips"
           :all-chips="trackedChips"
           :hidden-keys="cardHiddenKeys"
@@ -841,11 +841,17 @@ function onUntrack(id) { tracking.untrack(id) }
 // 点 chip 主体 → toggle 聚焦.
 //   新聚焦/切换: 关旧拖尾 + 居中一次 + 种下该对象拖尾 + 波形环一次 (marker 聚焦环由 focusKey watch 刷).
 //   再点同一个: 取消聚焦 (拖尾由 focusKey watch 清).
-function onChipFocus(key) {
+async function onChipFocus(key) {
   const nowFocus = tracking.toggleFocus(key)   // true=已聚焦, false=已取消
   if (!nowFocus) return
-  _centerOnFocus()                              // 居中一次
-  _pulseHalo(tracking.focusDeviceIds)           // 波形环一次
+  // 2026-06-02: 聚焦 = 把页面切到对象所在位置.
+  //   复用 locateEntity: 室内对象 → 进区域+楼层 (cinematic) + halo; 室外对象 → halo (不强制 pan).
+  //   室内的持久波纹 + 跨楼层跟随由 IndoorViewEmbedded 读 :focus-device-ids 接管.
+  await locateEntity(key)
+  if (mode.value === 'outdoor') {
+    _centerOnFocus()                            // 室外额外居中一次
+    _pulseHalo(tracking.focusDeviceIds)         // 室外波形环一次 (室内 marker 由 indoor 持久波纹处理)
+  }
 }
 
 // 卡片"取消"按钮: 从卡片隐藏 + 若正被聚焦则关闭地图跟踪 (清聚焦 → 拖尾/光环由 focusKey watch 清).
