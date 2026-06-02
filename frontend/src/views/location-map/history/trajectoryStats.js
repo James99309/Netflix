@@ -176,28 +176,44 @@ export function computeAreaDwellTop(points) {
 export function computeAreaFloorDwell(points) {
   if (!points?.length) return []
   const areas = new globalThis.Map()
+  const _touch = (acc, ts) => {
+    acc.start_ts = acc.start_ts == null ? ts : Math.min(acc.start_ts, ts)
+    acc.end_ts = acc.end_ts == null ? ts : Math.max(acc.end_ts, ts)
+  }
   for (let i = 0; i < points.length - 1; i++) {
     const p = points[i]
     if (p.mode !== 'indoor' || !p.indoor) continue
     const next = points[i + 1]
-    const dt = (new Date(next.ts).getTime() - new Date(p.ts).getTime()) / 1000
+    const ts = new Date(p.ts).getTime()
+    const dt = (new Date(next.ts).getTime() - ts) / 1000
     if (dt <= 0) continue
     const aid = p.indoor.area_id
     if (!areas.has(aid)) {
-      areas.set(aid, { area_id: aid, area_name: p.indoor.area_name || `区域 ${aid}`, duration_s: 0, _floors: new globalThis.Map() })
+      areas.set(aid, { area_id: aid, area_name: p.indoor.area_name || `区域 ${aid}`, duration_s: 0, start_ts: null, end_ts: null, _floors: new globalThis.Map() })
     }
     const a = areas.get(aid)
-    a.duration_s += dt
+    a.duration_s += dt; _touch(a, ts)
     const fid = p.indoor.floor_id
     if (!a._floors.has(fid)) {
-      a._floors.set(fid, { floor_id: fid, floor_label: p.indoor.floor_label || `F${fid}`, duration_s: 0 })
+      a._floors.set(fid, { floor_id: fid, floor_label: p.indoor.floor_label || `F${fid}`, duration_s: 0, start_ts: null, end_ts: null })
     }
-    a._floors.get(fid).duration_s += dt
+    const fl = a._floors.get(fid)
+    fl.duration_s += dt; _touch(fl, ts)
+  }
+  // 末点无 next 不进循环, 单独补 end_ts (保证结束时间不丢最后一帧)
+  const last = points[points.length - 1]
+  if (last?.mode === 'indoor' && last.indoor && areas.has(last.indoor.area_id)) {
+    const ts = new Date(last.ts).getTime()
+    _touch(areas.get(last.indoor.area_id), ts)
+    const fl = areas.get(last.indoor.area_id)._floors.get(last.indoor.floor_id)
+    if (fl) _touch(fl, ts)
   }
   return Array.from(areas.values())
     .map(a => ({
-      area_id: a.area_id, area_name: a.area_name, duration_s: a.duration_s,
-      floors: Array.from(a._floors.values()).sort((x, y) => y.duration_s - x.duration_s),
+      area_id: a.area_id, area_name: a.area_name, duration_s: a.duration_s, start_ts: a.start_ts, end_ts: a.end_ts,
+      floors: Array.from(a._floors.values())
+        .map(f => ({ floor_id: f.floor_id, floor_label: f.floor_label, duration_s: f.duration_s, start_ts: f.start_ts, end_ts: f.end_ts }))
+        .sort((x, y) => y.duration_s - x.duration_s),
     }))
     .sort((x, y) => y.duration_s - x.duration_s)
     .slice(0, 5)

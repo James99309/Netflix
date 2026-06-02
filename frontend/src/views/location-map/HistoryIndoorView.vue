@@ -174,6 +174,16 @@
                     <div class="dev-pin-glow"></div>
                   </div>
                 </template>
+                <!-- 2026-06-02: 主对象在本层的 进/出 点徽标 (轨迹起止点, 替代顶部 banner) -->
+                <div v-for="m in mainFloorTransitions" :key="'ft-' + m.kind"
+                     class="dev-marker ftrans" :style="_staticStyle(m.x, m.y)">
+                  <div class="dev-pin-stem" :style="capBillboard">
+                    <div class="ftrans-dot" :class="`ftrans--${m.kind}`"></div>
+                    <div class="ftrans-badge" :class="`ftrans--${m.kind}`">
+                      <span class="ftrans-arrow">{{ m.arrow }}</span><span class="ftrans-text">{{ m.text }}</span>
+                    </div>
+                  </div>
+                </div>
                 <!-- Sprint 2C: A4 停留点时长 label (HTML 层, 受 dwellLabelVisible 控制) -->
                 <!-- Vue 3 风格: v-if 外层 template, v-for 内层 div, 不在同一标签上同时用 -->
                 <template v-if="dwellLabelVisible && layers.stops">
@@ -189,23 +199,8 @@
           </div>
           <!-- 楼栋视图已上移为左侧常驻 spine (2026-06-02) -->
 
-          <!-- Sprint 2C: A1 跨楼层 ghost toast (左上角, 1.5s 渐隐) -->
-          <transition name="ghost-fade">
-            <div v-if="ghostToast" class="indoor-ghost-toast">
-              <div class="igt-dot" :style="{ background: ghostToast.color }"></div>
-              <span>从 {{ ghostToast.floorLabel }} (x={{ ghostToast.x.toFixed(0) }}, y={{ ghostToast.y.toFixed(0) }}) 切来</span>
-            </div>
-          </transition>
-
-          <!-- 2026-06-02: 楼层切换醒目 banner (上/下楼 + from→to, transient ~1.6s) -->
-          <transition name="floor-arrow">
-            <div v-if="floorArrow" class="floor-change-banner"
-                 :class="floorArrow.direction === 'up' ? 'is-up' : 'is-down'">
-              <span class="fcb-arrow">{{ floorArrow.direction === 'up' ? '↑' : '↓' }}</span>
-              <span class="fcb-text">{{ floorArrow.name }} {{ floorArrow.direction === 'up' ? '上楼' : '下楼' }}</span>
-              <span class="fcb-floors">{{ floorArrow.fromLabel }} → {{ floorArrow.toLabel }}</span>
-            </div>
-          </transition>
+          <!-- 2026-06-02: 主对象当前楼层进/出提示已移到轨迹起止点 (见 markers 层 .ftrans);
+               顶部仅保留"其它对象/其它楼层"的进出提示 -->
 
           <!-- 2026-06-02: 非主对象楼层切换提示 (视图不跟随) -->
           <transition-group name="ofm" tag="div" class="other-floor-msgs">
@@ -674,6 +669,60 @@ function _resolveHover(x, y) {
   if (kind === 'dev') { const o = floorDevices.value.find(v => (v.id ?? v.device_id) === id); if (o) _setDevTip(o, x, y) }
   else if (kind === 'lm') { const o = floorLandmarks.value.find(v => v.id === id); if (o) _setLandmarkTip(o, x, y) }
 }
+
+// 2026-06-02: 主对象在【当前视图楼层】的进/出点徽标 (轨迹起止点) — 替代顶部楼层切换 banner.
+//   仅当前楼层 + 主对象; 其它对象/其它楼层的进出信息仍走顶部 toast (otherFloorMsgs).
+function _floorNumOf(p) {
+  if (p?.mode !== 'indoor' || p.indoor?.floor_id == null) return null
+  return _floorById(p.indoor.floor_id)?.floor_num ?? null
+}
+function _floorLabelOf(p) {
+  if (p == null) return null
+  if (p.mode === 'indoor') return p.indoor?.floor_label || (p.indoor?.floor_id != null ? `层${p.indoor.floor_id}` : null)
+  if (p.mode === 'outdoor') return '室外'
+  return null
+}
+const mainFloorTransitions = computed(() => {
+  const f = currentFloor.value
+  if (!f?.scale) return []
+  const t = trackedAll.value.find(x => x.device_id === props.activeId) || trackedAll.value[0]
+  const pts = t?.points
+  if (!Array.isArray(pts) || !pts.length) return []
+  const curNum = f.floor_num
+  let firstIdx = -1, lastIdx = -1
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]
+    if (p.mode === 'indoor' && p.indoor?.floor_id === f.id) {
+      if (firstIdx < 0) firstIdx = i
+      lastIdx = i
+    }
+  }
+  if (firstIdx < 0) return []
+  const out = []
+  // 进入点 = 本层轨迹起点; 方向看前一个点的楼层 (从高层来=下到本层)
+  const before = firstIdx > 0 ? pts[firstIdx - 1] : null
+  const fromLabel = _floorLabelOf(before)
+  const fp = pts[firstIdx]
+  if (fromLabel) {
+    const fn = _floorNumOf(before)
+    const dir = fn == null ? 'flat' : (fn > curNum ? 'down' : 'up')
+    out.push({ kind: 'entry', x: fp.indoor.x, y: fp.indoor.y, arrow: dir === 'down' ? '↓' : dir === 'up' ? '↑' : '→', text: `自 ${fromLabel} 进入` })
+  } else {
+    out.push({ kind: 'entry', x: fp.indoor.x, y: fp.indoor.y, arrow: '◉', text: '轨迹起点' })
+  }
+  // 离开点 = 本层轨迹终点; 方向看后一个点的楼层
+  const after = lastIdx < pts.length - 1 ? pts[lastIdx + 1] : null
+  const toLabel = _floorLabelOf(after)
+  const lp = pts[lastIdx]
+  if (toLabel) {
+    const tn = _floorNumOf(after)
+    const dir = tn == null ? 'flat' : (tn > curNum ? 'up' : 'down')
+    out.push({ kind: 'exit', x: lp.indoor.x, y: lp.indoor.y, arrow: dir === 'up' ? '↑' : dir === 'down' ? '↓' : '→', text: `去 ${toLabel}` })
+  } else {
+    out.push({ kind: 'exit', x: lp.indoor.x, y: lp.indoor.y, arrow: '◉', text: '轨迹终点' })
+  }
+  return out
+})
 // T6_FLOOR_BADGES: 楼层设备数 + 告警数聚合
 const floorBadges = ref({})  // { floor_id: { device_count, alarm_count } }
 let _badgeTimer = null
@@ -1393,6 +1442,27 @@ onUnmounted(() => {
 .mk-offline { --mk-color: var(--lmg-text-muted, #94a3b8); }
 .mk-alarm   { --mk-color: #ef4444; }
 .mk-alarm .dev-pin-cap { animation: alarm-cap-blink 1s ease-in-out infinite; }
+/* 2026-06-02: 主对象本层 进/出 点徽标 (复用 dev-marker/stem billboard) */
+.ftrans { pointer-events: none; cursor: default; z-index: 4; }
+.ftrans-dot {
+  position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
+  width: 11px; height: 11px; border-radius: 50%; border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(8,15,40,0.30);
+}
+.ftrans-badge {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; color: #fff;
+  box-shadow: 0 3px 10px rgba(8,15,40,0.32);
+}
+.ftrans-badge .ftrans-arrow { font-size: 13px; font-weight: 800; line-height: 1; }
+.ftrans-badge::after {
+  content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+  border: 5px solid transparent; border-top-color: inherit;
+}
+.ftrans--entry { background: rgba(16,185,129,0.96); border-top-color: rgba(16,185,129,0.96); }
+.ftrans--exit  { background: rgba(244,63,94,0.96);  border-top-color: rgba(244,63,94,0.96); }
 @keyframes alarm-cap-blink {
   0%, 100% { box-shadow: 0 4px 12px rgba(0,0,0,.6), 0 0 14px #ef4444; }
   50%      { box-shadow: 0 4px 12px rgba(0,0,0,.6), 0 0 30px #ef4444, 0 0 10px #fca5a5; }

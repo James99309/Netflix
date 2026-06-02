@@ -21,9 +21,12 @@
     frame:prev / frame:next
 -->
 <template>
-  <div class="trajectory-player">
+  <div class="trajectory-player" :class="{ 'tp-collapsed': isCollapsed }"
+       @mouseenter="onPlayerEnter" @mouseleave="onPlayerLeave">
+    <!-- 正常态内容 (grid-rows 1fr↔0fr 平滑折叠) -->
+    <div class="tp-normal"><div class="tp-normal-inner">
     <!-- 顶部: 查询对象 chips + 退出回放 -->
-    <div class="tp-objects" v-if="tracks.length">
+    <div class="tp-objects" v-show="tracks.length">
       <div class="tp-obj-chips">
         <button
           v-for="t in tracks"
@@ -41,6 +44,10 @@
         <input type="checkbox" :checked="dwellLabelVisible"
                @change="$emit('update:dwellLabelVisible', $event.target.checked)" />
         <span>显示停留时长</span>
+      </label>
+      <label class="tp-dwell tp-autohide" title="开启后: 鼠标移开自动收起为紧凑条; 悬浮 3 秒展开">
+        <input type="checkbox" :checked="autoHide" @change="autoHide = $event.target.checked" />
+        <span>自动隐藏</span>
       </label>
       <button class="tp-exit" @click="$emit('exit')" title="退出回放, 重新选择" type="button">✕ 退出回放</button>
     </div>
@@ -93,6 +100,21 @@
             </template>
           </div>
         </div>
+        <!-- 2026-06-02: 共享时间刻度轴 (与 lane 同 gutter 对齐; 自身可点击/拖动 seek) -->
+        <div class="tp-axis-row">
+          <div class="tp-axis-spacer"></div>
+          <div class="tp-axis" ref="axisEl"
+               @mousedown="onAxisDown"
+               @mousemove="onAxisHover"
+               @mouseleave="onLaneLeave">
+            <div class="tp-axis-line"></div>
+            <div v-for="tk in axisTicks" :key="tk.key"
+                 class="tp-tick" :class="{ 'tp-tick--major': tk.major }"
+                 :style="{ left: tk.leftPct + '%' }">
+              <span v-if="tk.major" class="tp-tick-label">{{ tk.label }}</span>
+            </div>
+          </div>
+        </div>
         <!-- 共享播放头: 贯穿所有行 -->
         <div class="tp-playhead" :style="playheadStyle"></div>
         <!-- active 条 hover 时间提示 -->
@@ -100,6 +122,33 @@
              :style="{ left: `calc(${GUTTER_PX}px + (100% - ${GUTTER_PX}px) * ${hoverLeftPct / 100})` }">{{ fmtTime(hoverTs) }}</div>
       </div>
     </div>
+    </div></div><!-- /tp-normal-inner /tp-normal -->
+
+    <!-- 2026-06-02: 自动隐藏 紧凑条 (grid-rows 0fr↔1fr 平滑展开) -->
+    <div class="tp-compact-wrap"><div class="tp-compact-inner">
+    <div class="tp-compact" :title="'悬浮 3 秒展开完整播放器'">
+      <button class="tp-tbtn tp-tbtn--play tp-compact-play" type="button"
+              @click="$emit('update:playing', !playing)" :title="playing ? '暂停' : '播放'">
+        <span v-if="!playing">▶</span><span v-else>❚❚</span>
+      </button>
+      <div v-if="activeTrack" class="tp-compact-mid">
+        <span class="tp-compact-name" :title="activeTrack.name">
+          <span class="tp-compact-dot" :style="{ background: activeTrack.color }"></span>{{ activeTrack.name }}
+        </span>
+        <div class="tp-compact-lane" ref="compactLaneEl" @mousedown="onCompactDown">
+          <div class="tp-lane-bg"></div>
+          <div class="tp-lane-played" :style="{ width: progressPct + '%' }"></div>
+          <div v-for="seg in barsFor(activeTrack)" :key="'c' + seg.key" class="tp-lane-indoor"
+               :style="{ left: seg.leftPct + '%', width: seg.widthPct + '%' }"></div>
+          <div v-for="node in nodesFor(activeTrack)" :key="'cn' + node.key"
+               class="tp-cnode" :class="`tp-node--${node.type}`"
+               :style="{ left: node.leftPct + '%', color: activeTrack.color }">{{ node.glyph }}</div>
+          <div class="tp-compact-playhead" :style="{ left: progressPct + '%' }"></div>
+        </div>
+      </div>
+      <div class="tp-compact-time">{{ fmtTime(currentTs) }} <small>/ {{ fmtTime(endTs) }}</small></div>
+    </div>
+    </div></div><!-- /tp-compact-inner /tp-compact-wrap -->
   </div>
 </template>
 
@@ -125,6 +174,37 @@ const GUTTER_PX = 96  // 左侧设备 chip 固定宽度 (须与 CSS .tp-row-chip
 
 const hoverTs = ref(0)
 const hoverLeftPct = ref(0)
+
+// 2026-06-02: 自动隐藏 (类 Windows 任务栏): 鼠标移开收起为紧凑条, 悬浮 3s 展开
+const autoHide = ref(false)
+try { autoHide.value = localStorage.getItem('tp.autohide') === '1' } catch (_) {}
+const isCollapsed = ref(false)
+const EXPAND_DWELL_MS = 3000
+const COLLAPSE_DELAY_MS = 400
+let _collapseTimer = null
+let _expandTimer = null
+const activeTrack = computed(() => props.tracks.find(t => t.isActive) || props.tracks[0] || null)
+function onPlayerEnter() {
+  if (_collapseTimer) { clearTimeout(_collapseTimer); _collapseTimer = null }
+  if (autoHide.value && isCollapsed.value && !_expandTimer) {
+    _expandTimer = setTimeout(() => { isCollapsed.value = false; _expandTimer = null }, EXPAND_DWELL_MS)
+  }
+}
+function onPlayerLeave() {
+  if (_expandTimer) { clearTimeout(_expandTimer); _expandTimer = null }
+  if (dragging.value) return   // 拖动中(可能短暂移出)不收起
+  if (autoHide.value && !isCollapsed.value && !_collapseTimer) {
+    _collapseTimer = setTimeout(() => { isCollapsed.value = true; _collapseTimer = null }, COLLAPSE_DELAY_MS)
+  }
+}
+watch(autoHide, (v) => {
+  try { localStorage.setItem('tp.autohide', v ? '1' : '0') } catch (_) {}
+  if (!v) {
+    isCollapsed.value = false
+    if (_expandTimer) { clearTimeout(_expandTimer); _expandTimer = null }
+    if (_collapseTimer) { clearTimeout(_collapseTimer); _collapseTimer = null }
+  }
+})
 
 const totalSpan = computed(() => Math.max(0, props.endTs - props.startTs))
 const progressPct = computed(() => totalSpan.value
@@ -166,6 +246,45 @@ function nodesFor(track) {
   }))
 }
 
+// ===== 2026-06-02: 共享时间刻度轴 — 自适应"整数"刻度 =====
+const NICE_STEPS_MS = [
+  1000, 5000, 10000, 15000, 30000,                 // 秒
+  60000, 120000, 300000, 600000, 900000, 1800000,  // 1m..30m
+  3600000, 7200000, 10800000, 21600000, 43200000,  // 1h,2h,3h,6h,12h
+  86400000, 172800000, 604800000,                  // 1d,2d,7d
+]
+const TARGET_MAJOR = 8
+const AXIS_MINOR_DIV = 4
+function fmtTick(ts, multiDay, subMinute) {
+  const d = new Date(ts)
+  const h = String(d.getHours()).padStart(2, '0')
+  const m = String(d.getMinutes()).padStart(2, '0')
+  if (subMinute) return `${h}:${m}:${String(d.getSeconds()).padStart(2, '0')}`
+  if (multiDay) return `${d.getMonth() + 1}/${d.getDate()} ${h}:${m}`
+  return `${h}:${m}`
+}
+const axisTicks = computed(() => {
+  const span = totalSpan.value
+  if (!span) return []
+  let step = NICE_STEPS_MS[NICE_STEPS_MS.length - 1]
+  for (const s of NICE_STEPS_MS) { if (span / s <= TARGET_MAJOR) { step = s; break } }
+  const multiDay = span > 86400000
+  const subMinute = step < 60000
+  const minorStep = step / AXIS_MINOR_DIV
+  const out = []
+  const first = Math.ceil(props.startTs / minorStep) * minorStep
+  for (let ts = first, i = 0; ts <= props.endTs && i < 600; ts += minorStep, i++) {
+    const major = (ts % step) === 0
+    out.push({
+      key: ts,
+      leftPct: ((ts - props.startTs) / span) * 100,
+      major,
+      label: major ? fmtTick(ts, multiDay, subMinute) : '',
+    })
+  }
+  return out
+})
+
 // ===== lane refs (seek + 标签测量用) =====
 const laneRefs = new globalThis.Map()  // device_id → lane el
 function setLaneRef(track, el) {
@@ -181,11 +300,22 @@ function _tsFromEvent(e, laneEl) {
   return props.startTs + r * totalSpan.value
 }
 
-// 仅 active 条可 seek — 2026-06-02: 改 mousedown + 拖动 scrub (拖动时暂停便于精确定位)
+// seek — 2026-06-02: mousedown + 拖动 scrub (拖动时暂停); 可拖对象 = active lane 或刻度轴
+const axisEl = ref(null)
 const dragging = ref(false)
-function onLaneDown(e, track) {
-  if (!track.isActive) return
-  const ts = _tsFromEvent(e, laneRefs.get(track.device_id))
+let _dragEl = null
+function _hoverFrom(el, clientX) {
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  if (!rect.width || !totalSpan.value) return
+  const r = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
+  hoverTs.value = props.startTs + r * totalSpan.value
+  hoverLeftPct.value = r * 100
+}
+function _startDrag(e, el) {
+  if (!el) return
+  _dragEl = el
+  const ts = _tsFromEvent(e, el)
   if (ts != null) emit('update:currentTs', ts)
   if (props.playing) emit('update:playing', false)
   dragging.value = true
@@ -193,22 +323,26 @@ function onLaneDown(e, track) {
   window.addEventListener('mouseup', onDragUp)
   e.preventDefault()
 }
+function onLaneDown(e, track) {
+  if (!track.isActive) return
+  _startDrag(e, laneRefs.get(track.device_id))
+}
+function onAxisDown(e) { _startDrag(e, axisEl.value) }
+const compactLaneEl = ref(null)
+function onCompactDown(e) { _startDrag(e, compactLaneEl.value) }
+function onAxisHover(e) {
+  if (dragging.value) return
+  _hoverFrom(axisEl.value, e.clientX)
+}
 function onDragMove(e) {
-  if (!dragging.value) return
-  const laneEl = laneRefs.get(props.activeId)
-  const ts = _tsFromEvent(e, laneEl)
+  if (!dragging.value || !_dragEl) return
+  const ts = _tsFromEvent(e, _dragEl)
   if (ts != null) emit('update:currentTs', ts)
-  if (laneEl) {
-    const rect = laneEl.getBoundingClientRect()
-    if (rect.width && totalSpan.value) {
-      const r = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
-      hoverTs.value = props.startTs + r * totalSpan.value
-      hoverLeftPct.value = r * 100
-    }
-  }
+  _hoverFrom(_dragEl, e.clientX)
 }
 function onDragUp() {
   dragging.value = false
+  _dragEl = null
   hoverTs.value = 0
   window.removeEventListener('mousemove', onDragMove)
   window.removeEventListener('mouseup', onDragUp)
@@ -281,6 +415,8 @@ onUnmounted(() => {
   _resizeObs?.disconnect?.()
   window.removeEventListener('mousemove', onDragMove)
   window.removeEventListener('mouseup', onDragUp)
+  if (_collapseTimer) clearTimeout(_collapseTimer)
+  if (_expandTimer) clearTimeout(_expandTimer)
 })
 watch(() => [props.tracks, props.activeId], async () => {
   await nextTick()
@@ -292,7 +428,7 @@ watch(() => [props.tracks, props.activeId], async () => {
 .trajectory-player {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   padding: 10px 14px;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(12px);
@@ -302,7 +438,16 @@ watch(() => [props.tracks, props.activeId], async () => {
   box-shadow: var(--lmg-panel-shadow);
   font-size: 12px;
   color: var(--lmg-text-primary);
+  transition: padding 0.32s ease;
 }
+/* 2026-06-02: 隐藏/显示 平滑折叠 (grid-rows 1fr↔0fr) */
+.tp-normal, .tp-compact-wrap { display: grid; transition: grid-template-rows 0.32s ease, opacity 0.26s ease; }
+.tp-normal { grid-template-rows: 1fr; opacity: 1; }
+.tp-compact-wrap { grid-template-rows: 0fr; opacity: 0; }
+.tp-normal-inner, .tp-compact-inner { overflow: hidden; min-height: 0; }
+.tp-normal-inner { display: flex; flex-direction: column; gap: 8px; }
+.tp-collapsed .tp-normal { grid-template-rows: 0fr; opacity: 0; }
+.tp-collapsed .tp-compact-wrap { grid-template-rows: 1fr; opacity: 1; }
 
 /* 顶部对象 chips + 退出 */
 .tp-objects { display: flex; align-items: center; gap: 10px; }
@@ -398,6 +543,19 @@ watch(() => [props.tracks, props.activeId], async () => {
 /* hover 时间提示 */
 .tp-hover-tip { position: absolute; top: -20px; transform: translateX(-50%); padding: 2px 6px; background: rgba(15,23,42,0.9); color: #fff; font-size: 10px; border-radius: 3px; pointer-events: none; white-space: nowrap; z-index: 7; }
 
+/* 2026-06-02: 共享时间刻度轴 */
+.tp-axis-row { display: flex; align-items: flex-start; }
+.tp-axis-spacer { width: 96px; flex-shrink: 0; }   /* 须 == GUTTER_PX */
+.tp-axis { position: relative; flex: 1; height: 26px; cursor: pointer; }
+.tp-axis-line { position: absolute; left: 0; right: 0; top: 0; height: 1px; background: rgba(15,23,42,0.18); transition: background 0.12s; }
+.tp-axis:hover .tp-axis-line { background: rgba(8,145,178,0.45); }
+.tp-tick { position: absolute; top: 0; width: 1px; height: 4px; background: rgba(15,23,42,0.22); transform: translateX(-50%); }
+.tp-tick--major { height: 8px; background: rgba(15,23,42,0.42); }
+.tp-tick-label {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  font-size: 10px; color: var(--lmg-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+
 /* 事件节点 */
 .tp-node { position: absolute; top: 50%; transform: translateX(-50%); z-index: 5; --lvl: 0; }
 .tp-node-flag {
@@ -423,4 +581,27 @@ watch(() => [props.tracks, props.activeId], async () => {
   content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
   width: 1px; height: calc(18px + var(--lvl) * 16px); background: currentColor; opacity: 0.35;
 }
+
+/* 2026-06-02: 自动隐藏 — 紧凑条 */
+.trajectory-player.tp-collapsed { padding: 6px 12px; gap: 0; }
+.trajectory-player.tp-collapsed:hover { box-shadow: 0 -4px 20px rgba(8,15,40,0.18); }
+.tp-compact { display: flex; align-items: center; gap: 12px; }
+.tp-compact-play { width: 32px; height: 32px; font-size: 14px; flex-shrink: 0; }
+.tp-compact-mid { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.tp-compact-name {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; color: var(--lmg-text-secondary); white-space: nowrap;
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+}
+.tp-compact-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.tp-compact-lane { position: relative; flex: 1; min-width: 0; height: 18px; display: flex; align-items: center; cursor: pointer; }
+.tp-compact-lane .tp-lane-bg { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); height: 8px; background: rgba(15,23,42,0.10); border-radius: 4px; }
+.tp-compact-lane:hover .tp-lane-bg { background: rgba(15,23,42,0.15); }
+.tp-compact-lane .tp-lane-played { position: absolute; left: 0; top: 50%; transform: translateY(-50%); height: 8px; background: var(--lmg-accent); border-radius: 4px; opacity: 0.9; }
+.tp-compact-lane .tp-lane-indoor { position: absolute; top: 50%; transform: translateY(-50%); height: 8px; border-radius: 4px; opacity: 0.7; background: repeating-linear-gradient(45deg, var(--lmg-text-muted), var(--lmg-text-muted) 3px, rgba(15,23,42,0.08) 3px, rgba(15,23,42,0.08) 6px); }
+.tp-cnode { position: absolute; top: 50%; transform: translate(-50%, -50%); font-size: 10px; line-height: 1; z-index: 3; pointer-events: none; filter: drop-shadow(0 0 1px rgba(255,255,255,0.9)); }
+.tp-compact-playhead { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--lmg-accent-strong, #0891b2); z-index: 5; pointer-events: none; transform: translateX(-50%); }
+.tp-compact-playhead::before { content: ''; position: absolute; top: -2px; left: 50%; transform: translateX(-50%); width: 8px; height: 8px; border-radius: 50%; background: var(--lmg-accent-strong, #0891b2); border: 2px solid #fff; }
+.tp-compact-time { flex-shrink: 0; font-family: var(--font-mono, monospace); font-size: 14px; font-weight: 700; color: var(--lmg-text-primary); }
+.tp-compact-time small { font-size: 11px; color: var(--lmg-text-muted); font-weight: 500; }
 </style>

@@ -42,20 +42,25 @@
 
       <div class="tsc-section" v-if="areaFloorDwell.length">
         <div class="tsc-section-title">区域停留 Top</div>
-        <ul class="dwell-list">
-          <li v-for="d in areaFloorDwell" :key="d.area_id" class="dwell-area">
-            <div class="dwell-area-head">
-              <span class="dwell-name">{{ d.area_name }}</span>
-              <span class="dwell-time">{{ fmtDwellDuration(d.duration_s) }}</span>
-            </div>
-            <ul class="dwell-floors" v-if="d.floors.length">
-              <li v-for="f in d.floors" :key="f.floor_id">
-                <span class="dwell-floor-name">{{ f.floor_label }}</span>
-                <span class="dwell-time">{{ fmtDwellDuration(f.duration_s) }}</span>
-              </li>
-            </ul>
-          </li>
-        </ul>
+        <table class="dwell-table">
+          <thead>
+            <tr><th class="dt-floor-h">楼层</th><th>开始时间</th><th>结束时间</th><th>停留时间</th></tr>
+          </thead>
+          <tbody>
+            <template v-for="d in areaFloorDwell" :key="d.area_id">
+              <tr class="dwell-area-row">
+                <td colspan="3" class="dwell-area-name">{{ d.area_name }}</td>
+                <td class="dwell-area-dur">{{ fmtDwellDuration(d.duration_s) }}</td>
+              </tr>
+              <tr v-for="f in d.floors" :key="f.floor_id" class="dwell-floor-row">
+                <td class="dt-floor">{{ f.floor_label }}</td>
+                <td class="dt-time">{{ fmtClock(f.start_ts) }}</td>
+                <td class="dt-time">{{ fmtClock(f.end_ts) }}</td>
+                <td class="dt-dur">{{ fmtDwellDuration(f.duration_s) }}</td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
       </div>
 
       <details v-if="active.stops?.length" class="stops">
@@ -123,6 +128,13 @@ function fmtSpeed(mps) {
   if (mps == null) return '-'
   return `${mps.toFixed(2)} m/s`
 }
+// 2026-06-02: 停留列表每层 开始/结束 时刻 (HH:MM:SS)
+function fmtClock(ts) {
+  if (ts == null) return '--:--:--'
+  const d = new Date(ts)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
 function fmtDwellDuration(s) {
   if (!s || s < 60) return `${Math.round(s || 0)} 秒`
   const m = Math.floor(s / 60)
@@ -156,7 +168,8 @@ function fmtDwellDuration(s) {
   padding: 8px;
   border-bottom: 1px solid rgba(15,23,42,0.06);
 }
-.tsc-tablist { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto; }
+/* 2026-06-02: 多对象换行, 不要水平滚动条 */
+.tsc-tablist { display: flex; gap: 4px; flex: 1; min-width: 0; flex-wrap: wrap; }
 .tsc-collapse {
   flex-shrink: 0; width: 26px; height: 26px; border-radius: 8px;
   border: 1px solid rgba(15,23,42,0.08); background: rgba(255,255,255,0.6);
@@ -272,19 +285,21 @@ function fmtDwellDuration(s) {
   list-style: none;
   width: 100%;
 }
-.dwell-area { padding: 3px 0; }
-.dwell-area + .dwell-area { border-top: 1px solid rgba(15,23,42,0.04); }
-.dwell-area-head { display: flex; justify-content: space-between; align-items: baseline; }
-.dwell-name { color: var(--lmg-text-secondary); font-weight: 600; }
-.dwell-floors { list-style: none; margin: 2px 0 0; padding: 0 0 0 12px; }
-.dwell-floors li { display: flex; justify-content: space-between; padding: 1px 0; }
-.dwell-floor-name { color: var(--lmg-text-muted); font-size: 11px; }
-.dwell-floor-name::before { content: '· '; opacity: 0.6; }
-.dwell-time {
-  color: var(--lmg-text-muted);
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
+/* 2026-06-02: 区域停留 Top 表格 (每层 开始/结束/停留 三列) */
+.dwell-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.dwell-table thead th {
+  text-align: right; font-weight: 600; color: var(--lmg-text-muted);
+  padding: 2px 4px 6px; white-space: nowrap; border-bottom: 1px solid rgba(15,23,42,0.08);
 }
+.dwell-table th.dt-floor-h { text-align: left; }
+.dwell-area-row td { padding: 7px 4px 3px; }
+.dwell-area-name { font-weight: 600; color: var(--lmg-text-secondary); }
+.dwell-area-dur { text-align: right; color: var(--lmg-text-muted); font-family: var(--font-mono, monospace); white-space: nowrap; }
+.dwell-floor-row td { padding: 4px; line-height: 1.6; }
+.dwell-floor-row .dt-floor { color: var(--lmg-text-primary); white-space: nowrap; padding-left: 12px; }
+.dwell-floor-row .dt-floor::before { content: '· '; opacity: 0.6; }
+.dwell-floor-row .dt-time { text-align: right; color: var(--lmg-text-secondary); font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dwell-floor-row .dt-dur { text-align: right; color: var(--lmg-text-muted); font-family: var(--font-mono, monospace); white-space: nowrap; }
 
 .tsc-empty {
   flex: 1;
