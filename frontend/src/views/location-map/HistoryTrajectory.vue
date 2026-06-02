@@ -43,6 +43,8 @@
             :current-playback-ts="currentTs"
             :playing="playing"
             :dwell-label-visible="dwellLabelVisible"
+            :layers="layerVisibility"
+            :active-id="statsActiveId"
             :floating-layout="true"
             @floor:change="onIndoorFloorChange"
             @exit="onIndoorExit"
@@ -54,7 +56,23 @@
       <TitleCapsule
         :mode="currentMode"
         page-title="历史轨迹"
-        @force-outdoor="onForceOutdoor"
+      />
+
+      <!-- 图层选择 (室内外通用, 高 z 浮在 indoor overlay 之上) -->
+      <button class="history__layers-btn lmg-panel" type="button"
+              @click="onOpenLayers($event.currentTarget.getBoundingClientRect())" title="图层">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="12 2 2 7 12 12 22 7 12 2"/>
+          <polyline points="2 17 12 22 22 17"/>
+          <polyline points="2 12 12 17 22 12"/>
+        </svg>
+      </button>
+      <LayerPopover
+        v-if="layerPopoverOpen"
+        v-model="layerVisibility"
+        :layers="HISTORY_LAYERS"
+        :anchor-rect="layerAnchorRect"
+        @close="layerPopoverOpen = false"
       />
 
       <!-- 左侧统一查询面板 (查询态显示; 回放态 is-hidden 滑出) -->
@@ -152,6 +170,7 @@ import TrajectoryPlayer from './components/TrajectoryPlayer.vue'
 import HistoryIndoorView from './HistoryIndoorView.vue'
 import TitleCapsule from './components/TitleCapsule.vue'
 import MapToolbar from './components/MapToolbar.vue'
+import LayerPopover from './components/LayerPopover.vue'
 
 import { createTrajectoryRenderer } from './history/trajectoryRenderer'
 import { simplifyTrajectory } from './history/douglasPeucker'
@@ -195,8 +214,41 @@ const dwellLabelVisible = ref(true)
 
 const currentZoom = ref(null)
 
+// 2026-06-02: 图层显隐 (室内外通用; 室外应用 trajectory/stops, 室内 4 项全用)
+// 室内沿用 device/landmark(默认开, 传 HistoryIndoorView); 室外用 outDevice/outLandmark(默认关 + zoom>16, 同实时)
+const layerVisibility = ref({
+  device: true, landmark: true,        // 室内
+  outDevice: false, outLandmark: false, // 室外
+  stops: true, trajectory: true,
+})
+const layerPopoverOpen = ref(false)
+const layerAnchorRect = ref(null)
+function onOpenLayers(rect) {
+  if (layerPopoverOpen.value) { layerPopoverOpen.value = false; return }
+  layerAnchorRect.value = rect || null
+  layerPopoverOpen.value = true
+}
+watch(layerVisibility, (v) => {
+  trajectoryRenderer?.setVisibility?.({ trajectory: v.trajectory, stops: v.stops })
+  _applyZoomGatedLayers()
+}, { deep: true })
+
 // Sprint 2B Plan B: 模式 flip 状态
 const currentMode = ref('outdoor')  // 'outdoor' | 'indoor'
+const HISTORY_LAYERS = computed(() => currentMode.value === 'indoor'
+  ? [
+      { key: 'device',     label: '设备标识',   hint: '室内设备位置' },
+      { key: 'landmark',   label: '标识物 POI', hint: '建筑标识' },
+      { key: 'stops',      label: '停留点/时长', hint: '停留圈 + 时长' },
+      { key: 'trajectory', label: '轨迹线/位置', hint: '路径线 + 当前位置点' },
+    ]
+  : [
+      { key: 'outLandmark', label: '标识物 POI', hint: '室外建筑标识 (zoom>16)' },
+      { key: 'outDevice',   label: '设备标识',   hint: '室外设备位置 (zoom>16)' },
+      { key: 'stops',       label: '停留点/时长', hint: '停留圈 + 时长' },
+      { key: 'trajectory',  label: '轨迹线/位置', hint: '路径线 + 当前位置点' },
+    ]
+)
 const currentIndoorAreaId = ref(null)
 const currentIndoorFloorId = ref(null)
 let toastTimer = null
@@ -216,6 +268,12 @@ const productTypes = ref([])
 const systems = ref([])
 /** @type {Map<number, {device_id, color, points, stats, stops, _device}>} */
 const trajectoriesMap = ref(new globalThis.Map())
+// 2026-06-02: 室外静态层 — 标识物(building markers) + 系统设备(positionable outdoor)
+const landmarkData = ref([])     // [{ id, name, outdoor_pos:[lng,lat], icon_asset }]
+const sysDeviceData = ref([])    // [{ ...device, pos:[lng,lat], icon_asset, name }]
+const landmarkMarkers = []       // AMap.Marker[]
+const sysDeviceMarkers = []      // AMap.Marker[]
+const STATIC_LAYER_MIN_ZOOM = 16
 
 // HT-S1.3: MapToolbar "回到当前播放点" 按钮 enable 条件
 const canFollowPlayback = computed(() => trajectoriesMap.value.size > 0 && hasQueried.value)
@@ -297,6 +355,77 @@ async function loadInitial() {
   } catch (e) { console.error('[HistoryTrajectory] personnel/departments', e) }
 }
 
+// 2026-06-02: 加载室外静态层数据
+async function loadStaticLayers() {
+  if (!projectId.value) return
+  try {
+    const r = await api.get(`/api/projects/${projectId.value}/outdoor-building-markers`)
+    landmarkData.value = Array.isArray(r) ? r : (r.items || [])
+  } catch (e) { console.error('[HT] load landmarks failed', e) }
+  try {
+    const r = await api.get(`/api/devices/positionable?mode=outdoor&project_id=${projectId.value}`)
+    sysDeviceData.value = Array.isArray(r) ? r : (r.items || [])
+  } catch (e) { console.error('[HT] load positionable devices failed', e) }
+}
+
+function _staticIconHtml(iconAsset, size, fallback) {
+  const px = Math.round(size * 0.72)
+  if (iconAsset) {
+    const url = iconAsset.file_url || ''
+    if (iconAsset.file_format === 'emoji' || url.startsWith('emoji:')) {
+      const ch = url.startsWith('emoji:') ? url.slice(6) : url
+      return `<span style="font-size:${px}px;line-height:1">${ch}</span>`
+    }
+    if (url) return `<img src="${url}" width="${px}" height="${px}" style="display:block" alt="" />`
+  }
+  return `<span style="font-size:${px}px;line-height:1">${fallback}</span>`
+}
+function _createStaticEl(iconAsset, name, kind) {
+  const el = document.createElement('div')
+  el.className = `ht-static ht-static--${kind}`
+  el.title = name || (kind === 'landmark' ? '标识物' : '系统设备')
+  // 2026-06-02: 外层圆圈凸显 (跟实时色系: 标识物绿 / 设备青), 白底 + 彩色环 + 外发光
+  const ring = kind === 'landmark' ? '#10b981' : '#06b6d4'
+  el.style.cssText = 'width:34px;height:34px;border-radius:50%;display:flex;align-items:center;'
+    + 'justify-content:center;background:rgba(255,255,255,0.95);border:2px solid ' + ring + ';'
+    + 'box-shadow:0 2px 8px rgba(8,15,40,0.28), 0 0 0 4px ' + ring + '22;'
+  el.innerHTML = _staticIconHtml(iconAsset, 20, kind === 'landmark' ? '🏷️' : '📡')
+  return el
+}
+
+// 渲染静态层 (先清旧, 再建 marker, 默认 hide, 由 _applyZoomGatedLayers show/hide)
+function renderStaticLayers() {
+  const m = map.value
+  if (!m) return
+  for (const mk of landmarkMarkers) m.remove(mk)
+  landmarkMarkers.length = 0
+  for (const mk of sysDeviceMarkers) m.remove(mk)
+  sysDeviceMarkers.length = 0
+  for (const bm of landmarkData.value) {
+    const pos = bm.outdoor_pos
+    if (!Array.isArray(pos) || pos[0] == null || pos[1] == null) continue
+    const el = _createStaticEl(bm.icon_asset, bm.name, 'landmark')
+    const mk = new window.AMap.Marker({ position: [pos[0], pos[1]], content: el, offset: new window.AMap.Pixel(-17, -17), zIndex: 60 })
+    mk.hide(); m.add(mk); landmarkMarkers.push(mk)
+  }
+  for (const d of sysDeviceData.value) {
+    const pos = d.pos  // Device.to_dict() 暴露 pos:[lng,lat]
+    if (!Array.isArray(pos) || pos[0] == null || pos[1] == null) continue
+    const el = _createStaticEl(d.icon_asset, d.name, 'sysdev')
+    const mk = new window.AMap.Marker({ position: [pos[0], pos[1]], content: el, offset: new window.AMap.Pixel(-17, -17), zIndex: 60 })
+    mk.hide(); m.add(mk); sysDeviceMarkers.push(mk)
+  }
+  _applyZoomGatedLayers()
+}
+
+// 室外标识物/设备 = 图层开关 AND zoom>16 才显
+function _applyZoomGatedLayers() {
+  const v = layerVisibility.value
+  const zoomOk = Math.round(currentZoom.value ?? 99) > STATIC_LAYER_MIN_ZOOM
+  for (const mk of landmarkMarkers) { (v.outLandmark && zoomOk) ? mk.show?.() : mk.hide?.() }
+  for (const mk of sysDeviceMarkers) { (v.outDevice && zoomOk) ? mk.show?.() : mk.hide?.() }
+}
+
 // ===== 查询目标 加入/移除 =====
 function onToggleSelect(target) {
   if (!target) return
@@ -334,8 +463,9 @@ function onMapReady(mapInst) {
   trajectoryRenderer = createTrajectoryRenderer(mapInst)
   // HT-S1.3: MapToolbar zoom 数值显示
   currentZoom.value = mapInst.getZoom()
-  mapInst.on('zoomend', () => { currentZoom.value = mapInst.getZoom() })
-  mapInst.on('zoomchange', () => { currentZoom.value = mapInst.getZoom() })
+  mapInst.on('zoomend', () => { currentZoom.value = mapInst.getZoom(); _applyZoomGatedLayers() })
+  mapInst.on('zoomchange', () => { currentZoom.value = mapInst.getZoom(); _applyZoomGatedLayers() })
+  renderStaticLayers()
 }
 
 // ===== 查询 =====
@@ -458,48 +588,29 @@ watch(currentTs, (ts) => {
   trajectoryRenderer?.setPlaybackProgress(ts)
 })
 
-// 2026-05-28: "强制室外" 应急: 用户在 indoor 模式点 TitleCapsule 按钮 → 暂停播放 + currentMode='outdoor' + manualOutdoorAt 锁定当前 ts
-// 直到 currentTs 变 (用户 scrub 时间轴 或 重新 play) 才解除锁, 避免 auto-flip 立刻 revert
-const manualOutdoorAt = ref(null)
-
-function onForceOutdoor() {
-  playing.value = false
-  manualOutdoorAt.value = currentTs.value
-  currentMode.value = 'outdoor'
-  currentIndoorAreaId.value = null
-  currentIndoorFloorId.value = null
-}
-
 // Sprint 2B Plan B: mode flip 提取成 helper, watch + play-loop 都调用 (避免 RAF 内 watch 调度时机问题)
+// 2026-06-02: 室内外切换完全由播放进度驱动; 模式/楼层只跟随【主对象 statsActiveId】(不再取"任一 indoor")
+//   → 主对象 outdoor 则 outdoor, 主对象 indoor 则进其区域/楼层. 切主对象 / 拖时间都 re-evaluate.
 function _evaluateModeFlip(ts) {
-  if (!trajectoriesMap.value.size) return
-  // 2026-05-28: manualOutdoorAt 锁: 用户在该 ts 强制了室外, 同一 ts 下不要 auto-flip revert
-  if (manualOutdoorAt.value !== null && ts === manualOutdoorAt.value) return
-  // ts 变了 (用户 play 或 scrub) → 解除锁
-  if (manualOutdoorAt.value !== null && ts !== manualOutdoorAt.value) {
-    manualOutdoorAt.value = null
-  }
-  let anyIndoor = null
-  for (const [, t] of trajectoriesMap.value) {
-    const points = t.points
-    if (!points?.length) continue
+  const active = trajectoriesMap.value.get(statsActiveId.value)
+  let target = null
+  if (active?.points?.length) {
     let prev = null
-    for (const p of points) {
+    for (const p of active.points) {
       const pTs = new Date(p.ts).getTime()
       if (pTs <= ts) prev = p
       else break
     }
     if (prev?.mode === 'indoor' && prev.indoor) {
-      anyIndoor = { area_id: prev.indoor.area_id, floor_id: prev.indoor.floor_id }
-      break
+      target = { area_id: prev.indoor.area_id, floor_id: prev.indoor.floor_id }
     }
   }
-  if (anyIndoor) {
+  if (target) {
     if (currentMode.value !== 'indoor' ||
-        currentIndoorAreaId.value !== anyIndoor.area_id ||
-        currentIndoorFloorId.value !== anyIndoor.floor_id) {
-      currentIndoorAreaId.value = anyIndoor.area_id
-      currentIndoorFloorId.value = anyIndoor.floor_id
+        currentIndoorAreaId.value !== target.area_id ||
+        currentIndoorFloorId.value !== target.floor_id) {
+      currentIndoorAreaId.value = target.area_id
+      currentIndoorFloorId.value = target.floor_id
       currentMode.value = 'indoor'
     }
   } else {
@@ -511,6 +622,8 @@ function _evaluateModeFlip(ts) {
   }
 }
 watch(currentTs, (ts) => { _evaluateModeFlip(ts) })
+// 切换主对象 → 立即按主对象在当前时刻重算 模式/楼层
+watch(statsActiveId, () => { _evaluateModeFlip(currentTs.value) })
 
 function onIndoorFloorChange(floorId) {
   currentIndoorFloorId.value = floorId
@@ -580,11 +693,15 @@ function onToggleFullscreen() {
 onMounted(async () => {
   favorites.load?.()   // 收藏 tab / ★ / 详情卡收藏态
   await loadInitial()
+  await loadStaticLayers()
+  if (map.value) renderStaticLayers()
 })
 onUnmounted(() => {
   if (playLoopRaf) cancelAnimationFrame(playLoopRaf)
   if (toastTimer) clearTimeout(toastTimer)
   trajectoryRenderer?.destroy?.()
+  for (const mk of landmarkMarkers) map.value?.remove?.(mk)
+  for (const mk of sysDeviceMarkers) map.value?.remove?.(mk)
 })
 </script>
 
@@ -629,6 +746,27 @@ onUnmounted(() => {
   opacity: 0;
   pointer-events: none;
 }
+
+/* 图层按钮 (室内外通用, 高于 indoor overlay) */
+.history__layers-btn {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 60;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--lmg-text-secondary);
+  background: rgba(255, 255, 255, 0.96);
+  transition: color 0.15s;
+}
+.history__layers-btn:hover { color: var(--lmg-accent-strong, #0891b2); }
+.history__layers-btn svg { width: 20px; height: 20px; display: block; }
 .history__stats {
   position: absolute;
   top: 72px;

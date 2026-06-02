@@ -25,87 +25,33 @@
 
     <div class="indoor-body">
       <!-- 左栏: 搜索/退出 + 区域树 + 楼层列表 -->
-      <aside class="indoor-left">
-        <!-- Sprint 2B Plan B: 仅保留退出按钮, 移除搜索功能 -->
-        <div class="left-header">
-          <button class="lh-exit" @click="exit" title="返回 (ESC)">
-            <LogOut :size="14" />
-          </button>
+      <!-- 2026-06-02: 左栏选择面板 → 楼栋垂直 spine (回放楼层切换主可视化) -->
+      <aside class="indoor-spine">
+        <div class="spine-stack">
+          <div v-for="f in spineFloors" :key="f.id"
+               class="spine-floor"
+               :class="{ 'is-current': currentFloor?.id === f.id }"
+               :style="{ '--ut-color': useTypeColor(f.use_type) }"
+               @click="selectFloor(f)"
+               :title="f.name || (f.floor_num != null ? f.floor_num + 'F' : '')">
+            <span class="spine-floor-label">{{ f.floor_num != null ? f.floor_num + 'F' : (f.name || '?') }}</span>
+            <!-- 该层目标名称 tip, 右对齐 -->
+            <span class="spine-floor-tgts">
+              <span v-for="s in targetsOnFloor(f.id)" :key="'st-' + s.device_id"
+                    class="spine-tgt" :style="{ color: s.color, borderColor: s.color }" :title="s.name">{{ s.name }}</span>
+            </span>
+          </div>
+          <div v-if="!spineFloors.length" class="spine-empty">无涉及楼层</div>
         </div>
-        <div class="left-section" :class="{ collapsed: !sectionOpen.areas }">
-          <div class="left-title" @click="toggleSection('areas')">
-            <span>区域</span>
-            <ChevronDown :size="14" class="sec-toggle" :class="{ rotated: !sectionOpen.areas }" />
-          </div>
-          <div class="area-tree placeholder" v-show="sectionOpen.areas">
-            <div v-for="a in areas" :key="a.id"
-                 class="area-item" :class="{ active: currentArea?.id === a.id }"
-                 @click="selectArea(a)">
-              {{ a.name }}
-              <span class="area-meta" v-if="a.floors?.length">{{ a.floors.length }} 层</span>
-            </div>
-            <div v-if="!areas.length" class="placeholder-hint">暂无区域</div>
-          </div>
-        </div>
-        <!-- T3_USETYPE_GRID: 业态缩略图 chip 网格 -->
-        <div class="left-section" :class="{ collapsed: !sectionOpen.useType }" v-if="useTypeChips.length">
-          <div class="left-title" @click="toggleSection('useType')">
-            <span>业态</span>
-            <ChevronDown :size="14" class="sec-toggle" :class="{ rotated: !sectionOpen.useType }" />
-          </div>
-          <div class="use-type-grid" v-show="sectionOpen.useType">
-            <div v-for="ut in useTypeChips" :key="ut.key"
-                 class="use-chip"
-                 :class="{ active: activeUseType === ut.key }"
-                 :style="{ '--ut-color': ut.color }"
-                 @click="toggleUseType(ut.key)"
-                 @mouseenter="hoverUseType = ut.key"
-                 @mouseleave="hoverUseType = null">
-              <div class="use-chip-bar"></div>
-              <div class="use-chip-info">
-                <div class="use-chip-name">{{ ut.name }}</div>
-                <div class="use-chip-num">{{ ut.count }} 层</div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="left-section floors-section" :class="{ collapsed: !sectionOpen.floors }">
-          <div class="left-title" @click="toggleSection('floors')">
-            <span>楼层</span>
-            <ChevronDown :size="14" class="sec-toggle" :class="{ rotated: !sectionOpen.floors }" />
-          </div>
-          <div class="floor-list" v-show="sectionOpen.floors">
-            <!-- P2_FLOOR_GRID_ALIGN: 5 列 grid (楼层号/基准/业态/设备/人员) -->
-            <div v-for="f in floors" :key="f.id"
-                 class="floor-item"
-                 :class="{ active: currentFloor?.id === f.id, 'ut-highlight': isFloorHighlighted(f) }"
-                 @click="selectFloor(f)">
-              <span class="fl-num">{{ f.floor_num != null ? f.floor_num + 'F' : f.name }}</span>
-              <span v-if="f.is_basis" class="fl-cell fl-basis" title="基准层">基准</span>
-              <span v-else class="fl-cell fl-ghost"></span>
-              <span v-if="f.use_type" class="fl-cell fl-ut"
-                    :style="{ '--ut-color': useTypeColor(f.use_type) }"
-                    :title="f.use_type">{{ useTypeShort(f.use_type) }}</span>
-              <span v-else class="fl-cell fl-ghost"></span>
-              <span class="fl-cell fl-stat fl-dev"
-                    :title="`${getCount(f, 'device_count')} 台设备`">
-                <Cpu :size="10" /><span>{{ getCount(f, 'device_count') }}</span>
-              </span>
-              <span class="fl-cell fl-stat fl-person"
-                    :title="`${getCount(f, 'person_count')} 人员`">
-                <Users :size="10" /><span>{{ getCount(f, 'person_count') }}</span>
-              </span>
-            </div>
-            <div v-if="!floors.length" class="placeholder-hint">该区域无楼层</div>
-          </div>
-        </div>
-
       </aside>
 
       <!-- T4_FLOORPLAN_3D: 楼层平面图 + CSS 3D 透视 -->
       <!-- P3_WHEEL_AXIS_FIX: 事件挂稳定父 -->
       <main class="indoor-center" ref="centerEl"
+            :class="{ 'has-marker-hover': !!hoverTip }"
             @mousedown="onMouseDown"
+            @mousemove="onFloorHover"
+            @mouseleave="hideTip"
             @contextmenu.prevent>
         <div v-if="loading" class="center-state">加载中…</div>
         <div v-else-if="!currentFloor" class="center-state">
@@ -130,12 +76,38 @@
               <img :src="floorImgUrl" class="floor-img"
                    :style="cropPath ? { clipPath: cropPath, WebkitClipPath: cropPath } : null"
                    @load="onFloorImgLoad" @error="onFloorImgError" />
+              <!-- 2026-06-02: 室内静态层 — 设备 + 标识物 (在轨迹层之下, 跟随 boardTransform) -->
+              <!-- 设备 marker — 照搬实时室内: 3D 大头针 (stem billboard + cap + line + glow), 状态三色, 悬浮气泡 -->
+              <div v-if="layers.device" class="indoor-static-layer indoor-dev-layer" :style="{ '--inv-zoom': markerInvScale }">
+                <div v-for="d in floorDevices" :key="'dev-' + (d.id ?? d.device_id)"
+                     class="dev-marker" :class="`mk-${devKind(d)}`" :style="deviceStyle(d)">
+                  <div class="dev-pin-stem" :style="capBillboard">
+                    <div class="dev-pin-line"></div>
+                    <div class="dev-pin-cap" :data-htip="'dev:' + (d.id ?? d.device_id)">
+                      <span class="dev-pin-label">{{ devShort(d) }}</span>
+                    </div>
+                  </div>
+                  <div class="dev-pin-glow"></div>
+                </div>
+              </div>
+              <!-- 标识物 marker — 照搬实时室内: 居中 billboard 内层 + IconAssetThumb + 悬浮气泡 -->
+              <div v-if="layers.landmark" class="indoor-static-layer indoor-lm-layer" :style="{ '--inv-zoom': markerInvScale }">
+                <div v-for="lm in floorLandmarks" :key="'lm-' + lm.id"
+                     class="lm-marker" :style="landmarkStyle(lm)">
+                  <div class="lm-inner" :style="landmarkBillboard" :data-htip="'lm:' + lm.id">
+                    <IconAssetThumb v-if="lm.icon_asset" :asset="lm.icon_asset" :size="30" />
+                    <span v-else class="lm-fallback">◆</span>
+                    <span v-if="lm.name" class="lm-label">{{ lm.name }}</span>
+                  </div>
+                </div>
+              </div>
               <!-- Sprint 2B Plan B: 轨迹 SVG 层 + 当前帧 markers (跟随 .floor-board boardTransform) -->
               <svg v-if="currentFloor"
                    class="trajectory-overlay"
                    :viewBox="`0 0 ${currentFloor.image_width || 1} ${currentFloor.image_height || 1}`"
                    preserveAspectRatio="none">
-                <!-- 已播路径: 描边 (白色更宽) + 主色, 双层提高对比 -->
+                <!-- 已播路径: 描边 + 主色 (受 trajectory 图层控制) -->
+                <g v-if="layers.trajectory">
                 <template v-for="t in trackedAll" :key="`played-bg-${t.device_id}`">
                   <polyline v-if="floorPathOf(t).played.length >= 2"
                             :points="pointsToSvgD(floorPathOf(t).played)"
@@ -164,6 +136,8 @@
                             :stroke-dasharray="`${trajectoryStrokeWidth * 2} ${trajectoryStrokeWidth * 1.3}`"
                             opacity="0.55" />
                 </template>
+                </g>
+                <g v-if="layers.stops">
                 <circle v-for="(s, si) in floorStops" :key="`stop-${si}`"
                         :cx="s.x * (currentFloor.scale || 1)"
                         :cy="s.y * (currentFloor.scale || 1)"
@@ -172,6 +146,7 @@
                         :fill-opacity="0.3"
                         :stroke="s.color"
                         :stroke-width="trajectoryStrokeWidth * 0.6" />
+                </g>
                 <!-- Sprint 2C: A2 跨楼层起点 pulse circle (CSS animation 2 次) -->
                 <circle v-if="_floorStartPulse"
                         class="trajectory-start-pulse"
@@ -182,19 +157,26 @@
                         fill="none"
                         :style="{ '--pulse-stroke-w': trajectoryStrokeWidth }" />
               </svg>
-              <div class="history-markers-layer">
+              <div class="history-markers-layer" :style="{ '--inv-zoom': markerInvScale }">
                 <template v-for="t in trackedAll" :key="`mk-${t.device_id}`">
+                  <!-- 查询对象当前位置 — 立体大头针 (复用实时 dev-pin 结构), 每对象一色 (--mk-color=t.color) -->
                   <div v-if="currentMarkerOf(t)"
-                       class="history-marker"
+                       class="dev-marker hm-track"
                        :class="{ playing: props.playing }"
                        :style="historyMarkerStyle(t)">
-                    <div class="hm-dot"></div>
-                    <div class="hm-label">{{ t._device?.name || `设备 ${t.device_id}` }}</div>
+                    <div class="dev-pin-stem" :style="capBillboard">
+                      <div class="dev-pin-line"></div>
+                      <div class="dev-pin-cap">
+                        <span class="dev-pin-label">{{ trackShort(t) }}</span>
+                      </div>
+                      <div class="hm-track-label">{{ t._device?.name || `设备 ${t.device_id}` }}</div>
+                    </div>
+                    <div class="dev-pin-glow"></div>
                   </div>
                 </template>
                 <!-- Sprint 2C: A4 停留点时长 label (HTML 层, 受 dwellLabelVisible 控制) -->
                 <!-- Vue 3 风格: v-if 外层 template, v-for 内层 div, 不在同一标签上同时用 -->
-                <template v-if="dwellLabelVisible">
+                <template v-if="dwellLabelVisible && layers.stops">
                   <div v-for="(s, si) in floorStops" :key="`stoplabel-${si}`"
                        class="stop-label"
                        :style="stopLabelStyle(s)">
@@ -205,33 +187,7 @@
             </div>
             </div>
           </div>
-          <!-- S6.A 楼栋迷你视图 (plan §8.3) — 中央左下角浮起, 整栋楼缩略
-               阈值 ≥6 层启用; 超高层 (>30) 拉满中央高度, 普通建筑紧凑显示
-               @mousedown.stop 同样阻止 pan 拖拽吸走 click -->
-          <div v-if="floors.length >= 6" class="building-mini-floating"
-               @mousedown.stop @mouseup.stop>
-            <div class="bm-head">
-              <div class="bm-head-title">楼栋视图</div>
-              <div class="bm-head-bottom">
-                <span class="bm-head-count">{{ floors.length }} 层</span>
-                <button class="bm-head-toggle" @click="sectionOpen.building = !sectionOpen.building"
-                        :title="sectionOpen.building ? '收起' : '展开'">
-                  <ChevronDown :size="14" :class="{ rotated: !sectionOpen.building }" />
-                </button>
-              </div>
-            </div>
-            <div class="bm-stack" v-show="sectionOpen.building"
-                 :title="`整栋楼缩略 (${floors.length} 层) · 点击任一层跳转`">
-              <div v-for="f in buildingMiniFloors" :key="`bm-${f.id}`"
-                   class="bm-floor"
-                   :class="[`bm-status-${f._status}`, { active: currentFloor?.id === f.id }]"
-                   :style="{ flex: bmFloorFlex, backgroundColor: f._useTypeColor }"
-                   :title="`${f._label} · ${f._useTypeLabel} · ${f._statusText}`"
-                   @click.stop="selectFloor(f)">
-                <span class="bm-floor-num" v-if="bmShowLabel">{{ f._label }}</span>
-              </div>
-            </div>
-          </div>
+          <!-- 楼栋视图已上移为左侧常驻 spine (2026-06-02) -->
 
           <!-- Sprint 2C: A1 跨楼层 ghost toast (左上角, 1.5s 渐隐) -->
           <transition name="ghost-fade">
@@ -241,14 +197,24 @@
             </div>
           </transition>
 
-          <!-- Sprint 2B Plan B: 楼层切换垂直箭头 (transient overlay) -->
+          <!-- 2026-06-02: 楼层切换醒目 banner (上/下楼 + from→to, transient ~1.6s) -->
           <transition name="floor-arrow">
-            <div v-if="floorArrow" class="floor-arrow"
-                 :class="floorArrow.direction === 'up' ? 'arrow-up' : 'arrow-down'">
-              <span class="floor-arrow-icon">{{ floorArrow.direction === 'up' ? '↑' : '↓' }}</span>
-              <span class="floor-arrow-label">{{ currentFloor.name || ('F' + currentFloor.floor_num) }}</span>
+            <div v-if="floorArrow" class="floor-change-banner"
+                 :class="floorArrow.direction === 'up' ? 'is-up' : 'is-down'">
+              <span class="fcb-arrow">{{ floorArrow.direction === 'up' ? '↑' : '↓' }}</span>
+              <span class="fcb-text">{{ floorArrow.name }} {{ floorArrow.direction === 'up' ? '上楼' : '下楼' }}</span>
+              <span class="fcb-floors">{{ floorArrow.fromLabel }} → {{ floorArrow.toLabel }}</span>
             </div>
           </transition>
+
+          <!-- 2026-06-02: 非主对象楼层切换提示 (视图不跟随) -->
+          <transition-group name="ofm" tag="div" class="other-floor-msgs">
+            <div v-for="m in otherFloorMsgs" :key="m.key" class="ofm-item" :style="{ borderColor: m.color }">
+              <span class="ofm-dot" :style="{ background: m.color }"></span>
+              <span class="ofm-arrow">{{ m.dir === 'up' ? '↑' : '↓' }}</span>
+              <span>{{ m.name }} 切换至 {{ m.floorLabel }}</span>
+            </div>
+          </transition-group>
 
           <div class="floor-meta">
             <span class="floor-meta-name">{{ currentFloor.name || ('F' + currentFloor.floor_num) }}</span>
@@ -273,30 +239,19 @@
           </div>
         </div>
       </main>
-
-      <!-- Sprint 2B Plan B: 右栏改为"当前帧轨迹目标列表" -->
-      <aside class="indoor-right history-right">
-        <div class="hr-header">
-          <div class="hr-title">轨迹目标 ({{ trackedDevicesOnFloor.length }} 在本楼层)</div>
-          <div class="hr-time">{{ playbackTimeLabel }}</div>
-        </div>
-        <div class="hr-list">
-          <div v-for="t in trackedAll" :key="t.device_id"
-               class="hr-row"
-               :class="{ 'hr-on-floor': isOnCurrentFloor(t), 'hr-other-floor': !isOnCurrentFloor(t) && hasCurrentPoint(t) }">
-            <div class="hr-color-dot" :style="{ background: t.color }"></div>
-            <div class="hr-name">{{ t._device?.name || `设备 ${t.device_id}` }}</div>
-            <div class="hr-state">
-              <span v-if="isOnCurrentFloor(t)" class="hr-tag hr-tag-on">本层</span>
-              <span v-else-if="hasCurrentPoint(t) && currentPointMode(t) === 'indoor'" class="hr-tag hr-tag-other">{{ currentPointFloorLabel(t) || '其他楼层' }}</span>
-              <span v-else-if="hasCurrentPoint(t) && currentPointMode(t) === 'outdoor'" class="hr-tag hr-tag-out">室外</span>
-              <span v-else class="hr-tag hr-tag-none">无数据</span>
-            </div>
-          </div>
-          <div v-if="!trackedAll.length" class="hr-empty">无目标</div>
-        </div>
-      </aside>
+      <!-- 2026-06-02: 移除室内右侧目标列表 (与左下 spine 的"楼层-对象"信息 + 右侧统计卡重复) -->
     </div>
+
+    <!-- 2026-06-02: 室内 marker 悬浮信息气泡 (照搬实时, Teleport 到 body 避免祖先 transform 影响 fixed) -->
+    <Teleport to="body">
+      <div v-if="hoverTip" class="indoor-hover-tip" :class="`iht-${hoverTip.kind}`"
+           :style="{ left: hoverTip.x + 'px', top: hoverTip.y + 'px' }">
+        <div class="iht-title">
+          <span class="iht-dot" :class="`st-${hoverTip.status}`"></span>{{ hoverTip.title }}
+        </div>
+        <div v-for="(ln, i) in hoverTip.lines" :key="i" class="iht-line">{{ ln }}</div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -306,6 +261,7 @@ import { useRouter } from 'vue-router'
 import { Building2, LogOut, Square, Box, ImageOff, ChevronDown, Cpu, Users, RotateCcw } from 'lucide-vue-next'
 import { api } from '../../api'
 import { interpolatePosition, splitFloorPointsByPlayback } from './history/trajectoryInterp'
+import IconAssetThumb from '../../components/IconAssetThumb.vue'
 
 const router = useRouter()
 
@@ -322,6 +278,10 @@ const props = defineProps({
   dwellLabelVisible: { type: Boolean, default: true }, // A4: 控制停留时长 label 显示
   // HT-S3 (2026-05-28): 浮窗模式 — 历史轨迹入口默认 true, 把三栏布局重排为左右浮窗叠在中央楼层图之上
   floatingLayout: { type: Boolean, default: false },
+  // 2026-06-02: 图层显隐 (由父级 HistoryTrajectory 的图层 popover 控制)
+  layers: { type: Object, default: () => ({ device: true, landmark: true, stops: true, trajectory: true }) },
+  // 2026-06-02: 主对象 device_id (= statsActiveId), 用于楼层切换提示区分主/其他对象
+  activeId: { type: [Number, String], default: null },
 })
 const emit = defineEmits(['exit', 'floor:change', 'area:change'])
 
@@ -380,12 +340,20 @@ const playbackTimeLabel = computed(() => {
 // ---- Sprint 2B Plan B: 轨迹 SVG + 当前帧 marker helpers ----
 function floorPathOf(t) {
   if (!currentFloor.value) return { played: [], future: [] }
+  // 2026-06-02: 只画"当前帧在本层"的对象轨迹; 已离开本层的对象不在本层残留轨迹线
+  if (currentFloorIdOf(t) !== currentFloor.value.id) return { played: [], future: [] }
   const { playedPoints, futurePoints } = splitFloorPointsByPlayback(
     t.points || [],
     currentFloor.value.id,
     props.currentPlaybackTs,
   )
-  return { played: playedPoints, future: futurePoints }
+  // 2026-06-02: 已播线末端补当前插值点 = marker 位置, 未播线从该点起, 避免线落后/超过 marker
+  const cur = currentMarkerOf(t)   // 仅当前在本层 indoor 时非空
+  if (!cur) return { played: playedPoints, future: futurePoints }
+  return {
+    played: [...playedPoints, cur],
+    future: futurePoints.length ? [cur, ...futurePoints.slice(1)] : [],
+  }
 }
 
 function pointsToSvgD(pts) {
@@ -409,13 +377,18 @@ function historyMarkerStyle(t) {
   const scale = currentFloor.value.scale || 1
   const xPct = (interp.indoor.x * scale / W * 100)
   const yPct = (interp.indoor.y * scale / H * 100)
+  // .dev-marker 自身 0×0 锚点 + transform:scale(--inv-zoom) origin bottom, 故这里只给 left/top + 颜色, 不加 transform
   return {
     position: 'absolute',
     left: `${xPct.toFixed(2)}%`,
     top: `${yPct.toFixed(2)}%`,
-    transform: 'translate(-50%, -100%)',
-    '--marker-color': t.color,
+    '--mk-color': t.color || '#3b82f6',
   }
+}
+// 大头针帽内首字母 (查询对象)
+function trackShort(t) {
+  const s = t._device?.name || `${t.device_id}`
+  return (s + '').trim().charAt(0).toUpperCase()
 }
 
 // 轨迹线宽 (SVG viewBox 单位 = 楼层原像素): 取图宽 0.6%, 最小 6 unit
@@ -557,6 +530,148 @@ function isFloorHighlighted(f) {
   if (!hoverUseType.value) return false
   return (f.use_type || '__unset') === hoverUseType.value
 }
+
+// ===== 2026-06-02: 楼栋 spine — 目标当前所在层 + dot top% =====
+function currentFloorIdOf(t) {
+  const pts = t.points
+  if (!Array.isArray(pts) || !pts.length) return null
+  let prev = null
+  for (const p of pts) {
+    if (new Date(p.ts).getTime() <= props.currentPlaybackTs) prev = p
+    else break
+  }
+  return (prev?.mode === 'indoor' && prev.indoor) ? prev.indoor.floor_id : null
+}
+const spineTargets = computed(() => trackedAll.value.map(t => ({
+  device_id: t.device_id,
+  color: t.color,
+  name: t._device?.name || `设备 ${t.device_id}`,
+  floorId: currentFloorIdOf(t),
+})))
+// 2026-06-02: spine 只显查询轨迹实际涉及的楼层 (各目标 indoor 点的 floor_id 并集), 不显区域全部楼层
+const involvedFloorIds = computed(() => {
+  const set = new globalThis.Set()
+  for (const t of trackedAll.value) {
+    for (const p of (t.points || [])) {
+      if (p.mode === 'indoor' && p.indoor) set.add(p.indoor.floor_id)
+    }
+  }
+  return set
+})
+const spineFloors = computed(() => floors.value.filter(f => involvedFloorIds.value.has(f.id)))
+// 该层当前帧上的目标 (右对齐名称 tip 用)
+function targetsOnFloor(floorId) {
+  return spineTargets.value.filter(s => s.floorId === floorId)
+}
+
+// ===== 2026-06-02: 室内静态层 — 标识物(POI) + 设备 (按当前楼层加载) =====
+const floorLandmarks = ref([])
+const floorDevices = ref([])
+
+async function loadFloorStatics(floorId) {
+  if (!floorId) { floorLandmarks.value = []; floorDevices.value = []; return }
+  try {
+    const r = await api.get(`/api/floors/${floorId}/building-markers`)
+    const list = Array.isArray(r) ? r : (r.items || [])
+    floorLandmarks.value = list.filter(lm => lm.indoor_pos_x != null && lm.indoor_pos_y != null)
+  } catch (e) { console.error('[HistoryIndoor] landmarks', e); floorLandmarks.value = [] }
+  try {
+    const r = await api.get(`/api/devices/positionable?floor_id=${floorId}`)
+    const list = Array.isArray(r) ? r : (r.items || [])
+    floorDevices.value = list.filter(d => {
+      const ip = Array.isArray(d.indoorPos) ? d.indoorPos : [d.indoor_pos_x, d.indoor_pos_y]
+      return ip[0] != null && ip[1] != null
+    })
+  } catch (e) { console.error('[HistoryIndoor] devices', e); floorDevices.value = [] }
+}
+watch(() => currentFloor.value?.id, (id) => loadFloorStatics(id), { immediate: true })
+
+// 米坐标 → 楼层图百分比 (照抄 IndoorViewEmbedded 公式)
+function _staticStyle(xM, yM) {
+  const f = currentFloor.value
+  if (!f?.scale || !f.image_width || !f.image_height) return { display: 'none' }
+  const pxX = (xM || 0) * f.scale
+  const pxY = (yM || 0) * f.scale
+  return { left: `${(pxX / f.image_width) * 100}%`, top: `${(pxY / f.image_height) * 100}%` }
+}
+function landmarkStyle(lm) { return _staticStyle(lm.indoor_pos_x, lm.indoor_pos_y) }
+function deviceStyle(d) {
+  const ip = Array.isArray(d.indoorPos) ? d.indoorPos : [d.indoor_pos_x, d.indoor_pos_y]
+  return _staticStyle(ip[0], ip[1])
+}
+// 2026-06-02: 设备状态三色 (移植实时 IndoorViewEmbedded)，静态背景层不带交互(无 click/跨层角标)
+function devKind(d) {
+  const s = (d.status || '').toLowerCase()
+  if (d.active_alarm_count > 0 || s === 'alarm' || s === 'error') return 'alarm'
+  if (s === 'offline' || s === 'inactive' || d.online === false) return 'offline'
+  return 'online'
+}
+function devShort(d) {
+  const s = d.device_category || d.name || d.device_type || '?'
+  return (s + '').trim().charAt(0).toUpperCase()
+}
+function devKindLabel(k) {
+  if (k === 'alarm') return '告警'
+  if (k === 'offline') return '离线'
+  return '在线'
+}
+
+// 2026-06-02: 悬浮信息气泡 (照搬实时 IndoorViewEmbedded) — 3D 下原生 hover 不可靠,
+//   在地图区域挂 mousemove, 用 getBoundingClientRect 反查光标命中的 marker.
+const hoverTip = ref(null)   // { kind, title, status, lines:[], x, y }
+function _setDevTip(d, x, y) {
+  const k = devKind(d)
+  hoverTip.value = {
+    kind: 'dev', status: k,
+    title: d.name || d.device_type || '设备',
+    lines: [
+      d.product_type || d.device_category || d.product_name || d.device_type,
+      devKindLabel(k),
+      d.location_desc,
+    ].filter(Boolean),
+    x, y,
+  }
+}
+function _setLandmarkTip(lm, x, y) {
+  hoverTip.value = {
+    kind: 'landmark', status: 'landmark',
+    title: lm.name || (lm.icon_asset && lm.icon_asset.name) || '标识物',
+    lines: [lm.icon_asset?.category?.name, lm.notes].filter(Boolean),
+    x, y,
+  }
+}
+function hideTip() { if (hoverTip.value) hoverTip.value = null }
+// 委托式命中: getBoundingClientRect 反查 (2D/3D 通用)
+function _hitTest(sel, x, y) {
+  const root = centerEl.value
+  if (!root) return null
+  let best = null, bestDist = Infinity
+  for (const el of root.querySelectorAll(sel)) {
+    const r = el.getBoundingClientRect()
+    if (r.width === 0 && r.height === 0) continue
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2
+      const d = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+      if (d < bestDist) { bestDist = d; best = el }
+    }
+  }
+  return best
+}
+let _hoverRaf = 0
+function onFloorHover(e) {
+  if (isInteracting.value) { hideTip(); return }   // 拖拽/旋转中不弹
+  const x = e.clientX, y = e.clientY
+  if (_hoverRaf) return
+  _hoverRaf = requestAnimationFrame(() => { _hoverRaf = 0; _resolveHover(x, y) })
+}
+function _resolveHover(x, y) {
+  const best = _hitTest('[data-htip]', x, y)
+  if (!best) { hideTip(); return }
+  const [kind, idStr] = (best.getAttribute('data-htip') || '').split(':')
+  const id = Number(idStr)
+  if (kind === 'dev') { const o = floorDevices.value.find(v => (v.id ?? v.device_id) === id); if (o) _setDevTip(o, x, y) }
+  else if (kind === 'lm') { const o = floorLandmarks.value.find(v => v.id === id); if (o) _setLandmarkTip(o, x, y) }
+}
 // T6_FLOOR_BADGES: 楼层设备数 + 告警数聚合
 const floorBadges = ref({})  // { floor_id: { device_count, alarm_count } }
 let _badgeTimer = null
@@ -696,6 +811,11 @@ const capBillboard = computed(() => ({
 // 5.13: cluster bubble 用的 billboard: 居中 (X+Y 都要 -50%) 而非只 X (cluster 圆心要居中在 0,0 锚点)
 const clusterBillboard = computed(() => ({
   transform: `translate(-50%, -50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg)`,
+}))
+// 2026-06-02: 反向缩放 + 标识物 billboard (照搬实时 IndoorViewEmbedded, 让大头针/标识物固定屏幕尺寸 + 始终面向相机)
+const markerInvScale = computed(() => 1 / (zoom.value || 1))
+const landmarkBillboard = computed(() => ({
+  transform: `translate(-50%, -50%) rotateZ(${-yaw.value}deg) rotateX(${-effectivePitch.value}deg) scale(${markerInvScale.value})`,
 }))
 function setMode(m) {
   mapMode.value = m
@@ -864,9 +984,16 @@ watch(() => currentFloor.value?.id, (id, oldId) => {
   emit('floor:change', id)
   const newNum = currentFloor.value?.floor_num
   if (_prevFloorNum != null && newNum != null && newNum !== _prevFloorNum) {
-    floorArrow.value = { direction: newNum > _prevFloorNum ? 'up' : 'down' }
+    const oldF = (currentArea.value?.floors || []).find(f => f.floor_num === _prevFloorNum)
+    const main = trackedAll.value.find(t => t.device_id === props.activeId)
+    floorArrow.value = {
+      direction: newNum > _prevFloorNum ? 'up' : 'down',
+      name: main?._device?.name || '主对象',
+      fromLabel: oldF?.name || `${_prevFloorNum}F`,
+      toLabel: currentFloor.value?.name || `${newNum}F`,
+    }
     if (floorArrowTimer) clearTimeout(floorArrowTimer)
-    floorArrowTimer = setTimeout(() => { floorArrow.value = null }, 1500)
+    floorArrowTimer = setTimeout(() => { floorArrow.value = null }, 1600)
   }
   // Sprint 2C: A1 ghost toast — 找任一 tracked target 在旧楼层的最后一个 indoor 点
   if (oldId) {
@@ -913,6 +1040,31 @@ watch(() => currentFloor.value?.id, (id, oldId) => {
     }
   }
   _prevFloorNum = newNum
+})
+
+// 2026-06-02: 非主对象楼层切换提示 (视图不跟随, 仅 toast); 主对象由上面的 banner 提示
+const otherFloorMsgs = ref([])   // [{ key, name, floorLabel, dir, color }]
+const _prevFloorByDevice = {}
+let _ofmSeq = 0
+function _floorById(fid) { return (currentArea.value?.floors || []).find(x => x.id === fid) || null }
+watch(() => props.currentPlaybackTs, () => {
+  for (const t of trackedAll.value) {
+    const cur = currentFloorIdOf(t)
+    const prev = _prevFloorByDevice[t.device_id]
+    if (prev !== undefined && prev !== cur && cur != null && t.device_id !== props.activeId) {
+      const pF = _floorById(prev), cF = _floorById(cur)
+      const dir = (cF?.floor_num ?? 0) > (pF?.floor_num ?? 0) ? 'up' : 'down'
+      const key = ++_ofmSeq
+      otherFloorMsgs.value = [...otherFloorMsgs.value, {
+        key,
+        name: t._device?.name || `设备 ${t.device_id}`,
+        floorLabel: cF?.name || (cF?.floor_num != null ? `${cF.floor_num}F` : `层${cur}`),
+        dir, color: t.color,
+      }]
+      setTimeout(() => { otherFloorMsgs.value = otherFloorMsgs.value.filter(m => m.key !== key) }, 2400)
+    }
+    _prevFloorByDevice[t.device_id] = cur
+  }
 })
 onMounted(() => {
   document.title = '历史轨迹 室内 — NETFLEX'
@@ -1102,6 +1254,7 @@ onUnmounted(() => {
 }
 .indoor-body {
   flex: 1; display: flex; min-height: 0; gap: 14px; padding: 14px;
+  position: relative;   /* spine 绝对定位锚点 */
 }
 /* T2 + P1_COLLAPSE_SCROLL: 玻璃栏, 左栏 flex column 内分滚, 右栏暂留整滚 */
 .indoor-left, .indoor-right {
@@ -1122,6 +1275,200 @@ onUnmounted(() => {
   width: calc(36% - 7px);
   min-width: 460px;
 }
+
+/* 2026-06-02: 楼栋垂直 spine — 视口左下角浮窗 (clear 底部播放器), 只显涉及楼层, 右侧名称 tip */
+.indoor-spine {
+  position: absolute; left: 16px; bottom: 200px; z-index: 22;
+  width: 168px; max-height: 48%;
+  display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  background: linear-gradient(135deg, rgba(255,255,255,0.86), rgba(255,255,255,0.72));
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid rgba(15,23,42,0.06);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(15,23,42,0.06), 0 12px 36px rgba(8,15,40,0.10);
+}
+.spine-stack { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+.spine-floor {
+  flex: 1 1 auto; min-height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid rgba(15,23,42,0.08); border-left: 3px solid var(--ut-color, rgba(148,163,184,0.5));
+  border-radius: 5px; background: rgba(241,245,249,0.7);
+  font-size: 12px; color: var(--lmg-text-secondary); cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.spine-floor:hover { background: var(--lmg-hover-bg); }
+.spine-floor.is-current {
+  background: var(--lmg-accent-soft, rgba(6,182,212,0.14)); border-color: var(--lmg-accent, #06b6d4);
+  color: var(--lmg-accent-strong, #0891b2); font-weight: 700;
+}
+.spine-floor-label { line-height: 1; flex-shrink: 0; font-weight: 600; }
+.spine-floor-tgts { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; overflow: hidden; }
+.spine-tgt {
+  font-size: 10px; font-weight: 600; line-height: 1.3; padding: 0 5px;
+  border: 1px solid; border-radius: 8px; background: rgba(255,255,255,0.92);
+  max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.spine-empty { color: var(--lmg-text-muted); font-size: 11px; text-align: center; padding: 12px 0; }
+
+/* 2026-06-02: 室内静态层 (标识物/设备) */
+.indoor-static-layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+.static-marker {
+  position: absolute; transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 1px; pointer-events: auto;
+}
+.static-marker .sm-icon { font-size: 15px; line-height: 1; filter: drop-shadow(0 0 1px rgba(255,255,255,0.95)); }
+.lm-marker-h .sm-icon { color: #8b5cf6; }
+.dev-marker-h .sm-icon { font-size: 13px; }
+.static-marker .sm-label {
+  font-size: 10px; background: rgba(255,255,255,0.92); padding: 0 4px; border-radius: 3px;
+  white-space: nowrap; color: var(--lmg-text-secondary); max-width: 90px; overflow: hidden; text-overflow: ellipsis;
+}
+.dev-marker-h .sm-label { display: none; }
+/* 2026-06-02: 室内 marker — 照搬实时 IndoorViewEmbedded (3D 大头针 + 标识物 billboard + 悬浮气泡) */
+.indoor-static-layer { transform-style: preserve-3d; }
+.history-markers-layer { transform-style: preserve-3d; }
+.dev-marker {
+  position: absolute;
+  width: 0; height: 0;
+  pointer-events: auto;
+  cursor: default;
+  z-index: 1;
+  transform: scale(var(--inv-zoom, 1));   /* 抵消 board scale, 固定屏幕尺寸; origin=针尖 */
+  transform-origin: center bottom;
+  transform-style: preserve-3d;
+}
+.dev-pin-stem {
+  position: absolute;
+  left: 50%; bottom: 0;
+  width: 0; height: 0;
+  transform-origin: center bottom;
+}
+.dev-pin-cap {
+  position: absolute;
+  left: 50%; bottom: 62px;
+  width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.92);
+  border: 2px solid var(--mk-color);
+  border-radius: 8px;
+  box-shadow: 0 6px 16px rgba(8, 15, 40, 0.12), 0 0 14px var(--mk-color);
+  color: var(--mk-color);
+  font-size: 13px; font-weight: 700;
+  transform: translateX(-50%);
+  transform-origin: center bottom;
+  transition: box-shadow 0.15s;
+  z-index: 3;
+}
+.dev-marker:hover .dev-pin-cap {
+  box-shadow: 0 8px 20px rgba(0,0,0,.7), 0 0 22px var(--mk-color);
+}
+.dev-pin-line {
+  position: absolute;
+  left: 50%; bottom: 6px;
+  width: 1.5px; height: 56px;
+  transform: translateX(-50%);
+  background: linear-gradient(to bottom, var(--mk-color) 0%, var(--mk-color) 70%, transparent 100%);
+  border-radius: 1px;
+  z-index: 2;
+}
+.dev-pin-glow {
+  position: absolute;
+  left: 50%; bottom: 0;
+  width: 14px; height: 7px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--mk-color) 0%, transparent 70%);
+  animation: dev-glow-pulse 1.8s ease-in-out infinite;
+  z-index: 1;
+}
+@keyframes dev-glow-pulse {
+  0%, 100% { transform: translateX(-50%) scale(1);   opacity: 0.9; }
+  50%      { transform: translateX(-50%) scale(1.5); opacity: 0.4; }
+}
+.mk-online  { --mk-color: #06b6d4; }
+.mk-offline { --mk-color: var(--lmg-text-muted, #94a3b8); }
+.mk-alarm   { --mk-color: #ef4444; }
+.mk-alarm .dev-pin-cap { animation: alarm-cap-blink 1s ease-in-out infinite; }
+@keyframes alarm-cap-blink {
+  0%, 100% { box-shadow: 0 4px 12px rgba(0,0,0,.6), 0 0 14px #ef4444; }
+  50%      { box-shadow: 0 4px 12px rgba(0,0,0,.6), 0 0 30px #ef4444, 0 0 10px #fca5a5; }
+}
+/* 标识物 marker — 0×0 锚点 + 居中 billboard 内层 */
+.lm-marker {
+  position: absolute;
+  width: 0; height: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.lm-inner {
+  position: absolute;
+  left: 0; top: 0;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 2px;
+  pointer-events: auto;
+  cursor: default;
+}
+.lm-label {
+  font-size: 10px;
+  color: #475569;
+  background: rgba(255, 255, 255, 0.82);
+  padding: 0 5px; border-radius: 6px;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(8, 15, 40, 0.12);
+  max-width: 96px; overflow: hidden; text-overflow: ellipsis;
+}
+.lm-fallback {
+  width: 30px; height: 30px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.85); color: #fff;
+  font-size: 16px;
+}
+/* 查询对象大头针 label (在 stem 内, 随 billboard 面向相机) */
+.hm-track-label {
+  position: absolute;
+  left: 50%; bottom: 96px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 11px; font-weight: 600;
+  color: #0f172a;
+  background: rgba(255,255,255,0.92);
+  padding: 1px 6px; border-radius: 8px;
+  box-shadow: 0 1px 3px rgba(8,15,40,0.2);
+  z-index: 4;
+}
+/* 悬浮信息气泡 (Teleport 到 body; scoped 仍生效因 Teleport 保留 scope id) */
+.indoor-hover-tip {
+  position: fixed;
+  z-index: 1200;
+  pointer-events: none;
+  transform: translate(14px, 14px);
+  min-width: 110px; max-width: 240px;
+  padding: 8px 11px;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(8, 15, 40, 0.18);
+  font-size: 12px; color: #0f172a;
+  line-height: 1.4;
+}
+.indoor-hover-tip .iht-title {
+  font-weight: 600;
+  display: flex; align-items: center; gap: 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.indoor-hover-tip .iht-line { font-size: 11px; color: #64748b; margin-top: 3px; }
+.indoor-hover-tip .iht-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.indoor-hover-tip .iht-dot.st-online   { background: #06b6d4; box-shadow: 0 0 5px rgba(6,182,212,0.7); }
+.indoor-hover-tip .iht-dot.st-alarm    { background: #ef4444; box-shadow: 0 0 5px rgba(239,68,68,0.7); }
+.indoor-hover-tip .iht-dot.st-offline  { background: #94a3b8; }
+.indoor-hover-tip .iht-dot.st-landmark { background: #10b981; box-shadow: 0 0 5px rgba(16,185,129,0.7); }
+/* 委托 hover 时光标 pointer */
+.indoor-center.has-marker-hover .center-floor { cursor: pointer; }
+.fc-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--lmg-text-secondary); cursor: pointer; user-select: none; }
+.fc-toggle input { cursor: pointer; }
 
 /* S7.C 室内集成 — 详情面板填满右栏 + 顶部返回按钮 */
 .ddp-back-bar {
@@ -1843,9 +2190,9 @@ onUnmounted(() => {
   border: 1px solid color-mix(in srgb, var(--ut-color) 35%, transparent);
   font-size: 11px;
 }
-/* 底部控制: 平面/透视/深度 */
+/* 2026-06-02: 控制条移到视口下方正中 (在底部播放器之上, 避开右上角图层按钮) */
 .floor-controls {
-  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+  position: absolute; bottom: 232px; left: 50%; transform: translateX(-50%);
   display: flex; gap: 4px;
   padding: 5px;
   background: rgba(255, 255, 255, 0.80);
@@ -2057,71 +2404,43 @@ onUnmounted(() => {
   pointer-events: none;
   z-index: 6;
 }
-.history-marker {
-  pointer-events: auto;
-}
-.hm-dot {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--marker-color, #3b82f6);
-  border: 2px solid #fff;
-  box-shadow: 0 0 8px var(--marker-color, #3b82f6),
-              0 1px 4px rgba(8, 15, 40, 0.10);
-}
-/* Sprint 2C: A3 当前帧 marker 光圈 (仅 playing=true 时呼吸) */
-.history-marker.playing .hm-dot {
-  animation: marker-glow 1.4s ease-in-out infinite;
-}
-@keyframes marker-glow {
-  0%, 100% {
-    box-shadow: 0 0 8px var(--marker-color, #3b82f6),
-                0 1px 4px rgba(8, 15, 40, 0.10);
-  }
-  50% {
-    box-shadow: 0 0 18px var(--marker-color, #3b82f6),
-                0 0 28px var(--marker-color, #3b82f6),
-                0 1px 4px rgba(8, 15, 40, 0.10);
-  }
-}
-.hm-label {
+/* 2026-06-02: 楼层切换醒目 banner (居中, transient) */
+.floor-change-banner {
   position: absolute;
-  bottom: 100%;
-  left: 50%;
-  transform: translateX(-50%) translateY(-4px);
-  white-space: nowrap;
-  font-size: 11px;
-  color: var(--lmg-text-primary);
-  background: rgba(255, 255, 255, 0.92);
-  padding: 2px 6px;
-  border-radius: 3px;
-  font-weight: 500;
+  left: 50%; top: 38%;
+  transform: translate(-50%, -50%);
+  display: flex; align-items: center; gap: 12px;
+  padding: 14px 26px;
+  background: rgba(15, 23, 42, 0.86); color: #fff;
+  border-radius: 14px; font-weight: 700;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+  z-index: 30; pointer-events: none; white-space: nowrap;
 }
+.floor-change-banner .fcb-arrow { font-size: 30px; line-height: 1; }
+.floor-change-banner.is-up .fcb-arrow { color: #fca5a5; }
+.floor-change-banner.is-down .fcb-arrow { color: #93c5fd; }
+.floor-change-banner .fcb-text { font-size: 16px; }
+.floor-change-banner .fcb-floors { font-size: 15px; font-family: var(--font-mono, monospace); opacity: 0.95; }
+.floor-arrow-enter-active, .floor-arrow-leave-active { transition: opacity 0.35s, transform 0.35s; }
+.floor-arrow-enter-from { opacity: 0; transform: translate(-50%, -40%) scale(0.85); }
+.floor-arrow-leave-to { opacity: 0; transform: translate(-50%, -60%) scale(1.05); }
 
-/* Sprint 2B Plan B: 楼层切换垂直箭头 */
-.floor-arrow {
-  position: absolute;
-  right: 80px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 12px 16px;
-  background: rgba(255, 255, 255, 0.88);
-  border-radius: 8px;
-  font-weight: 700;
-  z-index: 30;
-  pointer-events: none;
+/* 2026-06-02: 非主对象楼层切换提示 (顶部居中堆叠) */
+.other-floor-msgs {
+  position: absolute; top: 64px; left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 6px; align-items: center;
+  z-index: 28; pointer-events: none;
 }
-.floor-arrow.arrow-up { color: #ef4444; }
-.floor-arrow.arrow-down { color: #3b82f6; }
-.floor-arrow-icon { font-size: 36px; line-height: 1; }
-.floor-arrow-label { font-size: 13px; color: var(--lmg-text-secondary); }
-.floor-arrow-enter-active, .floor-arrow-leave-active { transition: opacity 0.3s, transform 0.3s; }
-.floor-arrow-enter-from { opacity: 0; transform: translateY(-50%) scale(0.8); }
-.floor-arrow-leave-to { opacity: 0; transform: translateY(-50%) scale(1.1); }
+.ofm-item {
+  display: flex; align-items: center; gap: 6px; padding: 5px 12px;
+  background: rgba(255,255,255,0.95); border: 1px solid; border-left-width: 3px;
+  border-radius: 8px; font-size: 12px; color: var(--lmg-text-primary);
+  box-shadow: 0 4px 14px rgba(8,15,40,0.12); white-space: nowrap;
+}
+.ofm-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.ofm-arrow { font-weight: 700; }
+.ofm-enter-active, .ofm-leave-active { transition: opacity 0.3s, transform 0.3s; }
+.ofm-enter-from, .ofm-leave-to { opacity: 0; transform: translateY(-8px); }
 
 /* Sprint 2C: A1 跨楼层 ghost toast */
 .indoor-ghost-toast {

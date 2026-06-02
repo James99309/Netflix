@@ -16,12 +16,11 @@
 
 import { createMarkerEl } from '../realtime/markerRenderer'
 
-const SEG_SIZE = 8  // 每段 N 个点 (越小色块越细致 / 性能越差)
-
 export function createTrajectoryRenderer(map) {
   /** @type {Map<number, {color, points, polylines, stops, marker, stopMarkers}>} */
   const devices = new globalThis.Map()
   let currentPlaybackTs = 0
+  let vis = { trajectory: true, stops: true }   // 2026-06-02: 图层显隐
 
   function setTrajectories(trajectoriesByDevice) {
     // trajectoriesByDevice: Map<deviceId, { device_id, color, points, stops, _device }>
@@ -34,40 +33,24 @@ export function createTrajectoryRenderer(map) {
   }
 
   function _setOne(deviceId, t) {
-    const polylines = _buildPolylines(t.points, t.color)
-    polylines.forEach(p => map.add(p))
+    // 2026-06-02: 改用 2 条 polyline (已播实线 / 未播虚线), setPlaybackProgress 内按插值点精确切分,
+    //   修复旧 8 点分段在跨段时整段点亮 → 渲染进度超过 marker 的 bug.
+    const outdoorPoints = (t.points || [])
+      .filter(p => p.mode === 'outdoor' && p.outdoor)
+      .map(p => ({ ts: new Date(p.ts).getTime(), lng: p.outdoor.lng, lat: p.outdoor.lat }))
+    const playedPoly = new window.AMap.Polyline({
+      path: [], strokeColor: t.color, strokeWeight: 4, strokeOpacity: 1.0, strokeStyle: 'solid', zIndex: 82,
+    })
+    const futurePoly = new window.AMap.Polyline({
+      path: [], strokeColor: t.color, strokeWeight: 4, strokeOpacity: 0.3, strokeStyle: 'dashed', zIndex: 80,
+    })
+    map.add(playedPoly)
+    map.add(futurePoly)
     const stopMarkers = _buildStopMarkers(t.stops || [])
     stopMarkers.forEach(s => map.add(s))
     const marker = _buildCurrentMarker(t._device, t.color)
     if (marker) map.add(marker)
-    devices.set(deviceId, { ...t, polylines, stopMarkers, marker })
-  }
-
-  /**
-   * 按时间切片切成 N 段 polyline. 每段一个 AMap.Polyline.
-   * indoor 段跳过 (Sprint 2A).
-   */
-  function _buildPolylines(points, color) {
-    const segments = []
-    const outdoorOnly = points.filter(p => p.mode === 'outdoor' && p.outdoor)
-    for (let i = 0; i < outdoorOnly.length; i += SEG_SIZE) {
-      const segPoints = outdoorOnly.slice(i, Math.min(i + SEG_SIZE + 1, outdoorOnly.length))  // 多 1 个点保段间连续
-      if (segPoints.length < 2) break
-      const path = segPoints.map(p => [p.outdoor.lng, p.outdoor.lat])
-      const startTs = new Date(segPoints[0].ts).getTime()
-      const endTs = new Date(segPoints[segPoints.length - 1].ts).getTime()
-      const poly = new window.AMap.Polyline({
-        path,
-        strokeColor: color,
-        strokeWeight: 4,
-        strokeOpacity: 0.3,        // 默认未播
-        strokeStyle: 'dashed',
-        zIndex: 80,
-        extData: { startTs, endTs },
-      })
-      segments.push(poly)
-    }
-    return segments
+    devices.set(deviceId, { ...t, outdoorPoints, playedPoly, futurePoly, stopMarkers, marker })
   }
 
   /**
@@ -105,81 +88,111 @@ export function createTrajectoryRenderer(map) {
 
   function _buildCurrentMarker(device, color) {
     if (!device) return null
-    const el = createMarkerEl({ device, status: 'online', selected: true, isPrimary: true, stale: false })
-    // 覆盖 status ring + track ring 颜色为 device.color
-    const sr = el.querySelector('.rt-marker__status-ring')
-    const tr = el.querySelector('.rt-marker__track-ring')
+    // head = 原圆 marker (status/track ring 重新着色为 device.color)
+    const head = createMarkerEl({ device, status: 'online', selected: true, isPrimary: true, stale: false })
+    const sr = head.querySelector('.rt-marker__status-ring')
+    const tr = head.querySelector('.rt-marker__track-ring')
     if (sr) sr.style.borderColor = color
     if (tr) { tr.style.borderColor = color; tr.style.boxShadow = `inset 0 0 0 2px #fff` }
+    head.style.position = head.style.position || 'relative'
+    // 名称 label — 移到 head 上方, 给下方垂线让位
+    const lbl = document.createElement('div')
+    lbl.textContent = device.name || `设备 ${device.device_id}`
+    lbl.style.cssText = 'position:absolute;left:50%;bottom:100%;transform:translate(-50%,-4px);white-space:nowrap;'
+      + 'font-size:11px;font-weight:600;color:#0f172a;background:rgba(255,255,255,0.92);'
+      + 'padding:1px 6px;border-radius:8px;box-shadow:0 1px 3px rgba(8,15,40,0.2);pointer-events:none;'
+    lbl.style.border = `1px solid ${color}`
+    head.appendChild(lbl)
+    // 2026-06-02: 大头钉 — head 上 + 较短垂线下, tip(底端)锚 lng/lat
+    const wrap = document.createElement('div')
+    wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;'
+    const stem = document.createElement('div')
+    stem.style.cssText = `width:2px;height:14px;background:${color};opacity:0.9;`
+    wrap.appendChild(head)
+    wrap.appendChild(stem)
     return new window.AMap.Marker({
       position: [0, 0],  // 占位, setPlaybackProgress 内更新
-      content: el,
-      offset: new window.AMap.Pixel(-14, -28),
+      content: wrap,
+      offset: new window.AMap.Pixel(-14, -42),  // tip 锚 lng/lat: head≈28 + stem 14 (部署后可按截图微调)
       zIndex: 200,
       extData: { device_id: device.device_id, color },
     })
   }
 
   /**
-   * 按 currentTs 调整: 每条 polyline 的 opacity/style + 当前 marker 位置.
+   * 按 currentTs 切分已播/未播 path (在插值当前点处切, 线端 = marker) + 更新 marker.
    */
   function setPlaybackProgress(playbackTs) {
     currentPlaybackTs = playbackTs
     for (const [, d] of devices) {
-      // polyline opacity
-      for (const poly of d.polylines) {
-        const ext = poly.getExtData()
-        if (ext.endTs <= playbackTs) {
-          poly.setOptions({ strokeOpacity: 1.0, strokeStyle: 'solid' })
-        } else if (ext.startTs >= playbackTs) {
-          poly.setOptions({ strokeOpacity: 0.3, strokeStyle: 'dashed' })
-        } else {
-          // 段内插值 — 简化: 整段实线显示, 不分割
-          poly.setOptions({ strokeOpacity: 0.8, strokeStyle: 'solid' })
-        }
-      }
-      // 当前 marker 位置插值
+      _updatePaths(d, playbackTs)
       _updateCurrentMarker(d, playbackTs)
     }
   }
 
-  function _updateCurrentMarker(d, ts) {
-    if (!d.marker || !d.points || !d.points.length) return
-    // 找最近的两个 outdoor 点夹住 ts (indoor 段 hide)
+  // 当前 outdoor 插值位置 [lng,lat]; 当前段非 outdoor (indoor/无) → null
+  function _currentOutdoorPos(d, ts) {
     const points = d.points
+    if (!points || !points.length) return null
     let prev = null, next = null
     for (let i = 0; i < points.length; i++) {
       const pTs = new Date(points[i].ts).getTime()
       if (pTs <= ts) prev = points[i]
       else { next = points[i]; break }
     }
-    if (!prev) {
-      d.marker.hide?.()
-      return
-    }
-    if (prev.mode !== 'outdoor') {
-      // indoor 段 → Sprint 2A 不渲染
-      d.marker.hide?.()
-      return
-    }
-    let position
-    if (next && next.mode === 'outdoor') {
+    if (!prev || prev.mode !== 'outdoor' || !prev.outdoor) return null
+    if (next && next.mode === 'outdoor' && next.outdoor) {
       const t1 = new Date(prev.ts).getTime(), t2 = new Date(next.ts).getTime()
       const r = t2 > t1 ? (ts - t1) / (t2 - t1) : 0
-      position = [
+      return [
         prev.outdoor.lng + (next.outdoor.lng - prev.outdoor.lng) * r,
         prev.outdoor.lat + (next.outdoor.lat - prev.outdoor.lat) * r,
       ]
-    } else {
-      position = [prev.outdoor.lng, prev.outdoor.lat]
     }
-    d.marker.setPosition(position)
+    return [prev.outdoor.lng, prev.outdoor.lat]
+  }
+
+  // 2026-06-02: 图层显隐 — trajectory(线+marker) / stops(停留圈)
+  function setVisibility(v) {
+    vis = { ...vis, ...(v || {}) }
+    for (const [, d] of devices) {
+      for (const s of (d.stopMarkers || [])) { vis.stops ? s.show?.() : s.hide?.() }
+    }
+    setPlaybackProgress(currentPlaybackTs)
+  }
+
+  function _updatePaths(d, ts) {
+    if (!vis.trajectory) { d.playedPoly?.setPath([]); d.futurePoly?.setPath([]); return }
+    const od = d.outdoorPoints || []
+    const played = []
+    const future = []
+    for (const p of od) {
+      if (p.ts <= ts) played.push([p.lng, p.lat])
+      else future.push([p.lng, p.lat])
+    }
+    // 在插值当前点处切: 已播末端 = marker, 未播起点 = marker (仅当前段是 outdoor)
+    const cur = _currentOutdoorPos(d, ts)
+    if (cur) {
+      played.push(cur)
+      future.unshift(cur)
+    }
+    d.playedPoly?.setPath(played.length >= 2 ? played : [])
+    d.futurePoly?.setPath(future.length >= 2 ? future : [])
+  }
+
+  function _updateCurrentMarker(d, ts) {
+    if (!d.marker) return
+    // 2026-06-02: 对象图标(marker)始终显示, 不受 trajectory(线) 图层开关影响; trajectory 仅控制 polyline
+    const pos = _currentOutdoorPos(d, ts)
+    if (!pos) { d.marker.hide?.(); return }  // indoor 段 → 不渲染 outdoor marker
+    d.marker.setPosition(pos)
     d.marker.show?.()
   }
 
   function clear() {
     for (const [, d] of devices) {
-      d.polylines?.forEach(p => map.remove(p))
+      if (d.playedPoly) map.remove(d.playedPoly)
+      if (d.futurePoly) map.remove(d.futurePoly)
       d.stopMarkers?.forEach(s => map.remove(s))
       if (d.marker) map.remove(d.marker)
     }
@@ -190,5 +203,5 @@ export function createTrajectoryRenderer(map) {
     clear()
   }
 
-  return { setTrajectories, setPlaybackProgress, destroy }
+  return { setTrajectories, setPlaybackProgress, setVisibility, destroy }
 }
