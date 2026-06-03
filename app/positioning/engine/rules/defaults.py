@@ -68,6 +68,7 @@ KPI_PARAMS_DEFAULTS = {
     'hampel_window': 5,
     'hampel_k': 3.0,
     'state_ttl_sec': 30,
+    'accuracy_floor_m': 2.0,
 }
 
 # Spec C 融合参数兜底默认 (kpi scope 缺键时用)
@@ -77,6 +78,7 @@ FUSION_PARAM_DEFAULTS = {
     'hampel_window': 5,
     'hampel_k': 3.0,
     'state_ttl_sec': 30,
+    'accuracy_floor_m': 2.0,
 }
 
 

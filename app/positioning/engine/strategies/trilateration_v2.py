@@ -27,6 +27,7 @@ class TrilaterationV2:
         rules = get_rules_cache()
         params = fusion_params(rules)
         store = get_filter_store()
+        min_beacons = int(rules.global_settings().get('min_beacons_for_trilateration', 3) or 3)
 
         # 1) 解析信标 → (Device, rssi)
         resolved = []
@@ -38,7 +39,7 @@ class TrilaterationV2:
             if dev is None or dev.indoor_pos_x is None or dev.indoor_pos_y is None or dev.floor_id is None:
                 continue
             resolved.append((dev, float(b.rssi)))
-        if len(resolved) < 3:
+        if len(resolved) < min_beacons:
             return None
 
         # 2) Hampel 离群过滤 (按 device×beacon 历史)
@@ -47,6 +48,7 @@ class TrilaterationV2:
             key = f'{dev.major}:{dev.minor}'
             hist = store.get_rssi_history(obs.device_id, key)
             val, _is_out = hampel_filter(hist, rssi, k=params['hampel_k'])
+            # push 原始 rssi (非过滤值) — 保留真实历史, 让持续电平漂移最终重新基线化
             store.push_rssi(obs.device_id, key, rssi, maxlen=int(params['hampel_window']))
             filtered.append((dev, val))
 
@@ -74,7 +76,7 @@ class TrilaterationV2:
         votes = defaultdict(float)
         floor_area = {}
         for dev, rssi in filtered:
-            votes[dev.floor_id] += (rssi + 100.0)  # 线性化保正
+            votes[dev.floor_id] += max(0.0, rssi + 100.0)  # 线性化保正, guard rssi<-100
             floor_area[dev.floor_id] = dev.area_id
         floor_id = max(votes, key=votes.get)
         area_id = floor_area[floor_id]
@@ -91,7 +93,7 @@ class TrilaterationV2:
             store.set_kalman(obs.device_id, st)
 
         # 8) 输出 (最近信标 = 最强信标 sdev, 步骤 3 已取)
-        accuracy = max(rms, 2.0)
+        accuracy = max(rms, params['accuracy_floor_m'])
         return DevicePosition(
             device_id=obs.device_id, ts=obs.ts, mode='indoor', source=self.SOURCE,
             accuracy_m=accuracy, is_stale=False,
