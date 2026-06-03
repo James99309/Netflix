@@ -8,6 +8,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from terminal_north.routers import health
 from terminal_north.routers import terminal_auth
 from terminal_north.routers import terminal_report
+from terminal_north.ws import subscribe as ws_subscribe
 
 
 @asynccontextmanager
@@ -37,6 +38,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(terminal_auth.router)
     app.include_router(terminal_report.router)
+    app.include_router(ws_subscribe.router)
     return app
 
 
