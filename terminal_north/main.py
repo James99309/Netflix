@@ -6,12 +6,18 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from terminal_north.routers import health
+from terminal_north.routers import terminal_auth
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # WSManager / InternalClient 在后续 Task 接入
     yield
+    try:
+        from terminal_north.internal_client import get_internal_client
+        await get_internal_client().aclose()
+    except Exception:
+        pass
 
 
 def create_app() -> FastAPI:
@@ -28,6 +34,7 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(health.router)
+    app.include_router(terminal_auth.router)
     return app
 
 
