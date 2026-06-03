@@ -62,4 +62,25 @@ KPI_PARAMS_DEFAULTS = {
     'enable_auto_recommendation': True,
     'min_recommend_gain_m2': 30.0,
     'max_recommendations_per_floor': 5,
+    # Spec C 融合算法参数
+    'kalman_q': 0.5,
+    'kalman_r': 2.0,
+    'hampel_window': 5,
+    'hampel_k': 3.0,
+    'state_ttl_sec': 30,
 }
+
+# Spec C 融合参数兜底默认 (kpi scope 缺键时用)
+FUSION_PARAM_DEFAULTS = {
+    'kalman_q': 0.5,
+    'kalman_r': 2.0,
+    'hampel_window': 5,
+    'hampel_k': 3.0,
+    'state_ttl_sec': 30,
+}
+
+
+def fusion_params(rules_cache):
+    """从 kpi scope 读融合参数, 缺键回退 FUSION_PARAM_DEFAULTS."""
+    kpi = rules_cache.kpi() or {}
+    return {k: kpi.get(k, v) for k, v in FUSION_PARAM_DEFAULTS.items()}
