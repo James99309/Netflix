@@ -36,6 +36,7 @@ from app.models.position import (
     DevicePositionCurrent, DevicePositionTs,
     LocationRule, LocationCalibration, FloorZone,
 )  # LOC-A 定位中台 Spec A (2026-05-29)
+from app.models.terminal_session import TerminalSession  # LOC-B Spec B §5 (2026-06-03)
 
 __all__ = [
     "Area", "Floor", "WorkUnit", "Project", "System", "Department",
@@ -58,4 +59,5 @@ __all__ = [
     "AreaPresenceSnapshot",
     "DevicePositionCurrent", "DevicePositionTs",
     "LocationRule", "LocationCalibration", "FloorZone",
+    "TerminalSession",
 ]

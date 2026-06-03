@@ -2425,6 +2425,30 @@ def _auto_migrate():
         db.session.rollback()
         print(f'[migrate] LOC-A location_rules seeds skipped: {e}')
 
+    # LOC-B (Spec B): terminal_sessions — PNR2100 登录会话归属
+    try:
+        db.session.execute(text("""
+            CREATE TABLE IF NOT EXISTS terminal_sessions (
+                id SERIAL PRIMARY KEY,
+                sn VARCHAR(64) NOT NULL,
+                device_id INTEGER NOT NULL REFERENCES devices(id),
+                personnel_id INTEGER REFERENCES personnel(id),
+                token VARCHAR(128),
+                login_at TIMESTAMP DEFAULT now(),
+                logout_at TIMESTAMP,
+                last_seen_at TIMESTAMP DEFAULT now(),
+                status VARCHAR(16) DEFAULT 'active'
+            )"""))
+        db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_terminal_sessions_sn ON terminal_sessions(sn)"))
+        db.session.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_terminal_sessions_active_device "
+            "ON terminal_sessions(device_id) WHERE logout_at IS NULL"))
+        db.session.commit()
+        print('[migrate] LOC-B terminal_sessions ready')
+    except Exception as e:
+        db.session.rollback()
+        print(f'[migrate] LOC-B terminal_sessions skipped: {e}')
+
 
 # ──────────────────────────────────────────────────────────────────────────
 # G-027 (2026-05-19): 健康度调度器装载
