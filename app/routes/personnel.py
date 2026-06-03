@@ -133,18 +133,29 @@ def _attach_live_pos(result):
 
     from app.models.device import DeviceBinding
     from app.models.position import DevicePositionCurrent
+    from app.models.terminal_session import TerminalSession
+    from app.services.terminal_identity import resolve_personnel_for_device
 
-    # 批查询 1: 活动绑定 personnel_id -> device_id (取最新一条活动绑定)
-    bindings = (DeviceBinding.query
-                .filter(DeviceBinding.personnel_id.in_(pids))
-                .filter(DeviceBinding.unbound_at.is_(None))
-                .order_by(DeviceBinding.id.asc())
-                .all())
+    # 候选设备 = 这些人的活动绑定设备 ∪ 活动登录会话设备
+    cand_dev_ids = set()
+    for b in (DeviceBinding.query
+              .filter(DeviceBinding.personnel_id.in_(pids))
+              .filter(DeviceBinding.unbound_at.is_(None)).all()):
+        if b.device_id is not None:
+            cand_dev_ids.add(b.device_id)
+    for s in (TerminalSession.query
+              .filter(TerminalSession.personnel_id.in_(pids))
+              .filter(TerminalSession.logout_at.is_(None)).all()):
+        if s.device_id is not None:
+            cand_dev_ids.add(s.device_id)
+
+    # 归属: 每个设备由 resolver 决定属于谁 (登录会话优先→回退预设). 反查成 pid->dev.
     pid_to_devid = {}
-    for b in bindings:
-        # 同一人多条活动绑定时取最后扫描到的 (id 最大), 与单机语义一致
-        pid_to_devid[b.personnel_id] = b.device_id
-    dev_ids = list({d for d in pid_to_devid.values() if d is not None})
+    for dev_id in cand_dev_ids:
+        owner = resolve_personnel_for_device(dev_id)
+        if owner is not None:
+            pid_to_devid[owner] = dev_id
+    dev_ids = list(cand_dev_ids)
 
     # 批查询 2: device_position_current
     pos_by_dev = {}

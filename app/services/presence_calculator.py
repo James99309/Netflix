@@ -28,10 +28,17 @@ def _positionable_personnel(project_id: int) -> List[Personnel]:
         .filter(DeviceBinding.personnel_id.isnot(None))
         .distinct()
     )
+    from app.models.terminal_session import TerminalSession
+    session_pids = (
+        db.session.query(TerminalSession.personnel_id)
+        .filter(TerminalSession.logout_at.is_(None))
+        .filter(TerminalSession.personnel_id.isnot(None))
+        .distinct()
+    )
     return (
         Personnel.query
         .filter(Personnel.project_id == project_id)
-        .filter(Personnel.id.in_(bound_pids))
+        .filter(db.or_(Personnel.id.in_(bound_pids), Personnel.id.in_(session_pids)))
         .all()
     )
 

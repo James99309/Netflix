@@ -118,9 +118,10 @@ def test_compute_area_online_counts(presence_fixture, app):
 def test_compute_project_presence_overview(presence_fixture, app):
     with app.app_context():
         result = compute_project_presence(presence_fixture['project_id'])
-        # p1/p2/p3 在线, p4/p5 离线
+        # positionable-only: p5(无绑定)不计入 (Spec A 2d4d479)
+        # p1/p2/p3 在线(各有活动绑定+设备 online), p4 离线, p5 无绑定被排除
         assert result['overview']['online'] == 3
-        assert result['overview']['offline'] == 2
+        assert result['overview']['offline'] == 1
 
 
 from app.jobs.presence_snapshot import job_snapshot_area_presence, _aligned_now
@@ -188,7 +189,7 @@ def test_presence_endpoint_structure(presence_fixture, authed_client, app):
     assert 'overview' in data
     assert 'areas' in data
     assert data['overview']['online'] == 3
-    assert data['overview']['offline'] == 2
+    assert data['overview']['offline'] == 1  # positionable-only: p5(无绑定)不计入 (Spec A 2d4d479)
     # areas 应包含 a1, a2, 室外 (3 行)
     assert len(data['areas']) == 3
     names = {a['area_name'] for a in data['areas']}
