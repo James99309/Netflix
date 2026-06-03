@@ -9,8 +9,10 @@ from typing import Optional
 
 @dataclass
 class BeaconObservation:
-    beacon_code: str
+    beacon_code: str | None = None
     rssi: Optional[int] = None              # dBm, None=单点信标不知强度
+    major: Optional[int] = None             # iBeacon major (PNR2100 多信标)
+    minor: Optional[int] = None             # iBeacon minor
 
 
 @dataclass

@@ -16,16 +16,23 @@ class NearestBeaconV1(BaseStrategy):
     DEFAULT_ACCURACY_M = 5.0
 
     def locate(self, obs: PositionObservation) -> DevicePosition:
-        beacon_code = obs.beacons[0].beacon_code
-        beacon = Device.query.filter(
-            or_(Device.device_code == beacon_code, Device.ble_uuid == beacon_code)
-        ).filter(Device.deleted_at.is_(None)).first()
+        # 取 RSSI 最强信标(无 rssi 视为最弱); 全无 rssi 时退化为第一个
+        b = max(obs.beacons, key=lambda x: (x.rssi if x.rssi is not None else -9999))
+        beacon = None
+        if b.beacon_code:
+            beacon = Device.query.filter(
+                or_(Device.device_code == b.beacon_code, Device.ble_uuid == b.beacon_code)
+            ).filter(Device.deleted_at.is_(None)).first()
+        elif b.major is not None and b.minor is not None:
+            beacon = Device.query.filter_by(major=b.major, minor=b.minor).filter(
+                Device.deleted_at.is_(None)).first()
+        ref = b.beacon_code or f"{b.major}:{b.minor}"
 
         if beacon is None:
-            logger.warning('NearestBeaconV1: beacon code %s not found', beacon_code)
+            logger.warning('NearestBeaconV1: beacon %s not found', ref)
             return DevicePosition(
                 device_id=obs.device_id, ts=obs.ts, mode='unknown', source=self.SOURCE,
-                is_stale=False, algo_metadata={'reason': 'beacon_not_found', 'beacon_code': beacon_code})
+                is_stale=False, algo_metadata={'reason': 'beacon_not_found', 'beacon_ref': ref})
 
         has_indoor = (beacon.area_id and beacon.floor_id
                       and beacon.indoor_pos_x is not None and beacon.indoor_pos_y is not None)
@@ -39,14 +46,14 @@ class NearestBeaconV1(BaseStrategy):
                     area_id=beacon.area_id, floor_id=beacon.floor_id,
                     x=beacon.indoor_pos_x, y=beacon.indoor_pos_y,
                     nearest_beacon_id=beacon.id, distance_to_beacon_m=0.0),
-                algo_metadata={'beacon_code': beacon_code})
+                algo_metadata={'beacon_ref': ref, 'beacon_id': beacon.id})
 
         if has_outdoor:
             return DevicePosition(
                 device_id=obs.device_id, ts=obs.ts, mode='outdoor', source=self.SOURCE,
                 accuracy_m=self.DEFAULT_ACCURACY_M, is_stale=False,
                 outdoor=OutdoorPosition(lng=beacon.position_lng, lat=beacon.position_lat),
-                algo_metadata={'beacon_code': beacon_code})
+                algo_metadata={'beacon_ref': ref, 'beacon_id': beacon.id})
 
         return DevicePosition(
             device_id=obs.device_id, ts=obs.ts, mode='unknown', source=self.SOURCE,
