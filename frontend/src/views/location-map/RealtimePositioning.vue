@@ -648,7 +648,7 @@ function refreshOutdoorMarkers() {
 
     let mk = outdoorMarkers.get(d.device_id)
     if (!mk) {
-      const el = createMarkerEl({ device: d, status, selected, isPrimary, stale, suppressAlarm: true })
+      const el = createMarkerEl({ device: d, status, selected, isPrimary, stale, suppressAlarm: true, pin: true, name: d.name })
       el.addEventListener('click', () => selectDevice(d.device_id, { addToTrack: true }))
       el.addEventListener('mouseenter', () => {
         hoverDevice.value = d
@@ -670,7 +670,7 @@ function refreshOutdoorMarkers() {
       mk = new window.AMap.Marker({
         position: [pos.outdoor.lng, pos.outdoor.lat],
         content: el,
-        offset: new window.AMap.Pixel(-14, -28),
+        offset: new window.AMap.Pixel(-14, -38),
         extData: { device_id: d.device_id, status, el },
         zIndex: selected ? 200 : 100,
       })

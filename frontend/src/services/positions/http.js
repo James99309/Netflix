@@ -1,7 +1,6 @@
 /**
  * 定位 service HTTP 实现 — 调用真实后端 API.
- * 阶段 2 后端 Mock 推流器落地后切到这个实现.
- * Sprint 0 默认不用 (env VITE_USE_POSITIONS_MOCK=1 启 mock).
+ * 默认实现 (positions/index.js 默认走 http; VITE_USE_POSITIONS_MOCK=1 才回 mock)。
  */
 
 import { api } from '../../api'
@@ -40,11 +39,12 @@ async function getTrajectory(deviceId, params = {}) {
   return api.get(`/api/devices/${deviceId}/trajectory?${qs}`)
 }
 
-async function getTrajectoriesBatch(projectId, deviceIds, params) {
-  // Sprint 2A: 占位 HTTP 实现, 阶段 2 后端落地后真实 endpoint /api/projects/<pid>/trajectories/batch
+async function getTrajectoriesBatch(projectId, deviceIds, params = {}) {
   const ids = (deviceIds || []).join(',')
   const qs = new URLSearchParams({ device_ids: ids, ...params }).toString()
-  return api.get(`/api/projects/${projectId}/trajectories/batch?${qs}`)
+  const resp = await api.get(`/api/projects/${projectId}/trajectories/batch?${qs}`)
+  // 后端返回 { trajectories: [...] }; 消费方 (HistoryTrajectory.vue) 期望 mock 契约 { start, end, results }
+  return { start: params.start, end: params.end, results: resp?.trajectories || [] }
 }
 
 async function getProjectStats(projectId) {

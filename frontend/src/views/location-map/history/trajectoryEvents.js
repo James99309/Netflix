@@ -50,7 +50,7 @@ export function deriveTrajectoryEvents(trajectory) {
     if (prev.mode === 'outdoor' && cur.mode === 'indoor' && cur.indoor) {
       out.push({
         ts, type: 'enter_indoor',
-        label: `进入 ${cur.indoor.area_name || '区域'} ${cur.indoor.floor_label || ''}`.trim(),
+        label: `${cur.indoor.area_name || '区域'} ${cur.indoor.floor_label || ''}`.trim(),
         areaId: cur.indoor.area_id, floorId: cur.indoor.floor_id,
       })
       continue
@@ -59,7 +59,7 @@ export function deriveTrajectoryEvents(trajectory) {
     if (prev.mode === 'indoor' && cur.mode === 'outdoor' && prev.indoor) {
       out.push({
         ts, type: 'exit_indoor',
-        label: `离开 ${prev.indoor.area_name || '区域'}`,
+        label: '室外',
         areaId: prev.indoor.area_id,
       })
       continue
@@ -69,13 +69,13 @@ export function deriveTrajectoryEvents(trajectory) {
       if (cur.indoor.area_id !== prev.indoor.area_id) {
         out.push({
           ts, type: 'area_change',
-          label: `进入 ${cur.indoor.area_name || '区域'}`,
+          label: `${cur.indoor.area_name || '区域'} ${cur.indoor.floor_label || ''}`.trim(),
           areaId: cur.indoor.area_id, floorId: cur.indoor.floor_id,
         })
       } else if (cur.indoor.floor_id !== prev.indoor.floor_id) {
         out.push({
           ts, type: 'floor_change',
-          label: `${cur.indoor.area_name || '区域'} ${prev.indoor.floor_label || ''}→${cur.indoor.floor_label || ''}`,
+          label: `${cur.indoor.area_name || '区域'} ${cur.indoor.floor_label || ''}`.trim(),
           areaId: cur.indoor.area_id, floorId: cur.indoor.floor_id,
         })
       }

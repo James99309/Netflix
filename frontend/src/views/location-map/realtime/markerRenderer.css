@@ -236,3 +236,49 @@
 .rt-static--landmark { border: 2px solid #f59e0b; }
 .rt-static--sysdev   { border: 2px solid #64748b; }
 .rt-static img { display: block; border-radius: 50%; }
+
+
+/* 2026-06-03: 室外大头钉变体 (.rt-marker--pin) — 短垂线 + 名称标题, 与室内图标视觉统一.
+   名称/悬浮/跟踪环复用 rt-marker 既有机制 (createMarkerEl 已带), 这里只补 stem + name 外观. */
+.rt-marker--pin .rt-marker__stem {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 2px;
+  height: 9px;
+  margin-left: -1px;
+  background: #475569;
+  border-radius: 1px;
+  pointer-events: none;
+}
+.rt-marker--pin .rt-marker__stem::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -3px;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
+  background: #475569;
+  border-radius: 50%;
+}
+.rt-marker--pin .rt-marker__name {
+  position: absolute;
+  top: calc(100% + 13px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #1e293b;
+  background: rgba(255, 255, 255, 0.88);
+  padding: 0 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+.rt-marker--pin.rt-marker--selected .rt-marker__name,
+.rt-marker--pin.rt-marker--primary .rt-marker__name {
+  box-shadow: 0 0 0 1.5px var(--lmg-accent, #06b6d4);
+}

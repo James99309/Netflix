@@ -107,7 +107,7 @@ down:
 # 只起 mock-position-publisher 这一个服务, 不碰运行中的 app (保持 dev 模式).
 # 需要 MOCK_INGEST_TOKEN env (长效 JWT, identity=管理员用户 id).
 mock-up:
-	@if [ -z "$$MOCK_INGEST_TOKEN" ]; then echo "ERROR: MOCK_INGEST_TOKEN env required (export MOCK_INGEST_TOKEN=<jwt>)"; exit 1; fi
+	@echo "==> mock-position-publisher (DB 直写, app 内 1Hz broadcaster 推 SSE)"
 	$(COMPOSE) --profile mock up -d --build mock-position-publisher
 	@echo "[OK] mock-position-publisher 启动. 看日志: make mock-logs"
 

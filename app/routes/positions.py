@@ -128,13 +128,22 @@ def get_device_trajectory(did):
 
 
 def _build_trajectory_payload(did, start_str, end_str, rows):
+    # 补区域/楼层名 (前端回放条 tip + 标签需要真实名称, 否则 fallback '区域'). 按 distinct id 各一次查询.
+    from app.models import Area, Floor
+    _aids = {r.area_id for r in rows if r.area_id}
+    _fids = {r.floor_id for r in rows if r.floor_id}
+    _area_names = {a.id: a.name for a in Area.query.with_entities(Area.id, Area.name).filter(Area.id.in_(_aids)).all()} if _aids else {}
+    _floor_names = {f.id: f.name for f in Floor.query.with_entities(Floor.id, Floor.name).filter(Floor.id.in_(_fids)).all()} if _fids else {}
     points = []
     for r in rows:
         p = {'ts': r.ts.isoformat(), 'mode': r.mode}
         if r.lng is not None:
             p['outdoor'] = {'lng': r.lng, 'lat': r.lat}
         if r.area_id and r.floor_id:
-            p['indoor'] = {'area_id': r.area_id, 'floor_id': r.floor_id, 'x': r.indoor_x, 'y': r.indoor_y}
+            p['indoor'] = {'area_id': r.area_id, 'floor_id': r.floor_id,
+                           'area_name': _area_names.get(r.area_id),
+                           'floor_label': _floor_names.get(r.floor_id),
+                           'x': r.indoor_x, 'y': r.indoor_y}
         points.append(p)
     return {'device_id': did, 'start': start_str, 'end': end_str, 'points': points,
             'stats': _compute_trajectory_stats(rows), 'stops': _compute_trajectory_stops(rows)}
