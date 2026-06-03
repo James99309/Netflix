@@ -282,3 +282,84 @@
 .rt-marker--pin.rt-marker--primary .rt-marker__name {
   box-shadow: 0 0 0 1.5px var(--lmg-accent, #06b6d4);
 }
+
+/* 2026-06-03: 室外定位误差圈 — DOM radial-gradient (与室内 SVG 渐变同观感; px 尺寸由 JS 按米/分辨率算). */
+.rt-acc-circle {
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(6,182,212,0.30) 0%, rgba(6,182,212,0.13) 55%, rgba(6,182,212,0) 100%);
+  pointer-events: none;
+}
+
+/* 2026-06-03: pin 人员图标 — 姓名首字 + 黄色底 (与室内 mk-person 同色), 取代 ? 占位 */
+.rt-marker__initial {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: #1e293b;
+}
+.rt-marker--person .rt-marker__icon {
+  background: #fcd34d;
+}
+
+/* 2026-06-03: 室外大头钉 — 与室内 dev-pin 完全一致 (颜色/字体/帽/光晕/名字), 仅垂线短.
+   0×0 锚点 (AMap offset 0,0 → 锚点落 GPS 点), 子元素绝对定位 bottom 从地面起. */
+.rt-marker--pin {
+  position: absolute;
+  width: 0; height: 0;
+  overflow: visible;
+  cursor: pointer;
+  --mk-color: #06b6d4;
+}
+.rt-marker--pin.rt-marker--person { --mk-color: #fcd34d; }
+.rt-marker--pin[data-status="offline"], .rt-marker--pin.rt-marker--stale { --mk-color: #94a3b8; opacity: 0.6; }
+.rt-pin-glow {
+  position: absolute; left: 0; bottom: 0;
+  width: 14px; height: 7px; transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--mk-color) 0%, transparent 70%);
+  animation: rt-pin-glow-pulse 1.8s ease-in-out infinite;
+  z-index: 1; pointer-events: none;
+}
+@keyframes rt-pin-glow-pulse {
+  0%, 100% { transform: translateX(-50%) scale(1);   opacity: 0.9; }
+  50%      { transform: translateX(-50%) scale(1.5); opacity: 0.4; }
+}
+.rt-pin-line {
+  position: absolute; left: 0; bottom: 6px;
+  width: 1.5px; height: 16px; transform: translateX(-50%);
+  background: linear-gradient(to bottom, var(--mk-color) 0%, var(--mk-color) 70%, transparent 100%);
+  border-radius: 1px; z-index: 2; pointer-events: none;
+}
+.rt-pin-cap {
+  position: absolute; left: 0; bottom: 22px;
+  width: 32px; height: 32px; transform: translateX(-50%);
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.92);
+  border: 2px solid var(--mk-color); border-radius: 8px;
+  box-shadow: 0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--mk-color);
+  color: var(--mk-color); font-size: 13px; font-weight: 700;
+  z-index: 3;
+}
+.rt-pin-label { line-height: 1; }
+.rt-pin-name {
+  position: absolute; left: 0; bottom: 58px; transform: translateX(-50%);
+  font-size: 10px; line-height: 1.4; color: #7c5b00;
+  background: rgba(255, 251, 235, 0.92);
+  padding: 0 5px; border-radius: 6px; white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(8,15,40,0.18);
+  max-width: 96px; overflow: hidden; text-overflow: ellipsis;
+  z-index: 4; pointer-events: none;
+}
+.rt-marker--pin.rt-marker--primary .rt-pin-cap {
+  border-color: #06b6d4; color: #06b6d4;
+  box-shadow: 0 6px 16px rgba(8,15,40,0.18), 0 0 16px rgba(6,182,212,0.9);
+}
+.rt-marker--pin.rt-marker--primary .rt-pin-glow {
+  width: 30px; height: 15px;
+  background: radial-gradient(ellipse, rgba(6,182,212,0.85) 0%, transparent 70%);
+  animation: rt-pin-track-ripple 1.3s ease-out infinite;
+}
+@keyframes rt-pin-track-ripple {
+  0%   { transform: translateX(-50%) scale(0.6); opacity: 1; }
+  100% { transform: translateX(-50%) scale(2.8); opacity: 0; }
+}

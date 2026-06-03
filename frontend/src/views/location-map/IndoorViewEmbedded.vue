@@ -156,6 +156,19 @@
               <img :src="floorImgUrl" class="floor-img"
                    :style="cropPath ? { clipPath: cropPath, WebkitClipPath: cropPath } : null"
                    @load="onFloorImgLoad" @error="onFloorImgError" />
+              <!-- 2026-06-03: 定位误差圈 (accuracy_m 米半径, 贴地随缩放+3D倾斜, 在 marker 之下) -->
+              <svg v-if="currentFloor && canRenderMarkers" class="acc-overlay" preserveAspectRatio="none"
+                   :viewBox="`0 0 ${currentFloor.image_width || 1} ${currentFloor.image_height || 1}`">
+                <defs>
+                  <radialGradient id="indoorAccGrad" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.30" />
+                    <stop offset="55%" stop-color="#06b6d4" stop-opacity="0.13" />
+                    <stop offset="100%" stop-color="#06b6d4" stop-opacity="0" />
+                  </radialGradient>
+                </defs>
+                <circle v-for="ac in personAccCircles" :key="`acc-${ac.id}`"
+                        :cx="ac.cx" :cy="ac.cy" :r="ac.r" fill="url(#indoorAccGrad)" />
+              </svg>
               <div class="markers-layer" v-if="canRenderMarkers"
                    :style="{ '--inv-zoom': markerInvScale }">
                 <!-- 2026-06-01: 标识物图层 (建筑标识物, 图标居中锚定 + billboard, 纯展示不拦交互) -->
@@ -1103,6 +1116,18 @@ function devShort(d) {
   return (s + '').trim().charAt(0).toUpperCase()
 }
 // P4B_PERSON_MARKER: 人员 marker 定位
+// 2026-06-03: 室内定位误差圈数据 (米→图纸px: accuracy_m × floor.scale). 贴地, SVG 随 board 缩放.
+const personAccCircles = computed(() => {
+  const f = currentFloor.value
+  if (!f?.scale) return []
+  const out = []
+  for (const p of floorPersons.value) {
+    const acc = Number(p.accuracy_m)
+    if (!(acc > 0) || p.indoor_pos_x == null || p.indoor_pos_y == null) continue
+    out.push({ id: p.id, cx: p.indoor_pos_x * f.scale, cy: p.indoor_pos_y * f.scale, r: acc * f.scale })
+  }
+  return out
+})
 function personMarkerStyle(p) {
   const f = currentFloor.value
   if (!f?.scale || !f.image_width || !f.image_height) return { display: 'none' }
@@ -1141,6 +1166,7 @@ function _ingestLiveItem(it) {
       indoor_pos_x: ind.x ?? null,
       indoor_pos_y: ind.y ?? null,
       nearest_beacon_id: ind.nearest_beacon_id ?? null,
+      accuracy_m: it.accuracy_m ?? null,
       mode: it.mode,
       is_stale: !!it.is_stale,
     }
@@ -1200,6 +1226,7 @@ async function loadPersonnelMeta() {
           indoor_pos_x: lp.indoor_pos_x ?? null,
           indoor_pos_y: lp.indoor_pos_y ?? null,
           nearest_beacon_id: lp.nearest_beacon_id ?? null,
+          accuracy_m: lp.accuracy_m ?? null,
           mode: lp.mode || 'indoor',
           is_stale: !!lp.is_stale,
         }
@@ -1230,6 +1257,7 @@ const floorPersons = computed(() => {
         indoor_pos_y: live.indoor_pos_y,
         indoorPos: [live.indoor_pos_x, live.indoor_pos_y],
         nearest_beacon_id: live.nearest_beacon_id ?? null,
+        accuracy_m: live.accuracy_m ?? null,
         is_stale: live.is_stale,
         _live: true,
       })
@@ -1245,6 +1273,7 @@ const floorPersons = computed(() => {
         indoor_pos_y: lp.indoor_pos_y,
         indoorPos: [lp.indoor_pos_x, lp.indoor_pos_y],
         nearest_beacon_id: lp.nearest_beacon_id ?? null,
+        accuracy_m: lp.accuracy_m ?? null,
         _live: true,
       })
       continue
@@ -1869,6 +1898,7 @@ async function startLiveStream() {
             indoor_pos_x: li.x ?? null,
             indoor_pos_y: li.y ?? null,
             nearest_beacon_id: li.nearest_beacon_id ?? null,
+            accuracy_m: (last_known && last_known.accuracy_m) ?? null,
             mode: 'indoor',
             is_stale: true,
           }
@@ -3394,4 +3424,15 @@ onUnmounted(() => {
 .indoor-screen.indoor-floating .cf-overlay {
   z-index: 1000;
 }
+
+/* 2026-06-03: 室内定位误差圈 SVG 层 — 贴地, 随 .floor-board 缩放+3D倾斜, 在 marker 之下 */
+.acc-overlay {
+  position: absolute;
+  left: 0; top: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 0;
+}
+
 </style>

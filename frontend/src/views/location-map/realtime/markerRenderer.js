@@ -1,24 +1,9 @@
 /**
  * markerRenderer.js — 实时定位 marker DOM 工厂.
  *
- * 输入: device 元数据 + 实时位置 + 选中态. 输出: DOM 节点 (caller 决定如何挂载).
- * 视觉规范: spec §3.3 (icon + 状态环 + 跟踪环 + primary 内描边).
- *
- * 不做的事:
- *   - 不接触 AMap (caller 包成 AMap.Marker 或自行定位)
- *   - 不管定位逻辑 (caller 给好 x/y 或 lnglat)
- *   - 不持有跟踪态 (caller 传 selected/isPrimary boolean)
- *
- * 图标体系说明:
- *   设备图标来自 device.icon_asset (由 devices API 从 product_type.icon_asset 派生).
- *   icon_asset.file_url 可以是:
- *     - 图片 URL (png/svg/jpg) → <img> 渲染
- *     - 'emoji:X'            → emoji 字符渲染
- *   无 icon_asset 时降级渲染 "?" 占位.
- *
- * Sprint 2C (2026-05-27): rt-marker CSS 抽到 markerRenderer.css.
- * 2026-06-03: 新增 pin 变体 (室外大头钉: 短垂线 + 名称标题), 与室内图标视觉统一.
- *   opts.pin=true 时加 .rt-marker--pin (短 stem) + 名称标签; 不传则原样 (历史轨迹 marker 不受影响).
+ * 非 pin (历史轨迹): 圆形 icon + 状态环 (rt-marker__*).
+ * pin (室外实时): 大头钉, 与室内 dev-pin **完全一致** (32×32 圆角帽 + 颜色边框 + 姓名首字 + 名称标签 + 光晕),
+ *   仅垂线较短. 复用 markerRenderer.css 全局样式 (室外 AMap content DOM 不被 scoped 命中).
  */
 import './markerRenderer.css'
 
@@ -28,13 +13,8 @@ function _escape(s) {
   ))
 }
 
-/**
- * 从 icon_asset 生成图标内层 HTML 字符串 (不带外层容器).
- */
 function _iconAssetHtml(iconAsset, size) {
-  if (!iconAsset) {
-    return `<span class="rt-marker__icon-placeholder">?</span>`
-  }
+  if (!iconAsset) return `<span class="rt-marker__icon-placeholder">?</span>`
   const url = iconAsset.file_url || ''
   if (iconAsset.file_format === 'emoji' || url.startsWith('emoji:')) {
     const char = url.startsWith('emoji:') ? url.substring(6) : url
@@ -49,19 +29,11 @@ function _iconAssetHtml(iconAsset, size) {
 }
 
 /**
- * @param {Object} opts
- * @param {Object} opts.device              - { device_id, name, product_type_id, icon_asset, ... }
- * @param {'online'|'alarm'|'offline'} opts.status
- * @param {boolean} opts.selected           - 是否处于跟踪状态
- * @param {boolean} opts.isPrimary          - 是否 primary follow
- * @param {boolean} opts.stale              - 是否 stale (心跳超时)
- * @param {number}  [opts.iconSize=18]      - 图标区域边长 px
- * @param {boolean} [opts.suppressAlarm=false]
- * @param {boolean} [opts.pin=false]        - true → 室外大头钉变体 (短垂线 + 名称标题)
- * @param {string}  [opts.name='']          - pin 变体下显示的名称标题
- * @returns {HTMLDivElement}
+ * @param {Object} opts.device / opts.status / opts.selected / opts.isPrimary / opts.stale
+ * @param {boolean} [opts.pin] - 室外大头钉 (与室内一致); 否则圆形 (历史)
+ * @param {string}  [opts.name] / [opts.initial] / {boolean} [opts.isPerson]
  */
-export function createMarkerEl({ device, status, selected, isPrimary, stale, iconSize = 18, suppressAlarm = false, pin = false, name = '' }) {
+export function createMarkerEl({ device, status, selected, isPrimary, stale, iconSize = 18, suppressAlarm = false, pin = false, name = '', initial = '', isPerson = false }) {
   const visualStatus = (suppressAlarm && status === 'alarm') ? 'online' : status
   const root = document.createElement('div')
   root.className = 'rt-marker'
@@ -70,45 +42,50 @@ export function createMarkerEl({ device, status, selected, isPrimary, stale, ico
   if (selected) root.classList.add('rt-marker--selected')
   if (isPrimary) root.classList.add('rt-marker--primary')
   if (stale) root.classList.add('rt-marker--stale')
-  if (pin) root.classList.add('rt-marker--pin')
 
-  // 嵌套结构: 跟踪环 (外) → status 环 (中) → icon (内). pin 变体追加短垂线 + 名称标题.
-  let html = `
+  if (pin) {
+    root.classList.add('rt-marker--pin')
+    if (isPerson) root.classList.add('rt-marker--person')
+    // label/name 元素恒存在 (即使初始为空), 让 updateMarkerEl 能在 personnel 异步加载后回填 (修时序 bug)
+    root.innerHTML = `
+      <div class="rt-pin-glow"></div>
+      <div class="rt-pin-line"></div>
+      <div class="rt-pin-cap"><span class="rt-pin-label">${_escape(initial)}</span></div>
+      <div class="rt-pin-name">${_escape(name)}</div>
+    `
+    return root
+  }
+
+  root.innerHTML = `
     <div class="rt-marker__track-ring"></div>
     <div class="rt-marker__status-ring rt-marker__status-ring--${visualStatus}"></div>
     <div class="rt-marker__icon">${_iconAssetHtml(device.icon_asset, iconSize)}</div>
   `
-  if (pin) {
-    html += `<div class="rt-marker__stem"></div>`
-    if (name) html += `<div class="rt-marker__name">${_escape(name)}</div>`
-  }
-  root.innerHTML = html
   return root
 }
 
-/**
- * 增量更新已有 marker 的状态 (避免重建 DOM).
- */
-export function updateMarkerEl(el, { status, selected, isPrimary, stale, suppressAlarm = false, name }) {
+export function updateMarkerEl(el, { status, selected, isPrimary, stale, suppressAlarm = false, name, initial, isPerson }) {
   if (!el) return
   const visualStatus = (suppressAlarm && status === 'alarm') ? 'online' : status
   el.dataset.status = visualStatus
   el.classList.toggle('rt-marker--selected', !!selected)
   el.classList.toggle('rt-marker--primary', !!isPrimary)
   el.classList.toggle('rt-marker--stale', !!stale)
+  if (isPerson !== undefined) el.classList.toggle('rt-marker--person', !!isPerson)
+  // 圆形结构 (历史) 状态环
   const ring = el.querySelector('.rt-marker__status-ring')
-  if (ring) {
-    ring.className = `rt-marker__status-ring rt-marker__status-ring--${visualStatus}`
-  }
+  if (ring) ring.className = `rt-marker__status-ring rt-marker__status-ring--${visualStatus}`
+  // pin 结构 (室外): 名字 + 首字 回填 (personnel 异步加载后下一帧即更新)
   if (name !== undefined) {
-    const nameEl = el.querySelector('.rt-marker__name')
-    if (nameEl) nameEl.textContent = name
+    const nameEl = el.querySelector('.rt-pin-name')
+    if (nameEl && nameEl.textContent !== name) nameEl.textContent = name
+  }
+  if (initial !== undefined) {
+    const labelEl = el.querySelector('.rt-pin-label')
+    if (labelEl && labelEl.textContent !== initial) labelEl.textContent = initial
   }
 }
 
-/**
- * 派生 status 从 device 数据 + 告警状态.
- */
 export function deriveStatus(device) {
   if (device.alarm_active) return 'alarm'
   if (device.is_alive === false) return 'offline'

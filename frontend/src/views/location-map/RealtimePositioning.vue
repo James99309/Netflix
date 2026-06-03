@@ -261,6 +261,7 @@ const departments = ref([])
 
 // ===== Marker / Cluster 实例 (拖尾已移除) =====
 const outdoorMarkers = new globalThis.Map()
+const outdoorAccCircles = new globalThis.Map()  // device_id -> AMap.Marker (定位误差圈 DOM 渐变, 半径=accuracy_m)
 let cluster = null
 let sseHandle = null
 let _wheelEl = null   // #1: 监听了 wheel 的地图容器, onUnmounted 解绑
@@ -625,10 +626,35 @@ function startStream() {
 function refreshIndoorMarkers() { /* no-op: indoor markers managed by IndoorViewEmbedded */ }
 
 // ===== Outdoor markers 刷新 =====
+// 定位误差圈 helper (米→px, 与室内 SVG 渐变同观感; 只在 zoom 结束重算尺寸, 平移不重算)
+function _accRadiusPx(meters) {
+  try { const mpp = map.value.getResolution(); if (mpp > 0) return Math.max(4, meters / mpp) } catch (_) {}
+  return 20
+}
+function _sizeAccEl(el, rpx) {
+  if (!el) return
+  el.style.width = (rpx * 2) + 'px'
+  el.style.height = (rpx * 2) + 'px'
+}
+let _accZoomBound = false
+function _bindAccZoom() {
+  if (_accZoomBound || !map.value) return
+  _accZoomBound = true
+  map.value.on('zoomend', () => {
+    for (const [, cc] of outdoorAccCircles) {
+      const rpx = _accRadiusPx(cc._accMeters || 0)
+      cc.setOffset(new window.AMap.Pixel(-rpx, -rpx))
+      _sizeAccEl(cc.getContent(), rpx)
+    }
+  })
+}
+
 function refreshOutdoorMarkers() {
   if (!map.value || mode.value !== 'outdoor') {
     for (const [, mk] of outdoorMarkers) map.value?.remove(mk)
     outdoorMarkers.clear()
+    for (const [, cc] of outdoorAccCircles) map.value?.remove(cc)
+    outdoorAccCircles.clear()
     cluster?.setMarkers([])
     return
   }
@@ -646,9 +672,12 @@ function refreshOutdoorMarkers() {
     const isPrimary = tracking.focusDeviceIds.includes(d.device_id)
     const stale = !!pos.is_stale
 
+    const _person = personnelByDeviceId.value[d.device_id] || null
+    const _dispName = (_person && _person.name) || d.name || ''
+    const _initial = (_dispName || '?').trim().charAt(0).toUpperCase()
     let mk = outdoorMarkers.get(d.device_id)
     if (!mk) {
-      const el = createMarkerEl({ device: d, status, selected, isPrimary, stale, suppressAlarm: true, pin: true, name: d.name })
+      const el = createMarkerEl({ device: d, status, selected, isPrimary, stale, suppressAlarm: true, pin: true, name: _dispName, initial: _initial, isPerson: !!_person })
       el.addEventListener('click', () => selectDevice(d.device_id, { addToTrack: true }))
       el.addEventListener('mouseenter', () => {
         hoverDevice.value = d
@@ -670,7 +699,7 @@ function refreshOutdoorMarkers() {
       mk = new window.AMap.Marker({
         position: [pos.outdoor.lng, pos.outdoor.lat],
         content: el,
-        offset: new window.AMap.Pixel(-14, -38),
+        offset: new window.AMap.Pixel(0, 0),
         extData: { device_id: d.device_id, status, el },
         zIndex: selected ? 200 : 100,
       })
@@ -679,9 +708,35 @@ function refreshOutdoorMarkers() {
     } else {
       mk.setPosition([pos.outdoor.lng, pos.outdoor.lat])
       const ext = mk.getExtData()
-      updateMarkerEl(ext.el, { status, selected, isPrimary, stale, suppressAlarm: true })
+      updateMarkerEl(ext.el, { status, selected, isPrimary, stale, suppressAlarm: true, name: _dispName, initial: _initial, isPerson: !!_person })
       mk.setExtData({ ...ext, status })
       mk.setzIndex?.(selected ? 200 : 100)
+    }
+    // 定位误差圈 (accuracy_m 米半径 → px, DOM radial-gradient, 与室内同款; 平移走 GPU, 仅 zoom 结束 resize)
+    const acc = Number(pos.accuracy_m) > 0 ? Number(pos.accuracy_m) : null
+    let cc = outdoorAccCircles.get(d.device_id)
+    if (acc) {
+      const rpx = _accRadiusPx(acc)
+      if (!cc) {
+        const cel = document.createElement('div')
+        cel.className = 'rt-acc-circle'
+        cc = new window.AMap.Marker({
+          position: [pos.outdoor.lng, pos.outdoor.lat], content: cel,
+          offset: new window.AMap.Pixel(-rpx, -rpx), zIndex: 50, bubble: true,
+        })
+        cc._accMeters = acc
+        map.value.add(cc)
+        outdoorAccCircles.set(d.device_id, cc)
+        _sizeAccEl(cel, rpx)
+      } else {
+        cc._accMeters = acc
+        cc.setPosition([pos.outdoor.lng, pos.outdoor.lat])
+        cc.setOffset(new window.AMap.Pixel(-rpx, -rpx))
+        _sizeAccEl(cc.getContent(), rpx)
+      }
+      _bindAccZoom()
+    } else if (cc) {
+      map.value.remove(cc); outdoorAccCircles.delete(d.device_id)
     }
     toCluster.push(mk)
   }
@@ -689,6 +744,8 @@ function refreshOutdoorMarkers() {
     if (!wantedIds.has(id)) {
       map.value.remove(mk)
       outdoorMarkers.delete(id)
+      const cc = outdoorAccCircles.get(id)
+      if (cc) { map.value.remove(cc); outdoorAccCircles.delete(id) }
     }
   }
   // Sprint 1 G-发现: AMap.MarkerCluster 在我们的 AMap 2.0 环境下不会自动 add markers
