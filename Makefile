@@ -6,7 +6,7 @@
 #   - 关键操作走 Makefile, 不让人记 docker-compose 长命令
 #   - smoke 强制跑, 避免"deploy 完不验证"
 
-.PHONY: help dev prod build build-fe deploy redeploy logs status restart smoke ssh down version mock-up mock-down mock-logs
+.PHONY: help dev prod build build-fe deploy redeploy logs status restart smoke ssh down version mock-up mock-down mock-logs terminal-north-build terminal-north-up terminal-north-logs
 
 .DEFAULT_GOAL := help
 
@@ -86,6 +86,7 @@ smoke:
 	@printf "  Host  area.py SHA1: "; sha1sum app/models/area.py | awk '{print $$1}'
 	@printf "  beacons API:       "; curl -fsS -o /dev/null -w 'HTTP %{http_code}\n' http://localhost:5003/api/beacons?floor_id=18 || echo 'FAIL'
 	@printf "  app create:        "; docker exec netflex-app python -c 'from app import create_app; create_app(); print("OK")' 2>&1 | tail -1
+	@printf "  terminal-north:    "; curl -fsS -o /dev/null -w 'HTTP %{http_code}\n' http://localhost:18080/v1/health || echo 'FAIL'
 
 version:
 	@echo "==> 容器代码 vs git HEAD 对比"
@@ -115,3 +116,13 @@ mock-down:
 
 mock-logs:
 	docker logs -f mock-position-publisher
+
+# ========== terminal-north (位置服务北向 API) ==========
+terminal-north-build:
+	$(COMPOSE) build terminal-north
+
+terminal-north-up:
+	$(COMPOSE_DEV) up -d terminal-north
+
+terminal-north-logs:
+	docker logs -f netflex-terminal-north
