@@ -97,3 +97,20 @@ def terminal_user_info():
     if p is None:
         return jsonify({'code': 404, 'message': 'no_user', 'data': None}), 404
     return jsonify({'code': 0, 'message': 'ok', 'data': _user_info_for_person(p)})
+
+
+@bp.route('/internal/positioning/observe', methods=['POST'])
+@_internal_only
+def positioning_observe():
+    from app.positioning import pipeline
+    from app.positioning.adapters.pnr2100 import PNR2100Adapter
+    payload = request.get_json(silent=True) or {}
+    obs = PNR2100Adapter().to_observation(payload)
+    if obs is None:
+        return jsonify({'code': 404, 'message': 'device_not_registered', 'data': None}), 404
+    try:
+        pipeline.process(obs)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning('observe pipeline error: %s', e)
+    return jsonify({'code': 0, 'message': 'ok', 'data': {'next_second': 10}})
