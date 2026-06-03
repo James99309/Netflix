@@ -45,6 +45,14 @@ class DevicePosition:
             'source': self.source,
             'accuracy_m': self.accuracy_m,
             'algo_metadata': self.algo_metadata,
+            # Always include all spatial columns so upsert clears stale values on mode switch
+            'lng': None,
+            'lat': None,
+            'area_id': None,
+            'floor_id': None,
+            'indoor_x': None,
+            'indoor_y': None,
+            'nearest_beacon_id': None,
         }
         if self.outdoor:
             row['lng'] = self.outdoor.lng
