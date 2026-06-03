@@ -114,3 +114,10 @@ def positioning_observe():
         import logging
         logging.getLogger(__name__).warning('observe pipeline error: %s', e)
     return jsonify({'code': 0, 'message': 'ok', 'data': {'next_second': 10}})
+
+
+@bp.route('/internal/terminal/feature-state', methods=['POST'])
+@_internal_only
+def terminal_feature_state():
+    # 本期: 仅 ack (记录/落表后续 sprint). 不匹配触发 feature.set 由后续接.
+    return jsonify({'code': 0, 'message': 'ok', 'data': {}})

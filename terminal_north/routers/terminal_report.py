@@ -43,3 +43,18 @@ async def report_cell(req: NorthRequest, _t: str = Depends(require_north_token),
 @router.get("/report/basic")
 async def report_basic(_t: str = Depends(require_north_token)):
     return ok({"next_second": 10})
+
+
+@router.post("/feature/state/report")
+async def feature_state_report(req: NorthRequest, _t: str = Depends(require_north_token),
+                               x_terminal_sn: str | None = Header(default=None)):
+    await get_internal_client().post("/internal/terminal/feature-state", json={
+        "sn": x_terminal_sn, "features": req.body.get("features") or {},
+        "trigger": req.body.get("trigger")})
+    return ok({})
+
+
+@router.post("/feature/set/result")
+async def feature_set_result(req: NorthRequest, _t: str = Depends(require_north_token),
+                             x_terminal_sn: str | None = Header(default=None)):
+    return ok({"set_id": req.body.get("set_id", 0)})
