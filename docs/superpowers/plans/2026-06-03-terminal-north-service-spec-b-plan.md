@@ -1906,3 +1906,47 @@ git commit -m "chore(terminal-north): S6.5 端到端联调 + smoke 扩展"
 - **不主动 commit / changelog**（memory `feedback-no-auto-commit` / `feedback-changelog-local-on-request`）：每 Task 给了 commit 命令，但提交节奏由用户/执行流程把控；不写 changelog。
 - **并行分支**：本 plan 多为新文件；冲突热点仅 `app/__init__.py`(_auto_migrate)、`app/routes/__init__.py`(蓝图注册)、`presence_calculator.py`、`personnel.py`——合并前在分支内先 merge master 解热点。
 - **范围红线**：巡更/工单/远控真实对接、融合定位(Spec C)、多平台分发 = 不做。
+
+---
+
+# 执行期变更 (2026-06-03): 登录鉴权模型 (S6.2 修订)
+
+**背景**: 执行 T6 前发现平台无法直接支持 PNR2100 的 username/password 登录 —— Personnel 无密码字段; User 是后台账号(account/password_hash, role operator/admin)与 Personnel(保安/工程)概念不同; 平台已有 `patrol_applet` 的"设备登录→绑定人员"模式。
+
+**用户决策**:
+- 终端登录用**人员专属的"终端业务登录"凭证**(与平台 User 后台账号分开)。在 **系统管理-项目信息-组织构建-新建人员/人员编辑** (前端 `views/OrgTreeTab.vue` 的 personnelForm 抽屉) 增加"终端登录账号/密码"设定, 并用这些信息做登录。
+- **S6 只做密码登录**; 扫码登录(qrcode/qr_poll) 本期 **stub** (后续 sprint 接小程序扫码全链)。
+
+**归属仍按已定**: 登录成功 → `open_session(sn, device, personnel)` → `resolve_personnel_for_device` 活动会话优先→回退 device_bindings。
+
+**已核实代码触点**:
+- `User.set_password/check_password` (werkzeug generate/check_password_hash) — 镜像到 Personnel。
+- `Personnel` 模型 `app/models/personnel.py`; 已有 employee_id/phone/role 等, **无密码**。
+- 人员 CRUD: `app/routes/personnel.py` `create_personnel` (POST /api/personnel) / `update_personnel` (PUT /api/personnel/<pid>)。
+- 前端表单: `frontend/src/views/OrgTreeTab.vue` `personnelForm` 抽屉 (~419-480), 字段 name/gender/department/title/phone/email + save payload。
+
+## 修订后 S6.2 任务序列 (取代原 T6/T7 的 login 部分)
+
+### Task 5b (新): Personnel 终端凭证列 + 方法 + 迁移
+- `app/models/personnel.py` 加列: `terminal_username = db.Column(db.String(64))`、`terminal_password_hash = db.Column(db.String(256))`; 方法 `set_terminal_password(pw)`/`check_terminal_password(pw)` (werkzeug, 镜像 User)。`to_dict()` 暴露 `terminal_username` + `terminal_login_enabled`(=bool(terminal_username and terminal_password_hash)), **不暴露 hash**。
+- `app/__init__.py` `_auto_migrate` LOC-C: `ALTER TABLE personnel ADD COLUMN IF NOT EXISTS terminal_username VARCHAR(64)` / `... terminal_password_hash VARCHAR(256)` + `CREATE UNIQUE INDEX IF NOT EXISTS uq_personnel_terminal_username ON personnel(terminal_username) WHERE terminal_username IS NOT NULL AND deleted_at IS NULL`。
+- 测试 `tests/test_personnel_terminal_cred.py`: 加列后 set/check_terminal_password 往返; 唯一索引存在。
+
+### Task 6 (修订): 内部 API login/logout/session/user-info
+- `_authenticate(data)` 改为: 按 `terminal_username` 查 active Personnel + `check_terminal_password(password)`; 命中返回该 Personnel, 否则 None。**不再查 User**。
+- 其余 (login→open_session+token、logout→close_session、session→Device.status+生命周期、user-info→resolve 当前人) 同原 T6。
+- `_user_info_for_person`: 用 Personnel 实际字段 (name→real_name, employee_id→job_number, role, project_id, department_id)。
+
+### Task 6b (新): 人员 CRUD 后端接入终端凭证
+- `create_personnel`/`update_personnel` 接受 `terminal_username` (写入, 去空白; 空→NULL) 与 `terminal_password` (非空时 `p.set_terminal_password(...)`; 编辑时空密码=不改)。唯一冲突 → 400 `terminal_username_taken`。
+- `Personnel.to_dict` 暴露 `terminal_username` + `terminal_login_enabled` (上面已加)。
+
+### Task 6c (新): 人员管理前端表单 (OrgTreeTab.vue)
+- `personnelForm` 加 `terminal_username`、`terminal_password` 两字段; 抽屉模板加两个 input ("终端登录账号"/"终端登录密码", 密码 placeholder 编辑时提示"留空不修改"); 新建/编辑 save payload 带上; 回填 `terminal_username` (不回填密码)。
+- 改完 `make build-fe`; **视觉由用户截图验证** (memory feedback-no-playwright-global-audit)。
+
+### Task 7 (修订): terminal_north 登录链
+- `/v1/terminal/login` (password) → internal login (同原)。
+- `/v1/terminal/login/qrcode` → **stub**: 返回 `{qr_content: "", qrid: "", expires_in: 0}` + 日志"QR 登录未启用 (S6)"。
+- `/v1/terminal/login/qr_poll` → **stub**: 返回 `{status: 2}` (已过期/未启用, 终端停止轮询)。
+- `/logout`、`/user/info` 同原。
