@@ -86,3 +86,5 @@ def register_blueprints(app):
     app.register_blueprint(positions_bp)  # 位置服务中台 Spec A S2 (2026-05-29)
     from app.routes.location_rules import bp as location_rules_bp
     app.register_blueprint(location_rules_bp)  # 位置服务中台 Spec A S2 配置中心 (2026-06-02)
+    from app.routes.internal_terminal import bp as internal_terminal_bp
+    app.register_blueprint(internal_terminal_bp)  # Spec B S6.2 终端内部 API (2026-06-03)
