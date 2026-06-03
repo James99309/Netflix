@@ -469,6 +469,16 @@
                        placeholder="example@domain.com" />
                 <div v-if="emailFieldError" class="field-error">{{ emailFieldError }}</div>
               </div>
+              <div class="form-row">
+                <label>终端登录账号</label>
+                <input v-model="personnelForm.terminal_username" class="ctrl ctrl-input"
+                       placeholder="终端业务登录账号（选填）" />
+              </div>
+              <div class="form-row">
+                <label>终端登录密码</label>
+                <input v-model="personnelForm.terminal_password" type="password" class="ctrl ctrl-input"
+                       :placeholder="personnelDrawer.editing ? '留空不修改' : '终端业务登录密码（选填）'" />
+              </div>
             </div>
             <div v-if="personnelFormError" class="error-box">{{ personnelFormError }}</div>
           </form>
@@ -815,6 +825,7 @@ function flattenTreeForXfer(nodes, depth) {
 const personnelDrawer = reactive({ visible: false, editing: null })
 const personnelForm = reactive({
   name: '', gender: '', department_id: null, title: '', phone: '', email: '',
+  terminal_username: '', terminal_password: '',
 })
 const personnelSaving = ref(false)
 const personnelFormError = ref('')
@@ -827,11 +838,13 @@ function openPersonnelDrawer(p = null) {
       name: p.name || '', gender: p.gender || '',
       department_id: p.department_id || null,
       title: p.title || '', phone: p.phone || '', email: p.email || '',
+      terminal_username: p.terminal_username || '', terminal_password: '',
     })
   } else {
     Object.assign(personnelForm, {
       name: '', gender: '', department_id: selectedId.value,  // 默认挂到当前选中部门
       title: '', phone: '', email: '',
+      terminal_username: '', terminal_password: '',
     })
   }
   personnelDrawer.visible = true
@@ -880,6 +893,8 @@ async function savePersonnel() {
       name: personnelForm.name.trim(),
       gender: personnelForm.gender || null,
       title: personnelForm.title, phone: personnelForm.phone, email: personnelForm.email,
+      terminal_username: personnelForm.terminal_username,
+      terminal_password: personnelForm.terminal_password,
     }
     // 编辑时不带 department_id, 避免误转移. 部门变更走专门的 ⇄ 转移按钮 (带确认)
     if (!personnelDrawer.editing) {
