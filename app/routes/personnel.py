@@ -1,5 +1,6 @@
 from datetime import datetime, date, timezone
 from flask import Blueprint, request, jsonify
+from sqlalchemy.exc import IntegrityError
 from app.extensions import db
 from app.models import Personnel, DeviceBinding
 from app.utils.auth import login_required
@@ -219,8 +220,20 @@ def create_personnel():
         is_online=data.get('online', False),
         project_id=pid,
     )
+    # 终端登录凭证 (可选)
+    tu = data.get('terminal_username')
+    if tu is not None:
+        tu = tu.strip() or None
+    p.terminal_username = tu
+    tp = data.get('terminal_password', '')
+    if tp:
+        p.set_terminal_password(tp)
     db.session.add(p)
-    db.session.flush()  # 获得 p.id 供 binding 使用
+    try:
+        db.session.flush()  # 获得 p.id 供 binding 使用
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({'error': 'terminal_username_taken'}), 400
     # 兼容老前端: 若传了 bound_device_id, 转写到 device_bindings
     if 'bound_device_id' in data:
         _sync_binding_for_personnel(p.id, data.get('bound_device_id'))
@@ -264,7 +277,18 @@ def update_personnel(pid):
         ip = data['indoorPos']
         p.indoor_pos_x = ip[0] if ip else None
         p.indoor_pos_y = ip[1] if ip else None
-    db.session.commit()
+    # 终端登录凭证 (可选)
+    if 'terminal_username' in data:
+        tu = data['terminal_username']
+        p.terminal_username = tu.strip() or None if tu is not None else None
+    tp = data.get('terminal_password', '')
+    if tp:
+        p.set_terminal_password(tp)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({'error': 'terminal_username_taken'}), 400
     return jsonify(p.to_dict())
 
 
