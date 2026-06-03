@@ -2449,6 +2449,14 @@ def _auto_migrate():
         db.session.rollback()
         print(f'[migrate] LOC-B terminal_sessions skipped: {e}')
 
+    # LOC-C (Spec B): Personnel 终端登录凭证列
+    db.session.execute(text("ALTER TABLE personnel ADD COLUMN IF NOT EXISTS terminal_username VARCHAR(64)"))
+    db.session.execute(text("ALTER TABLE personnel ADD COLUMN IF NOT EXISTS terminal_password_hash VARCHAR(256)"))
+    db.session.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_personnel_terminal_username "
+        "ON personnel(terminal_username) WHERE terminal_username IS NOT NULL AND deleted_at IS NULL"))
+    db.session.commit()
+
 
 # ──────────────────────────────────────────────────────────────────────────
 # G-027 (2026-05-19): 健康度调度器装载

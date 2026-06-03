@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+from werkzeug.security import generate_password_hash, check_password_hash
+
 from app.extensions import db
 
 
@@ -23,6 +25,8 @@ class Personnel(db.Model):
     gender = db.Column(db.String(10))                             # 性别: 男/女
     age = db.Column(db.Integer)                                   # 年龄
     employee_id = db.Column(db.String(50))                        # 工号
+    terminal_username = db.Column(db.String(64))            # 终端业务登录账号 (与平台 User 账号分开)
+    terminal_password_hash = db.Column(db.String(256))      # 终端业务登录密码 hash
     nickname = db.Column(db.String(50))                           # 昵称
     avatar = db.Column(db.String(255))                            # 头像 URL
     email = db.Column(db.String(100))                             # 邮箱
@@ -38,6 +42,14 @@ class Personnel(db.Model):
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc),
                            onupdate=lambda: datetime.now(timezone.utc))
     deleted_at = db.Column(db.DateTime, nullable=True)
+
+    def set_terminal_password(self, password):
+        self.terminal_password_hash = generate_password_hash(password)
+
+    def check_terminal_password(self, password):
+        if not self.terminal_password_hash:
+            return False
+        return check_password_hash(self.terminal_password_hash, password)
 
     def to_dict(self):
         from app.models.device import Device, DeviceBinding
@@ -92,6 +104,8 @@ class Personnel(db.Model):
             'location_desc': self.location_desc,
             'pos': [self.position_lng, self.position_lat] if self.position_lng else None,
             'online': self.is_online,
+            'terminal_username': self.terminal_username,
+            'terminal_login_enabled': bool(self.terminal_username and self.terminal_password_hash),
             # active_bindings 是完整列表; bound_device_id / is_bind 保留但派生自第一条活动绑定 (兼容老前端)
             'active_bindings': active_devs,
             'bound_device_id': active_devs[0]['device_id'] if active_devs else None,
