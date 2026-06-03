@@ -3,7 +3,8 @@ import pytest
 from app.extensions import db as _db
 from app.models import Project, Device
 
-INT = {"X-Internal-Token": "internal_test"}
+from app.routes.internal_terminal import _INTERNAL_TOKEN as _IT
+INT = {"X-Internal-Token": _IT}
 
 
 @pytest.fixture()
