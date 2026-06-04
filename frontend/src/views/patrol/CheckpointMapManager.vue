@@ -185,7 +185,7 @@ async function loadRoutes() {
 }
 
 async function loadBeaconDevices() {
-  try { beaconDevices.value = await refData.beaconDevices() }
+  try { beaconDevices.value = await refData.beaconDevices(projectId.value) }
   catch (e) { console.error('[CMM] loadBeaconDevices', e) }
 }
 
@@ -242,6 +242,8 @@ const outdoorCpMarkers = new globalThis.Map()
 const assocDevMarkers  = new globalThis.Map()
 // Indoor DOM elements: cp.id -> element (placed in indoorMarkerLayer)
 const indoorCpEls      = new globalThis.Map()
+// Indoor assoc-device DOM elements: device.id -> DOM el
+const indoorAssocEls   = new globalThis.Map()
 // temp marker for new pick
 let tempMarker       = null   // AMap.Marker (outdoor) or DOM el (indoor)
 let tempMarkerIsMap  = false  // true = AMap.Marker, false = DOM in indoorLayer
@@ -424,21 +426,26 @@ function renderIndoorMarkers(floorId) {
   const layer = mapRef.value.getMarkerLayer()
   if (!layer) return
 
-  // Remove old indoor elements
+  // Clear old indoor cp elements
   for (const [, el] of indoorCpEls) {
     if (el.parentNode) el.parentNode.removeChild(el)
   }
   indoorCpEls.clear()
+  // Clear old indoor assoc device elements
+  for (const [, el] of indoorAssocEls) {
+    if (el.parentNode) el.parentNode.removeChild(el)
+  }
+  indoorAssocEls.clear()
 
-  const areaObj = indoorAreaRef.value
-  if (!areaObj) return
+  if (!floorId) return
 
-  // Find checkpoints for this area+floor
-  const areaName = areaObj.name || ''
+  // Normalize floorId to string for reliable comparison (seed uses numbers, API may use strings)
+  const fStr = String(floorId)
+
+  // Render checkpoints on this floor
   for (const cp of allCheckpoints.value) {
     if (cp.point_type !== 'indoor') continue
-    if (cp.region && areaName && cp.region !== areaName) continue
-    if (floorId && cp.floor_id && cp.floor_id !== floorId) continue
+    if (String(cp.floor_id) !== fStr) continue
     if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
 
     const { px, py } = mapRef.value.floorWorldToPixel(cp.indoor_pos_x, cp.indoor_pos_y)
@@ -448,6 +455,23 @@ function renderIndoorMarkers(floorId) {
     layer.appendChild(el)
     indoorCpEls.set(cp.id, el)
   }
+
+  // Render beacon devices on this floor that are NOT yet associated to a checkpoint
+  const usedDevIds = new globalThis.Set(
+    allCheckpoints.value.filter(cp => cp.source_type === 'device').map(cp => String(cp.device_id))
+  )
+  for (const dev of beaconDevices.value) {
+    if (usedDevIds.has(String(dev.id))) continue
+    if (String(dev.floor_id) !== fStr) continue
+    if (dev.indoor_pos_x == null || dev.indoor_pos_y == null) continue
+    const { px, py } = mapRef.value.floorWorldToPixel(dev.indoor_pos_x, dev.indoor_pos_y)
+    const el = _createAssocDevEl(dev)
+    el.style.position = 'absolute'
+    el.style.left = px + 'px'
+    el.style.top  = py + 'px'
+    layer.appendChild(el)
+    indoorAssocEls.set(String(dev.id), el)
+  }
 }
 
 function clearIndoorMarkers() {
@@ -455,25 +479,112 @@ function clearIndoorMarkers() {
     if (el.parentNode) el.parentNode.removeChild(el)
   }
   indoorCpEls.clear()
+  for (const [, el] of indoorAssocEls) {
+    if (el.parentNode) el.parentNode.removeChild(el)
+  }
+  indoorAssocEls.clear()
 }
 
 // ===== Map events =====
+// Flag: set true when auto-enter is triggered; cleared in onIndoorEnter to signal deep-link handling
+let _autoEnterPending = false
+
 async function onMapReady(inst) {
   mapInst = inst
   renderOutdoorMarkers()
   renderAssocDeviceMarkers()
   _installMapClickHandler()
+
+  // Auto-enter the indoor area so the page opens on the floor plan (not a blank outdoor map).
+  // getCachedAreas() fills after loadAreas() which runs concurrently; poll up to ~3s.
+  _autoEnterPending = true
+  let _retries = 0
+  const tryAutoEnter = () => {
+    if (!mapRef.value) { _autoEnterPending = false; return }
+    const areas = mapRef.value.getCachedAreas?.() || []
+    if (!areas.length && _retries < 30) {
+      _retries++
+      setTimeout(tryAutoEnter, 100)
+      return
+    }
+    if (!areas.length) {
+      console.warn('[CMM] no areas after retries; skipping auto-enter')
+      _autoEnterPending = false
+      return
+    }
+    // Pick target area: first indoor checkpoint's region, or fallback to named real area
+    const firstIndoor = allCheckpoints.value.find(cp => cp.point_type === 'indoor' && cp.region)
+    const targetName  = firstIndoor?.region || '真实图纸区域'
+    const targetArea  = areas.find(a => a.name === targetName)
+                     || areas.find(a => a.name === '真实图纸区域')
+                     || areas[0]
+    if (!targetArea) { _autoEnterPending = false; return }
+    filterRegion.value = targetArea.name
+    mapRef.value.enterIndoor(targetArea)  // fires onIndoorEnter after ~500ms
+  }
+  setTimeout(tryAutoEnter, 100)
 }
 
 function onIndoorEnter(area) {
   indoorAreaRef.value = area
-  // Determine default floor
   const floors = area.floors || []
-  const basis  = floors.find(f => f.is_basis)
-  const sorted = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((a, b) => (a.floor_num||0) - (b.floor_num||0))
-  const def = basis || sorted[0] || floors[0]
-  indoorFloorId.value = def?.id || null
-  nextTick(() => renderIndoorMarkers(indoorFloorId.value))
+
+  // Prefer the floor_id of the first checkpoint in this area for the default landing floor
+  let targetFloorId = null
+  const areaCps = allCheckpoints.value.filter(
+    cp => cp.point_type === 'indoor' && cp.region === area.name && cp.floor_id != null
+  )
+  if (areaCps.length) {
+    const fid   = String(areaCps[0].floor_id)
+    const match = floors.find(f => String(f.id) === fid)
+    if (match) targetFloorId = match.id
+  }
+  // Fallback: basis or lowest numbered floor
+  if (!targetFloorId) {
+    const basis  = floors.find(f => f.is_basis)
+    const sorted = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((a, b) => (a.floor_num||0) - (b.floor_num||0))
+    const def    = basis || sorted[0] || floors[0]
+    targetFloorId = def?.id || null
+  }
+
+  indoorFloorId.value = targetFloorId
+  filterRegion.value  = area.name
+  if (targetFloorId != null) filterFloorId.value = targetFloorId
+
+  nextTick(() => {
+    // switchFloor is valid now that indoorMode is active
+    if (targetFloorId && mapRef.value) mapRef.value.switchFloor?.(targetFloorId)
+    nextTick(() => {
+      renderIndoorMarkers(targetFloorId)
+
+      // Deep-link: ?edit=<id> — handled here so the floor plan + markers are rendered first
+      if (_autoEnterPending) {
+        _autoEnterPending = false
+        const editId = route.query.edit
+        if (editId) {
+          const cp = allCheckpoints.value.find(c => c.id === editId)
+          if (cp) {
+            if (cp.floor_id && String(cp.floor_id) !== String(targetFloorId)) {
+              // Checkpoint lives on a different floor — switch to it
+              const cpFid = cp.floor_id
+              filterFloorId.value = cpFid
+              mapRef.value?.switchFloor?.(cpFid)
+              nextTick(() => {
+                renderIndoorMarkers(cpFid)
+                drawerCp.value = cp
+                drawerMode.value = 'edit'
+                drawerVisible.value = true
+              })
+            } else {
+              drawerCp.value = cp
+              drawerMode.value = 'edit'
+              drawerVisible.value = true
+            }
+          }
+        }
+      }
+    })
+  })
 }
 
 function onIndoorExit() {
@@ -861,21 +972,10 @@ function locateCheckpoint(cp) {
   }
 }
 
-// ===== deep-link: ?edit=<id> =====
+// ===== Lifecycle =====
+// Note: ?edit=<id> deep-link is handled in onIndoorEnter after auto-enter.
 onMounted(async () => {
   await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices()])
-
-  const editId = route.query.edit
-  if (editId) {
-    const cp = allCheckpoints.value.find(c => c.id === editId)
-    if (cp) {
-      drawerCp.value = cp
-      drawerMode.value = 'edit'
-      drawerVisible.value = true
-      // Also locate it
-      locateCheckpoint(cp)
-    }
-  }
 })
 
 onUnmounted(() => {

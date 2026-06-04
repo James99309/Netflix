@@ -273,14 +273,14 @@ function renderIndoorMarkers(floorId) {
   for (const [, el] of indoorCpEls) { if (el.parentNode) el.parentNode.removeChild(el) }
   indoorCpEls.clear()
 
-  const areaObj  = indoorAreaRef.value
-  if (!areaObj) return
-  const areaName = areaObj.name || ""
+  if (!floorId) { _rebuildIndoorSvg(); return }
+
+  // Normalize floorId for comparison (seed stores numbers, API may use strings)
+  const fStr = String(floorId)
 
   for (const cp of allCheckpoints.value) {
     if (cp.point_type !== "indoor") continue
-    if (cp.region && areaName && cp.region !== areaName) continue
-    if (floorId && cp.floor_id && cp.floor_id !== floorId) continue
+    if (String(cp.floor_id) !== fStr) continue
     if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
 
     const { px, py } = mapRef.value.floorWorldToPixel(cp.indoor_pos_x, cp.indoor_pos_y)
@@ -606,6 +606,9 @@ function _attachSvgDrag(svg, layer) {
 }
 
 // ===== Map event handlers =====
+// Captured loaded route (for auto-enter floor selection)
+let _loadedRoute = null
+
 async function onMapReady(inst) {
   mapInst = inst
   await loadCheckpoints()
@@ -618,6 +621,7 @@ async function onMapReady(inst) {
     try {
       const rt = await patrolApi.routes.get(routeId)
       if (rt) {
+        _loadedRoute = rt
         editRouteId.value = rt.id
         routeName.value   = rt.name || ""
         const sorted = [...(rt.points || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
@@ -642,17 +646,82 @@ async function onMapReady(inst) {
       console.error("[RME] load route", e)
     }
   }
+
+  // Auto-enter the indoor area so the editor lands on the floor plan with checkpoints visible.
+  // Poll for getCachedAreas() up to ~3s (loads concurrently with map init).
+  let _retries = 0
+  const tryAutoEnter = () => {
+    if (!mapRef.value) return
+    const areas = mapRef.value.getCachedAreas?.() || []
+    if (!areas.length && _retries < 30) {
+      _retries++
+      setTimeout(tryAutoEnter, 100)
+      return
+    }
+    if (!areas.length) {
+      console.warn("[RME] no areas after retries; skipping auto-enter")
+      return
+    }
+    // For edit mode: prefer the area of the loaded route or its first checkpoint
+    let targetName = null
+    if (_loadedRoute) {
+      const firstPt = allCheckpoints.value.find(
+        cp => (_loadedRoute.points || []).some(p => p.checkpoint_id === cp.id)
+      )
+      targetName = firstPt?.region || null
+    }
+    // For new route or no match: pick first indoor checkpoint region or real area name
+    if (!targetName) {
+      const firstIndoor = allCheckpoints.value.find(cp => cp.point_type === "indoor" && cp.region)
+      targetName = firstIndoor?.region || "真实图纸区域"
+    }
+    const targetArea = areas.find(a => a.name === targetName)
+                    || areas.find(a => a.name === "真实图纸区域")
+                    || areas[0]
+    if (!targetArea) return
+    filterRegion.value = targetArea.name
+    mapRef.value.enterIndoor(targetArea)  // fires onIndoorEnter after ~500ms
+  }
+  setTimeout(tryAutoEnter, 100)
 }
 
 function onIndoorEnter(area) {
   indoorAreaRef.value = area
   const floors = area.floors || []
-  const basis  = floors.find(f => f.is_basis)
-  const asc    = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((a, b) => (a.floor_num||0)-(b.floor_num||0))
-  const def    = basis || asc[0] || floors[0]
-  indoorFloorId.value = def?.id || null
+
+  // Choose target floor: prefer floor_id from loaded route, or first checkpoint in area
+  let targetFloorId = null
+  if (_loadedRoute?.floor_id) {
+    const fid   = String(_loadedRoute.floor_id)
+    const match = floors.find(f => String(f.id) === fid)
+    if (match) targetFloorId = match.id
+  }
+  if (!targetFloorId) {
+    const areaCps = allCheckpoints.value.filter(
+      cp => cp.point_type === "indoor" && cp.region === area.name && cp.floor_id != null
+    )
+    if (areaCps.length) {
+      const fid   = String(areaCps[0].floor_id)
+      const match = floors.find(f => String(f.id) === fid)
+      if (match) targetFloorId = match.id
+    }
+  }
+  if (!targetFloorId) {
+    const basis  = floors.find(f => f.is_basis)
+    const asc    = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((a, b) => (a.floor_num||0)-(b.floor_num||0))
+    const def    = basis || asc[0] || floors[0]
+    targetFloorId = def?.id || null
+  }
+
+  indoorFloorId.value = targetFloorId
+  filterRegion.value  = area.name
+  if (targetFloorId != null) filterFloorId.value = targetFloorId
   polylinePathIndoor  = []
-  nextTick(() => renderIndoorMarkers(indoorFloorId.value))
+
+  nextTick(() => {
+    if (targetFloorId && mapRef.value) mapRef.value.switchFloor?.(targetFloorId)
+    nextTick(() => renderIndoorMarkers(targetFloorId))
+  })
 }
 
 function onIndoorExit() {
