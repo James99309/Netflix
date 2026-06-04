@@ -24,8 +24,11 @@
 
         <!-- 点位 tab 操作 -->
         <div v-if="activeTab === 'checkpoints'" class="tabs-actions">
+          <button class="ctrl ctrl-secondary" @click="syncDialogVisible = true">
+            ⇅ 同步设备
+          </button>
           <button class="ctrl ctrl-primary" @click="openCheckpointDrawer(null)">
-            + 新建点位
+            + 新建虚拟点
           </button>
         </div>
         <!-- 路线 tab 操作 -->
@@ -295,6 +298,11 @@
     :route-id="editingRouteId"
     @saved="onRouteSaved" />
 
+  <!-- 同步设备 dialog -->
+  <SyncDevicesDialog
+    v-model:visible="syncDialogVisible"
+    @synced="onDevicesSynced" />
+
   <!-- Toast 通知 -->
   <NfToast
     v-model:visible="toast.visible"
@@ -311,6 +319,7 @@ import NfSelect from '../../components/NfSelect.vue'
 import NfConfirm from '../../components/NfConfirm.vue'
 import NfToast from '../../components/NfToast.vue'
 import PatrolMapEditor from '../../components/patrol/PatrolMapEditor.vue'
+import SyncDevicesDialog from '../../components/patrol/SyncDevicesDialog.vue'
 import { patrolApi } from '../../api/patrol'
 
 // ─── Toast ───────────────────────────────────────────────────────────────────
@@ -324,6 +333,13 @@ function showToast(message, type = 'success') {
 // ─── Active tab ──────────────────────────────────────────────────────────────
 const activeTab = ref('checkpoints')
 function switchTab(t) { activeTab.value = t }
+
+// ─── Sync devices dialog ──────────────────────────────────────────────────────
+const syncDialogVisible = ref(false)
+async function onDevicesSynced() {
+  await loadCheckpoints()
+  showToast('设备同步完成', 'success')
+}
 
 // ─── Data ─────────────────────────────────────────────────────────────────────
 const allCheckpoints = ref([])
@@ -670,6 +686,11 @@ async function toggleRouteStatus(rt) {
 }
 .ctrl:hover { background: var(--surface); }
 .ctrl-ghost { background: transparent; }
+.ctrl-secondary {
+  background: var(--white); color: var(--text);
+  border-color: var(--border); font-weight: 500;
+}
+.ctrl-secondary:hover { background: var(--surface); }
 .ctrl-primary {
   background: var(--black); color: var(--bg);
   border-color: var(--black); font-weight: 600;
