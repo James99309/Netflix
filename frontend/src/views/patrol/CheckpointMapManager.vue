@@ -53,8 +53,8 @@
 
         <!-- 区域/楼层选择器 -->
         <div class="cmm-selector-bar">
-          <NfSelect v-model="selectedAreaId" :options="areaSelectOptions" placeholder="室外总览" compact />
-          <NfSelect v-if="selectedAreaId"
+          <NfSelect class="cmm-area-select" v-model="selectedAreaId" :options="areaSelectOptions" placeholder="室外总览" compact />
+          <NfSelect class="cmm-floor-select" v-if="selectedAreaId"
                     v-model="selectedFloorId" :options="floorSelectOptions" placeholder="选择楼层" compact />
         </div>
 
@@ -1080,7 +1080,7 @@ onUnmounted(() => {
   padding: 0 28px 0 28px;
   border: 1px solid rgba(15,23,42,0.10);
   border-radius: 4px;
-  font-size: 12px;
+  font-size: 13px;
   color: #0f172a;
   background: rgba(255,255,255,0.6);
   box-sizing: border-box;
@@ -1116,6 +1116,34 @@ onUnmounted(() => {
 .cmm-selector-bar > * {
   flex: 1;
   min-width: 0;
+}
+/* Area selector gets more width so long names fit */
+.cmm-selector-bar .cmm-area-select {
+  flex: 1.4;
+}
+.cmm-selector-bar .cmm-floor-select {
+  flex: 1;
+}
+/* ===== NfSelect overrides (scoped :deep, limited to left panel) ===== */
+:deep(.cmm-selector-bar .nf-select-trigger) {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+:deep(.cmm-selector-bar .nf-select-trigger .nf-select-value) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:deep(.cmm-selector-bar .nf-select-option) {
+  font-size: 13px;
+}
+:deep(.cmm-selector-bar .nf-select-dropdown) {
+  min-width: 0 !important;
+  width: 100% !important;
+  box-sizing: border-box;
 }
 
 /* list body */
