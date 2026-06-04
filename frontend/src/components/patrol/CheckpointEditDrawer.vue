@@ -5,11 +5,8 @@
 -->
 <template>
   <Teleport to="body">
-    <Transition name="drawer-mask-fade">
-      <div v-if="visible" class="ced-mask" @click.self="onCancel" />
-    </Transition>
     <Transition name="drawer-slide-right">
-      <aside v-if="visible" class="ced-panel" role="dialog" aria-modal="true">
+      <aside v-if="visible" class="ced-panel" role="dialog">
         <header class="ced-header">
           <h3 class="ced-title">{{ mode === 'create' ? '新增巡更点' : '编辑巡更点' }}</h3>
           <button class="ced-close" type="button" @click="onCancel">
@@ -32,6 +29,11 @@
             <div class="ced-row">
               <label class="ced-label">区域</label>
               <input v-model="form.region" class="ced-input" placeholder="如：A区" maxlength="30" />
+            </div>
+
+            <div class="ced-row">
+              <label class="ced-label">来源</label>
+              <span class="ced-value-ro">{{ form.source_type === "device" ? "设备信标" : "虚拟点" }}</span>
             </div>
 
             <div class="ced-row">
@@ -207,45 +209,44 @@ function onCancel() {
 </script>
 
 <style scoped>
-.ced-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.35); backdrop-filter: blur(2px); z-index: 900; }
 .ced-panel {
-  position: fixed; top: 0; right: 0; height: 100%; width: 360px; max-width: 95vw;
+  position: fixed; top: 0; right: 0; height: 100%; width: 340px; max-width: 95vw;
   display: flex; flex-direction: column;
-  background: var(--bg, #0f172a);
-  border-left: 1px solid var(--border-light, rgba(255,255,255,0.1));
-  box-shadow: -8px 0 40px rgba(0,0,0,0.4); z-index: 901; overflow: hidden;
+  background: #ffffff;
+  border-left: 1px solid #e2e8f0;
+  box-shadow: -6px 0 32px rgba(15,23,42,0.12); z-index: 901; overflow: hidden;
 }
 .ced-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 16px 20px; border-bottom: 1px solid var(--border-light, rgba(255,255,255,0.08)); flex-shrink: 0;
+  padding: 18px 20px; border-bottom: 1px solid #e2e8f0; flex-shrink: 0;
 }
-.ced-title { font-size: 15px; font-weight: 600; color: var(--text-primary, #e5e7eb); margin: 0; }
+.ced-title { font-size: 16px; font-weight: 700; color: #0f172a; margin: 0; letter-spacing: -0.01em; }
 .ced-close {
-  background: none; border: none; color: var(--text-secondary, #94a3b8);
+  background: none; border: none; color: #94a3b8;
   cursor: pointer; padding: 4px; border-radius: 4px; display: flex; align-items: center;
 }
-.ced-close:hover { color: var(--text-primary, #e5e7eb); }
-.ced-body { flex: 1; overflow-y: auto; padding: 16px 20px; }
-.ced-form { display: flex; flex-direction: column; gap: 14px; }
+.ced-close:hover { color: #475569; background: #f1f5f9; }
+.ced-body { flex: 1; overflow-y: auto; padding: 18px 20px; background: #ffffff; }
+.ced-form { display: flex; flex-direction: column; gap: 16px; }
 .ced-row { display: flex; flex-direction: column; gap: 4px; }
-.ced-label { font-size: 12px; font-weight: 500; color: var(--text-secondary, #94a3b8); }
+.ced-label { font-size: 12px; font-weight: 600; color: #475569; letter-spacing: 0.01em; margin-bottom: 2px; }
 .req { color: #ef4444; margin-left: 2px; }
 .ced-input {
-  background: var(--input-bg, rgba(255,255,255,0.06));
-  border: 1px solid var(--border-light, rgba(255,255,255,0.1));
-  border-radius: 6px; color: var(--text-primary, #e5e7eb);
-  font-size: 13px; padding: 7px 10px; outline: none; width: 100%; box-sizing: border-box; transition: border-color 0.15s;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px; color: #1e293b;
+  font-size: 13px; padding: 8px 10px; height: 36px; outline: none; width: 100%; box-sizing: border-box; transition: border-color 0.15s, background 0.15s;
 }
-.ced-input:focus { border-color: #06b6d4; }
+.ced-input:focus { border-color: #06b6d4; background: #ffffff; box-shadow: 0 0 0 3px rgba(6,182,212,0.1); }
 .ced-input.mono { font-family: monospace; }
 .ced-radio-group { display: flex; gap: 16px; }
 .ced-radio {
   display: flex; align-items: center; gap: 6px;
-  font-size: 13px; color: var(--text-primary, #e5e7eb); cursor: pointer;
+  font-size: 13px; color: #1e293b; cursor: pointer;
 }
 .ced-radio.disabled { opacity: 0.5; cursor: not-allowed; }
 .ced-hint { font-size: 11px; color: #f59e0b; }
-.ced-value-ro { font-size: 13px; color: var(--text-secondary, #94a3b8); padding: 6px 0; }
+.ced-value-ro { font-size: 13px; color: #64748b; padding: 7px 10px; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; }
 .ced-value-ro.mono { font-family: monospace; }
 .ced-coord-box {
   display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
@@ -256,20 +257,18 @@ function onCancel() {
 .ced-coord-live { font-size: 11px; color: #f59e0b; animation: ced-blink 1s ease-in-out infinite; }
 @keyframes ced-blink { 50% { opacity: 0.4; } }
 .ced-footer {
-  display: flex; gap: 10px; justify-content: flex-end; padding: 14px 20px;
-  border-top: 1px solid var(--border-light, rgba(255,255,255,0.08)); flex-shrink: 0;
+  display: flex; gap: 10px; justify-content: flex-end; padding: 16px 20px;
+  border-top: 1px solid #e2e8f0; flex-shrink: 0; background: #f8fafc;
 }
 .ced-btn { padding: 8px 20px; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; border: none; }
 .ced-btn-cancel {
-  background: var(--input-bg, rgba(255,255,255,0.08));
-  color: var(--text-secondary, #94a3b8);
-  border: 1px solid var(--border-light, rgba(255,255,255,0.1));
+  background: #ffffff;
+  color: #475569;
+  border: 1px solid #cbd5e1;
 }
-.ced-btn-cancel:hover { color: var(--text-primary, #e5e7eb); }
+.ced-btn-cancel:hover { background: #f1f5f9; color: #1e293b; }
 .ced-btn-save { background: #06b6d4; color: #0f172a; }
 .ced-btn-save:hover { background: #0891b2; }
-.drawer-mask-fade-enter-active, .drawer-mask-fade-leave-active { transition: opacity 0.25s ease; }
-.drawer-mask-fade-enter-from, .drawer-mask-fade-leave-to { opacity: 0; }
 .drawer-slide-right-enter-active, .drawer-slide-right-leave-active { transition: transform 0.28s cubic-bezier(0.32,0,0.67,0); }
 .drawer-slide-right-enter-from, .drawer-slide-right-leave-to { transform: translateX(100%); }
 </style>

@@ -7,6 +7,7 @@
     floor        Object  { id, scale, image_width, image_height }
     markers      Array   [{ id, x, y, kind, label, order, selected, disabled }]
     pickMode     Boolean  crosshair cursor + hint; board click -> emit floor-click
+    highlightId  String|Number  id of marker to pulse-highlight (list click)
 
   Emits:
     floor-click({ x, y })         world coords of board click
@@ -56,7 +57,7 @@
           :class="[
             m.kind === 'assoc' ? 'pfp-mk-assoc' : 'pfp-mk-pin',
             m.kind,
-            { selected: m.selected, disabled: m.disabled },
+            { selected: m.selected, disabled: m.disabled, highlighted: String(m.id) === String(props.highlightId) },
           ]"
           :style="markerStyle(m)"
           @pointerdown.stop="onMarkerPointerDown(m, $event)"
@@ -108,6 +109,7 @@ const props = defineProps({
   markers:          { type: Array,   default: () => [] },
   pickMode:         { type: Boolean, default: false },
   markersDraggable: { type: Boolean, default: true },
+  highlightId:      { type: [String, Number], default: null },
 })
 const emit = defineEmits([
   'floor-click',
@@ -340,7 +342,29 @@ function clientToWorld(clientX, clientY) {
   return { x: imgPx / floorScale.value, y: imgPy / floorScale.value }
 }
 
-defineExpose({ clientToWorld })
+/**
+ * worldToClient(xWorld, yWorld)
+ * Converts world-meter coords to viewport client px (for positioning detail cards).
+ * Returns { clientX, clientY } or null if image not yet rendered.
+ * Uses imgEl.getBoundingClientRect() which already incorporates pan + zoom.
+ */
+function worldToClient(xWorld, yWorld) {
+  const img = imgEl.value
+  if (!img || !props.floor) return null
+  const rect = img.getBoundingClientRect()
+  const iw = props.floor.image_width  || 1
+  const ih = props.floor.image_height || 1
+  // world meters -> image px
+  const imgPx = xWorld * floorScale.value
+  const imgPy = yWorld * floorScale.value
+  // image px -> screen client px (rect already accounts for pan+zoom)
+  return {
+    clientX: rect.left + imgPx * (rect.width  / iw),
+    clientY: rect.top  + imgPy * (rect.height / ih),
+  }
+}
+
+defineExpose({ clientToWorld, worldToClient })
 
 onMounted(() => nextTick(_bindWheel))
 
@@ -410,6 +434,37 @@ onUnmounted(() => {
   transform-origin: center bottom;
 }
 .pfp-mk.disabled { opacity: 0.55; }
+
+/* ── Highlight pulse (list-click highlight) ──
+   Animation is placed on .pfp-pin-cap (child element) so that the
+   --inv-zoom counter-scale on the marker root does NOT distort the
+   pulse ring size. box-shadow expansion is used for the ripple effect. */
+.pfp-mk.highlighted .pfp-pin-cap {
+  animation: pfp-pulse 1.2s ease-out infinite;
+}
+@keyframes pfp-pulse {
+  0%   { box-shadow: 0 0 0 0    rgba(6,182,212,.65), 0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pfp-color, #06b6d4); }
+  70%  { box-shadow: 0 0 0 14px rgba(6,182,212,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pfp-color, #06b6d4); }
+  100% { box-shadow: 0 0 0 0    rgba(6,182,212,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pfp-color, #06b6d4); }
+}
+/* virtual highlighted: violet pulse */
+.pfp-mk.virtual.highlighted .pfp-pin-cap {
+  animation: pfp-pulse-violet 1.2s ease-out infinite;
+}
+@keyframes pfp-pulse-violet {
+  0%   { box-shadow: 0 0 0 0    rgba(139,92,246,.65), 0 6px 16px rgba(8,15,40,0.12), 0 0 14px #8b5cf6; }
+  70%  { box-shadow: 0 0 0 14px rgba(139,92,246,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px #8b5cf6; }
+  100% { box-shadow: 0 0 0 0    rgba(139,92,246,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px #8b5cf6; }
+}
+/* assoc dot highlighted: amber pulse */
+.pfp-mk.assoc.highlighted .pfp-mk-dot-inner {
+  animation: pfp-pulse-amber 1.2s ease-out infinite;
+}
+@keyframes pfp-pulse-amber {
+  0%   { box-shadow: 0 0 0 0    rgba(245,158,11,.7); }
+  70%  { box-shadow: 0 0 0 12px rgba(245,158,11,0);  }
+  100% { box-shadow: 0 0 0 0    rgba(245,158,11,0);  }
+}
 
 /* ── Pin inner wrapper ── */
 .pfp-mk-inner {
