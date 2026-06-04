@@ -77,7 +77,8 @@
           :project-id="projectId"
           :read-only="false"
           :area-fill-scale="0.3"
-          :area-stroke="true"
+          :suppress-alarm="true"
+          :area-stroke="false"
           :area-label-min-zoom="15"
           @map:ready="onMapReady"
           @indoor:enter="onIndoorEnter"
@@ -86,9 +87,23 @@
           style="position:absolute;inset:0"
         />
 
+        <!-- PatrolFloorPlan indoor overlay -->
+        <PatrolFloorPlan
+          v-if="selectedFloorId && selectedAreaObj"
+          :floor="selectedFloorObj"
+          :markers="indoorPfpMarkers"
+          :pick-mode="pickMode"
+          style="z-index:10"
+          @floor-click="onPfpFloorClick"
+          @marker-click="onPfpMarkerClick"
+          @marker-pointerdown="onPfpMarkerPointerDown"
+          @marker-drag="onPfpMarkerDrag"
+          @marker-dragend="onPfpMarkerDragEnd"
+        />
+
         <!-- pick mode hint banner -->
         <Transition name="hint-fade">
-          <div v-if="pickMode" class="pcm-pick-hint">
+          <div v-if="pickMode && !selectedFloorId" class="pcm-pick-hint">
             点击地图放置巡更点；点击蓝点关联已有设备
           </div>
         </Transition>
@@ -150,6 +165,7 @@ import NfToast from '../../components/NfToast.vue'
 import LocationMapBase from '../location-map/components/LocationMapBase.vue'
 import CheckpointDetailCard from '../../components/patrol/CheckpointDetailCard.vue'
 import CheckpointEditDrawer from '../../components/patrol/CheckpointEditDrawer.vue'
+import PatrolFloorPlan from '../../components/patrol/PatrolFloorPlan.vue'
 
 import { patrolApi } from '../../api/patrol'
 import { refData } from '../../services/patrol/refData'
@@ -200,6 +216,81 @@ const searchKw        = ref('')
 // selectedAreaId: '' = 室外总览, else = indoor area.id (stringified)
 const selectedAreaId  = ref('')
 const selectedFloorId = ref('')
+
+// Floor object from getCachedAreas() -- carries scale/image_width/image_height for PatrolFloorPlan
+const selectedFloorObj = computed(() => {
+  if (!selectedAreaObj.value || !selectedFloorId.value) return null
+  const floors = selectedAreaObj.value.floors || []
+  return floors.find(f => String(f.id) === String(selectedFloorId.value)) || null
+})
+
+// PFP markers: indoor checkpoints + associable beacons + temp pending
+const indoorPfpMarkers = computed(() => {
+  if (!selectedFloorId.value) return []
+  const fStr = String(selectedFloorId.value)
+  const result = []
+  for (const cp of allCheckpoints.value) {
+    if (cp.point_type !== 'indoor') continue
+    if (String(cp.floor_id) !== fStr) continue
+    if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
+    result.push({ id: cp.id, x: cp.indoor_pos_x, y: cp.indoor_pos_y,
+      kind: 'device', label: cp.name || '', order: null,
+      selected: String(cp.id) === String(selectedCpId.value),
+      disabled: cp.status === 'disabled' })
+  }
+  const usedDevIds = new globalThis.Set(
+    allCheckpoints.value.filter(cx => cx.source_type === 'device').map(cx => String(cx.device_id))
+  )
+  for (const dev of beaconDevices.value) {
+    if (usedDevIds.has(String(dev.id))) continue
+    if (String(dev.floor_id) !== fStr) continue
+    if (dev.indoor_pos_x == null || dev.indoor_pos_y == null) continue
+    result.push({ id: 'assoc_' + dev.id, _devId: dev.id, _devObj: dev,
+      x: dev.indoor_pos_x, y: dev.indoor_pos_y, kind: 'assoc',
+      label: dev.name || '', order: null, selected: false, disabled: false })
+  }
+  if (pendingPos.value && pendingPos.value.floor_id != null &&
+      String(pendingPos.value.floor_id) === fStr && pendingPos.value.indoor_pos_x != null) {
+    result.push({ id: '__pending__', x: pendingPos.value.indoor_pos_x,
+      y: pendingPos.value.indoor_pos_y, kind: 'temp',
+      label: '新巡更点', order: null, selected: false, disabled: false })
+  }
+  return result
+})
+
+function onPfpFloorClick({ x, y }) {
+  if (!pickMode.value || drawerVisible.value) return
+  const floorId = selectedFloorId.value
+  const floorName = (selectedFloorObj.value && selectedFloorObj.value.name) || ''
+  pendingPos.value = { indoor_pos_x: x, indoor_pos_y: y, floor_id: floorId, floor_name: floorName, point_type: 'indoor' }
+  drawerCp.value = null; drawerMode.value = 'create'; drawerVisible.value = true
+}
+function onPfpMarkerClick(id) {
+  if (typeof id === 'string' && id.startsWith('assoc_')) {
+    if (!pickMode.value) return
+    const marker = indoorPfpMarkers.value.find(m => m.id === id)
+    if (!marker) return
+    const dev = marker._devObj; if (!dev) return
+    const floorId = selectedFloorId.value
+    const floorName = (selectedFloorObj.value && selectedFloorObj.value.name) || ''
+    pendingPos.value = { indoor_pos_x: dev.indoor_pos_x, indoor_pos_y: dev.indoor_pos_y, floor_id: floorId, floor_name: floorName, point_type: 'indoor' }
+    drawerCp.value = { source_type: 'device', device_id: dev.id, beacon_uuid: dev.beacon_uuid || '', name: dev.name || '', point_type: 'indoor', map_type: 'indoor', floor_id: floorId, floor_name: floorName, indoor_pos_x: dev.indoor_pos_x, indoor_pos_y: dev.indoor_pos_y }
+    drawerMode.value = 'create'; drawerVisible.value = true
+    return
+  }
+  const cp = allCheckpoints.value.find(cx => cx.id === id)
+  if (!cp) return
+  selectedCpId.value = cp.id; _refreshMarkerSelected(); openDetailCard(cp)
+}
+function onPfpMarkerPointerDown(_id) {}
+function onPfpMarkerDrag({ id, x, y }) {
+  if (id === '__pending__' && pendingPos.value)
+    pendingPos.value = Object.assign({}, pendingPos.value, { indoor_pos_x: x, indoor_pos_y: y })
+}
+function onPfpMarkerDragEnd({ id, x, y }) {
+  if (id === '__pending__' && pendingPos.value)
+    pendingPos.value = Object.assign({}, pendingPos.value, { indoor_pos_x: x, indoor_pos_y: y })
+}
 
 // Cached indoor areas from map (populated after map:ready + area load)
 const cachedIndoorAreas = ref([])
@@ -605,7 +696,8 @@ watch(selectedFloorId, (newFloorId) => {
     mapRef.value?.switchFloor?.(newFloorId)
     nextTick(() => {
       indoorFloorId.value = newFloorId
-      renderIndoorMarkers(newFloorId)
+      // PFP handles indoor markers via indoorPfpMarkers computed
+      // renderIndoorMarkers(newFloorId)
 
       // Deep-link: if cp lives on a different floor than the auto-selected first floor
       if (_deepLinkCp) {
