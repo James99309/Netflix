@@ -289,6 +289,12 @@
     confirm-text="确定删除"
     @confirm="doDeleteRoute" />
 
+  <!-- 路线地图编辑器 -->
+  <PatrolMapEditor
+    v-model:visible="routeEditorVisible"
+    :route-id="editingRouteId"
+    @saved="onRouteSaved" />
+
   <!-- Toast 通知 -->
   <NfToast
     v-model:visible="toast.visible"
@@ -304,6 +310,7 @@ import NfPagination from '../../components/NfPagination.vue'
 import NfSelect from '../../components/NfSelect.vue'
 import NfConfirm from '../../components/NfConfirm.vue'
 import NfToast from '../../components/NfToast.vue'
+import PatrolMapEditor from '../../components/patrol/PatrolMapEditor.vue'
 import { patrolApi } from '../../api/patrol'
 
 // ─── Toast ───────────────────────────────────────────────────────────────────
@@ -321,6 +328,8 @@ function switchTab(t) { activeTab.value = t }
 // ─── Data ─────────────────────────────────────────────────────────────────────
 const allCheckpoints = ref([])
 const allRoutes = ref([])
+const routeEditorVisible = ref(false)
+const editingRouteId = ref(null)
 const cpLoading = ref(false)
 const rtLoading = ref(false)
 
@@ -545,10 +554,16 @@ async function toggleCheckpointStatus(cp) {
   }
 }
 
-// ─── 路线编辑器 (TODO 2.2) ────────────────────────────────────────────────────
-function openRouteEditor(_route) {
-  // TODO(2.2): 接入 PatrolMapEditor — 当前阶段仅提示占位
-  showToast('路线地图编辑器将在下一步接入', 'info')
+// ─── 路线编辑器 ───────────────────────────────────────────────────────────────
+function openRouteEditor(route) {
+  editingRouteId.value = route ? route.id : null
+  routeEditorVisible.value = true
+}
+
+async function onRouteSaved() {
+  showToast('路线已保存', 'success')
+  routeEditorVisible.value = false
+  await loadRoutes()
 }
 
 // ─── 删除路线 ─────────────────────────────────────────────────────────────────

@@ -1,0 +1,30 @@
+/* patrol-map.css — Global styles for runtime-created DOM (AMap markers, overlay layers).
+   Scoped styles CANNOT reach createElement/innerHTML nodes, so all such rules live here.
+   Imported by PatrolMapEditor.vue via:  import '../../styles/patrol-map.css'
+*/
+
+/* ─── Outdoor device markers (AMap.Marker content) ──────────────────────── */
+.patrol-device-marker { display: flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+.patrol-device-marker .dm-icon { width: 24px; height: 24px; border-radius: 50%; background: #b0aaa0; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.patrol-device-marker .dm-icon svg { width: 13px; height: 13px; stroke: #fff; fill: none; stroke-width: 2; }
+.patrol-device-marker .dm-label { font-size: 12px; font-weight: 500; color: #7a7570; }
+.patrol-device-marker.online .dm-icon { background: #3d8c5c; }
+.patrol-device-marker.online .dm-label { color: #3d8c5c; }
+.patrol-device-marker.alert .dm-icon { background: #e53e3e; }
+.patrol-device-marker.alert .dm-label { color: #e53e3e; }
+
+/* ─── Indoor device markers (appended to peMkDiv via appendChild) ───────── */
+.patrol-indoor-marker { position: absolute; transform: translate(-11px, -11px); z-index: 5; pointer-events: auto; cursor: pointer; display: none; }
+.show-indoor-devices .patrol-indoor-marker { display: block; }
+.patrol-indoor-marker .device-poi { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.patrol-indoor-marker .device-poi .dp-icon { width: 22px; height: 22px; border-radius: 50%; background: #b0aaa0; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.patrol-indoor-marker .device-poi .dp-icon svg { width: 12px; height: 12px; stroke: #fff; fill: none; stroke-width: 2; }
+.patrol-indoor-marker .device-poi .dp-name { font-size: 11px; font-weight: 500; color: #7a7570; }
+.patrol-indoor-marker .device-poi.online .dp-icon { background: #3d8c5c; }
+.patrol-indoor-marker .device-poi.online .dp-name { color: #3d8c5c; }
+.patrol-indoor-marker .device-poi.alert .dp-icon { background: #e53e3e; }
+.patrol-indoor-marker .device-poi.alert .dp-name { color: #e53e3e; }
+
+/* ─── Checkpoint overlay markers (appended to cpOverlayRef via appendChild) */
+.cp-overlay-marker { position: absolute; transform: translate(-50%, -16px); display: flex; flex-direction: column; align-items: center; cursor: grab; }
+.cp-overlay-marker.dragging { cursor: grabbing; opacity: 0.85; }

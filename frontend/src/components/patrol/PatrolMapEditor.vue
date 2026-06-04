@@ -1,0 +1,1170 @@
+<template>
+  <div class="route-editor" :class="{ active: editorVisible }">
+    <!-- Editor top bar -->
+    <div class="editor-topbar">
+      <div class="editor-breadcrumb">
+        <span class="bc-link" @click="closeEditor()">路线规划</span>
+        <span class="bc-sep">/</span>
+        <span class="bc-current">{{ props.routeId ? '编辑巡更路线' : '创建巡更路线' }}</span>
+      </div>
+      <div class="editor-topbar-actions">
+        <button class="btn-secondary" @click="closeEditor()">取消</button>
+        <button class="btn-primary" @click="saveRoute()">
+          <Check :size="16" />
+          保存
+        </button>
+      </div>
+    </div>
+
+    <!-- Editor body -->
+    <div class="editor-body">
+      <!-- Left panel -->
+      <div class="editor-left">
+        <div class="editor-left-inner">
+          <div class="editor-section">
+            <div class="editor-form-group">
+              <label class="editor-label">路线名称</label>
+              <input class="editor-input" v-model="routeName" placeholder="输入路线名称" />
+            </div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-label" style="margin-bottom:10px">巡更模式</div>
+            <div class="radio-group">
+              <div class="radio-item" :class="{ checked: editorMode === 'seq' }" @click="selectMode('seq')">
+                <div class="radio-dot"></div>
+                <span class="radio-text">顺序巡更</span>
+              </div>
+              <div class="radio-item" :class="{ checked: editorMode === 'random' }" @click="selectMode('random')">
+                <div class="radio-dot"></div>
+                <span class="radio-text">无固定顺序巡更</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="editor-section">
+            <div class="cp-create-tabs">
+              <button class="cp-create-tab" :class="{ active: cpCreateMode === 'outdoor' }" @click="setCpCreateMode('outdoor')">室外(高德)</button>
+              <button class="cp-create-tab" :class="{ active: cpCreateMode === 'indoor' }" @click="setCpCreateMode('indoor')">室内(蓝牙信标)</button>
+            </div>
+            <div class="cp-create-hint">{{ cpCreateHintText }}</div>
+          </div>
+
+          <div class="editor-section">
+            <div class="editor-section-title">
+              <span>点位列表</span>
+              <span class="editor-section-count num">{{ editorCheckpoints.length }} 个点位</span>
+            </div>
+            <div class="cp-list">
+              <div v-if="editorCheckpoints.length === 0" class="cp-empty">
+                <MapPinOff :size="28" style="margin-bottom:8px;display:block;margin-left:auto;margin-right:auto;opacity:0.4" />
+                暂无点位，在地图上点击创建
+              </div>
+              <template v-else>
+                <div class="cp-item" v-for="(cp, idx) in editorCheckpoints" :key="cp.id || idx"
+                     draggable="true" @dragstart="onDragStart($event, idx)" @dragover.prevent
+                     @drop="onDrop($event, idx)" @dragend="onDragEnd">
+                  <div class="cp-drag-handle"><GripVertical :size="14" /></div>
+                  <div class="cp-index">{{ idx + 1 }}</div>
+                  <div class="cp-info"><div class="cp-name">{{ cp.name }}</div></div>
+                  <span class="cp-type-badge" :class="cp.type === 'indoor' ? 'indoor' : 'outdoor'">
+                    {{ cp.type === 'indoor' ? '室内' : '室外' }}
+                  </span>
+                  <button class="cp-remove" @click="removeCheckpoint(idx)" title="移除"><X :size="14" /></button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right map area -->
+      <div class="editor-right" ref="editorRightRef" @mousemove="peHandleFloorPlanHover" @mouseleave="peHandleMouseLeave">
+        <div ref="patrolMapRef" style="width:100%;height:100%"></div>
+
+        <!-- Indoor overlays -->
+        <div ref="peFogDiv" class="patrol-map-fog"></div>
+        <div ref="peBdDiv" class="patrol-floor-boundary"></div>
+        <div ref="peFpDiv" class="patrol-floor-plan"></div>
+        <div ref="peMkDiv" class="patrol-indoor-markers"></div>
+
+        <!-- Checkpoint overlay -->
+        <div ref="cpOverlayRef" class="cp-overlay"></div>
+
+        <!-- Indoor indicator -->
+        <div class="patrol-indoor-indicator" :class="{ visible: indoorIndicatorVisible }">
+          <Building2 :size="14" />
+          <span class="building-name">{{ indoorBuildingName }}</span>
+          <span>·</span>
+          <span class="floor-label">{{ indoorFloorLabel }}</span>
+        </div>
+
+        <!-- Floor selector -->
+        <div class="patrol-floor-selector" :class="{ visible: floorSelectorVisible }">
+          <div class="patrol-floor-list" :class="{ open: floorListOpen }">
+            <button v-for="f in floorEntries" :key="f.key" class="patrol-floor-list-btn"
+                    :class="{ active: f.key === activeFloorKey }"
+                    @click="switchFloor(f.key, f.label)">{{ f.label }}</button>
+          </div>
+          <button class="patrol-floor-btn active" @click="floorListOpen = !floorListOpen">
+            <span class="num">{{ activeFloorLabel || '-' }}</span>
+          </button>
+        </div>
+
+        <div class="map-hint" v-show="!peIndoorMode">
+          <div class="hint-dot"></div>
+          地图展示巡更路线，点位连线为顺序路线
+        </div>
+
+        <!-- Naming bubble -->
+        <div class="cp-name-bubble" :class="{ active: nameBubbleVisible }" :style="nameBubbleStyle">
+          <div class="cp-name-bubble-title">新建巡更点位</div>
+          <input class="cp-name-bubble-input" v-model="nameBubbleValue" placeholder="输入点位名称"
+                 ref="nameBubbleInput" @keydown.enter.prevent="confirmCpCreate" @keydown.escape.prevent="cancelCpCreate" />
+          <div class="cp-name-bubble-actions">
+            <button class="cp-name-bubble-cancel" @click="cancelCpCreate">取消</button>
+            <button class="cp-name-bubble-confirm" @click="confirmCpCreate">确认</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import '../../styles/patrol-map.css'
+import { ref, computed, onBeforeUnmount, nextTick, watch } from 'vue'
+import { api } from '../../api'
+import { patrolApi } from '../../api/patrol'
+import { Check, X, GripVertical, MapPinOff, Building2 } from 'lucide-vue-next'
+import { useProjectStore } from '../../stores/project'
+import { metersPointToImgPct } from '../../utils/coords'
+
+const props = defineProps({
+  visible: Boolean,
+  routeId: { type: [String, Number], default: null },
+})
+
+const emit = defineEmits(['update:visible', 'saved'])
+
+const projectStore = useProjectStore()
+
+// ===================================================
+// EDITOR STATE
+// ===================================================
+const editorVisible = ref(false)
+const routeName = ref('')
+const editorMode = ref('seq')
+const editorCheckpoints = ref([])
+
+// ===================================================
+// WATCH PROP → OPEN / CLOSE
+// ===================================================
+watch(() => props.visible, async (val) => {
+  if (val) {
+    await openEditor(props.routeId)
+  } else {
+    if (editorVisible.value) closeEditor()
+  }
+})
+
+// ===================================================
+// MODE SELECTION
+// ===================================================
+function selectMode(mode) {
+  editorMode.value = mode
+  updateMap()
+}
+
+// ===================================================
+// CHECKPOINT ADD / REMOVE / REORDER
+// ===================================================
+function removeCheckpoint(index) {
+  editorCheckpoints.value.splice(index, 1)
+  updateMap()
+}
+
+let _dragSrcIdx = null
+function onDragStart(e, idx) {
+  _dragSrcIdx = idx
+  e.dataTransfer.effectAllowed = 'move'
+  e.currentTarget.style.opacity = '0.5'
+}
+function onDrop(e, idx) {
+  e.preventDefault()
+  if (_dragSrcIdx === null || _dragSrcIdx === idx) return
+  const moved = editorCheckpoints.value.splice(_dragSrcIdx, 1)[0]
+  editorCheckpoints.value.splice(idx, 0, moved)
+  _dragSrcIdx = null
+  updateMap()
+}
+function onDragEnd() {
+  _dragSrcIdx = null
+}
+
+// ===================================================
+// MAP STATE
+// ===================================================
+const patrolMapRef = ref(null)
+const editorRightRef = ref(null)
+const cpOverlayRef = ref(null)
+const peFogDiv = ref(null)
+const peBdDiv = ref(null)
+const peFpDiv = ref(null)
+const peMkDiv = ref(null)
+const nameBubbleInput = ref(null)
+
+let patrolMap = null
+let mapMarkers = []
+let mapPolyline = null
+
+// Building/device/indoor state
+let pe_cachedAreas = []
+let pe_buildings = []
+let pe_devices = {}
+let pe_boundaryPolygons = []
+let pe_deviceMarkers = []
+let pe_devicesVisible = false
+let pe_outdoorBldg = null
+const peIndoorMode = ref(false)
+let pe_activeBuilding = null
+const PE_DEVICE_MIN_ZOOM = 15
+const PE_INDOOR_DEVICE_MIN_ZOOM = 19
+const PE_INDOOR_ZOOM = 19
+const PE_HOVER_MIN_ZOOM = 20
+
+let _hoveringFloorPlan = false
+let _hoverBuilding = null
+let _hoverHideTimer = null
+let pe_mapDataLoaded = false
+let pe_mapDataPromise = null
+
+// Indoor UI state
+const indoorIndicatorVisible = ref(false)
+const floorSelectorVisible = ref(false)
+const indoorBuildingName = ref('')
+const indoorFloorLabel = ref('')
+const floorListOpen = ref(false)
+const floorEntries = ref([])
+const activeFloorKey = ref('')
+const activeFloorLabel = ref('-')
+
+// Checkpoint create state
+const cpCreateMode = ref('outdoor')
+let cpOutdoorCounter = 0
+let cpIndoorCounter = 0
+let _pendingCpCreate = null
+const nameBubbleVisible = ref(false)
+const nameBubbleValue = ref('')
+const nameBubbleStyle = ref({})
+
+const cpCreateHintText = computed(() =>
+  _hoveringFloorPlan ? '点击平面图创建室内点位，移出创建室外点位' : '在右侧地图上点击创建巡更点位'
+)
+
+// SVG icon paths for devices
+const pe_deviceSvgPaths = {
+  'radio': '<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>',
+  'router': '<rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6.01 18H6"/><path d="M10.01 18H10"/><path d="M15 10v4"/><path d="M17.84 7.17a4 4 0 0 0-5.66 0"/><path d="M20.66 4.34a8 8 0 0 0-11.31 0"/>',
+}
+
+// ===================================================
+// ADAPTER: patrol API checkpoint shape → editor internal shape
+// Editor internal: { id, name, type:'indoor'|'outdoor', pos:[lng,lat]|null, floor_id, indoorPos:[x,y], _eta_offset_min }
+// ===================================================
+function cpApiToEditor(cp) {
+  const type = cp.point_type || 'outdoor'
+  const entry = { id: cp.id, name: cp.name || '', type }
+  entry.pos = (cp.latitude != null && cp.longitude != null)
+    ? [cp.longitude, cp.latitude]
+    : null
+  entry.floor_id = cp.floor_id || null
+  if (cp.indoor_pos_x != null && cp.indoor_pos_y != null) {
+    entry.indoorPos = [cp.indoor_pos_x, cp.indoor_pos_y]
+  }
+  entry.floor_name = cp.floor_name || ''
+  return entry
+}
+
+// ===================================================
+// EDITOR OPEN / CLOSE
+// ===================================================
+async function openEditor(routeId) {
+  editorCheckpoints.value = []
+  editorMode.value = 'seq'
+  routeName.value = ''
+  cpCreateMode.value = 'outdoor'
+  cpOutdoorCounter = 0
+  cpIndoorCounter = 0
+  _pendingCpCreate = null
+  nameBubbleVisible.value = false
+
+  if (routeId) {
+    try {
+      const route = await patrolApi.routes.get(routeId)
+      routeName.value = route.name || ''
+      editorMode.value = route.exec_mode_hint || 'seq'
+
+      const allCps = await patrolApi.checkpoints.list()
+      const cpMap = {}
+      allCps.forEach(c => { cpMap[c.id] = c })
+
+      const points = [...(route.points || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
+      editorCheckpoints.value = points
+        .map(p => {
+          const cp = cpMap[p.checkpoint_id]
+          if (!cp) return null
+          const entry = cpApiToEditor(cp)
+          entry._eta_offset_min = p.eta_offset_min ?? 0
+          return entry
+        })
+        .filter(Boolean)
+    } catch (err) {
+      console.warn('[PatrolMapEditor] openEditor load failed', err)
+    }
+  }
+
+  editorVisible.value = true
+  await nextTick()
+  setTimeout(() => initMap(), 80)
+}
+
+function closeEditor() {
+  editorVisible.value = false
+  if (_hoverHideTimer) { clearTimeout(_hoverHideTimer); _hoverHideTimer = null }
+  _hoveringFloorPlan = false
+  _hoverBuilding = null
+  peIndoorMode.value = false
+  pe_activeBuilding = null
+  pe_boundaryPolygons.forEach(p => { try { p.setMap(null) } catch {} })
+  pe_boundaryPolygons = []
+  pe_deviceMarkers.forEach(m => { try { m.setMap(null) } catch {} })
+  pe_deviceMarkers = []
+  pe_devicesVisible = false
+  pe_outdoorBldg = null
+  indoorIndicatorVisible.value = false
+  floorSelectorVisible.value = false
+
+  if (peFpDiv.value) { peFpDiv.value.classList.remove('visible', 'has-polygon'); peFpDiv.value.style.clipPath = ''; peFpDiv.value.style.backgroundImage = '' }
+  if (peFogDiv.value) peFogDiv.value.classList.remove('visible')
+  if (peBdDiv.value) { peBdDiv.value.classList.remove('visible', 'has-polygon'); peBdDiv.value.innerHTML = '' }
+  if (peMkDiv.value) { peMkDiv.value.classList.remove('visible', 'show-indoor-devices'); peMkDiv.value.querySelectorAll('.patrol-indoor-marker').forEach(el => el.remove()) }
+  if (cpOverlayRef.value) cpOverlayRef.value.innerHTML = ''
+
+  if (patrolMap) {
+    try { patrolMap.destroy() } catch {}
+    patrolMap = null
+    mapMarkers = []
+    mapPolyline = null
+  }
+
+  emit('update:visible', false)
+}
+
+// ===================================================
+// BUILDING HELPERS
+// ===================================================
+function pe_convertAreasToBuildings(areas) {
+  return areas.filter(a => (a.floors && a.floors.length > 0) || a.boundaryPolygon).map(a => {
+    const floorsObj = {}
+    ;(a.floors || []).forEach(f => { floorsObj[f.name] = { label: f.name, id: f.id } })
+    return {
+      id: 'cfg_' + a.id, name: a.name, center: a.center,
+      sw: a.bounds.sw, ne: a.bounds.ne,
+      currentFloor: a.floors?.length > 0 ? a.floors[0].name : null,
+      floors: floorsObj, rotate: a.layerTransform?.rotate || 0,
+      fromConfig: true, boundaryPolygon: a.boundaryPolygon || null,
+      hasFloorPlans: (a.floors || []).some(f => f.hasFloorPlan),
+    }
+  })
+}
+
+function pe_convertDevices(apiDevices, areasData) {
+  const result = {}
+  const floorLookup = {}
+  areasData.forEach(a => a.floors.forEach(f => { floorLookup[f.id] = { areaId: a.id, floorName: f.name } }))
+  apiDevices.forEach(d => {
+    const key = 'd' + d.id
+    const entry = { name: d.name, type: d.type, loc: d.location_desc || '', pos: d.pos || [121.3775, 31.2785], status: d.status || 'offline', icon: d.icon || 'radio' }
+    if (d.floor_id && floorLookup[d.floor_id]) {
+      const fl = floorLookup[d.floor_id]; entry.building = 'cfg_' + fl.areaId; entry.floor = fl.floorName
+    }
+    if (d.indoorPos) entry.indoorPos = d.indoorPos
+    result[key] = entry
+  })
+  return result
+}
+
+function pe_pointInBuilding(lngLat, building) {
+  return lngLat[0] >= building.sw[0] && lngLat[0] <= building.ne[0] && lngLat[1] >= building.sw[1] && lngLat[1] <= building.ne[1]
+}
+
+function pe_getBuildingAtCenter() {
+  if (!patrolMap) return null
+  const c = patrolMap.getCenter()
+  const lngLat = [c.getLng(), c.getLat()]
+  for (const b of pe_buildings) { if (pe_pointInBuilding(lngLat, b)) return b }
+  return null
+}
+
+function pe_getFloorByName(buildingId, floorName) {
+  try {
+    const areaId = buildingId.replace('cfg_', '')
+    const area = pe_cachedAreas.find(a => String(a.id) === areaId)
+    return area?.floors?.find(f => f.name === floorName) || null
+  } catch { return null }
+}
+
+// ===================================================
+// BOUNDARY POLYGONS
+// ===================================================
+function pe_createBoundaryPolygons() {
+  pe_boundaryPolygons.forEach(p => { try { p.setMap(null) } catch {} })
+  pe_boundaryPolygons = []
+
+  pe_buildings.forEach(b => {
+    if (b.hasFloorPlans) return
+    let path
+    if (b.boundaryPolygon && b.boundaryPolygon.length >= 3) {
+      path = b.boundaryPolygon.map(p => new AMap.LngLat(p[0], p[1]))
+    } else if (b.sw && b.ne) {
+      const corners = [[b.sw[0], b.sw[1]], [b.ne[0], b.sw[1]], [b.ne[0], b.ne[1]], [b.sw[0], b.ne[1]]]
+      const rotDeg = b.rotate || 0
+      if (rotDeg) {
+        const rotRad = rotDeg * Math.PI / 180; const cosR = Math.cos(rotRad); const sinR = Math.sin(rotRad)
+        const cLng = (b.sw[0] + b.ne[0]) / 2; const cLat = (b.sw[1] + b.ne[1]) / 2
+        const cosLat = Math.cos(cLat * Math.PI / 180)
+        path = corners.map(([lng, lat]) => { const dx = (lng - cLng) * cosLat; const dy = lat - cLat; return new AMap.LngLat(cLng + (dx * cosR - dy * sinR) / cosLat, cLat + dx * sinR + dy * cosR) })
+      } else {
+        path = corners.map(([lng, lat]) => new AMap.LngLat(lng, lat))
+      }
+    }
+    if (!path) return
+    const poly = new AMap.Polygon({ path, fillColor: '#508CFF', fillOpacity: 0.08, strokeColor: '#508CFF', strokeWeight: 2, strokeOpacity: 0.5, strokeStyle: 'solid', map: patrolMap, zIndex: 30 })
+    new AMap.Text({ text: b.name, position: new AMap.LngLat(b.center[0], b.center[1]), style: { 'font-size': '12px', 'font-weight': '500', color: '#508CFF', background: 'rgba(255,255,255,0.85)', padding: '2px 8px', 'border-radius': '4px', border: 'none' }, map: patrolMap, zIndex: 31 })
+    poly.on('click', (e) => { onMapClickCreate(e) })
+    pe_boundaryPolygons.push(poly)
+  })
+
+  pe_buildings.forEach(b => {
+    if (!b.hasFloorPlans || !b.sw || !b.ne) return
+    const path = [new AMap.LngLat(b.sw[0], b.sw[1]), new AMap.LngLat(b.ne[0], b.sw[1]), new AMap.LngLat(b.ne[0], b.ne[1]), new AMap.LngLat(b.sw[0], b.ne[1])]
+    const poly = new AMap.Polygon({ path, fillColor: 'transparent', fillOpacity: 0, strokeColor: 'transparent', strokeWeight: 0, map: patrolMap, zIndex: 30, cursor: 'pointer' })
+    new AMap.Text({ text: b.name, position: new AMap.LngLat(b.center[0], b.center[1]), style: { 'font-size': '12px', 'font-weight': '500', color: '#508CFF', background: 'rgba(255,255,255,0.85)', padding: '2px 8px', 'border-radius': '4px', border: 'none' }, map: patrolMap, zIndex: 31 })
+    poly.on('click', (e) => {
+      if (peIndoorMode.value || patrolMap.getZoom() >= PE_HOVER_MIN_ZOOM) { onMapClickCreate(e); return }
+      const mid = [(b.sw[0] + b.ne[0]) / 2, (b.sw[1] + b.ne[1]) / 2]
+      patrolMap.setZoomAndCenter(20, mid, true, 600)
+    })
+    pe_boundaryPolygons.push(poly)
+  })
+}
+
+function pe_createDeviceMarkers() {
+  pe_deviceMarkers.forEach(m => { try { m.setMap(null) } catch {} })
+  pe_deviceMarkers = []
+  Object.entries(pe_devices).forEach(([, d]) => {
+    if (d.building) return
+    const cls = d.status === 'alert' ? 'alert' : d.status === 'online' ? 'online' : ''
+    const svgPath = pe_deviceSvgPaths[d.icon] || pe_deviceSvgPaths['radio']
+    const marker = new AMap.Marker({ position: new AMap.LngLat(d.pos[0], d.pos[1]), content: `<div class="patrol-device-marker ${cls}"><div class="dm-icon"><svg viewBox="0 0 24 24">${svgPath}</svg></div><span class="dm-label">${d.name}</span></div>`, offset: new AMap.Pixel(-12, -12), zIndex: 80 })
+    pe_deviceMarkers.push(marker)
+  })
+}
+
+// ===================================================
+// FLOOR PLAN POSITIONING & INDOOR
+// ===================================================
+function pe_positionFloorPlan(building) {
+  if (!building || !patrolMap) return
+  const pad = 0
+  const swPx = patrolMap.lngLatToContainer(new AMap.LngLat(building.sw[0] - pad, building.sw[1] - pad * 0.7))
+  const nePx = patrolMap.lngLatToContainer(new AMap.LngLat(building.ne[0] + pad, building.ne[1] + pad * 0.7))
+  const left = Math.min(swPx.x, nePx.x) + 'px'; const top = Math.min(swPx.y, nePx.y) + 'px'
+  const w = Math.abs(nePx.x - swPx.x) + 'px'; const h = Math.abs(nePx.y - swPx.y) + 'px'
+  const tf = building.rotate ? `rotate(${building.rotate}deg)` : ''
+  const els = [peFpDiv.value, peBdDiv.value, peMkDiv.value]
+  els.forEach(el => { if (!el) return; el.style.left = left; el.style.top = top; el.style.width = w; el.style.height = h; el.style.transform = tf; el.style.transformOrigin = 'center center' })
+}
+
+function pe_renderIndoorMarkers(building, floorFilter) {
+  if (!peMkDiv.value) return
+  peMkDiv.value.querySelectorAll('.patrol-indoor-marker').forEach(el => el.remove())
+  const bboxCache = {}
+  function getBBox(fn) { if (!(fn in bboxCache)) bboxCache[fn] = building.fromConfig ? pe_getFloorByName(building.id, fn) : null; return bboxCache[fn] }
+  Object.entries(pe_devices).filter(([, item]) => item.building === building.id && (!floorFilter || item.floor === floorFilter)).forEach(([, d]) => {
+    if (!d.indoorPos) return
+    const pos = metersPointToImgPct(d.indoorPos, getBBox(d.floor)) || { left: 0, top: 0 }
+    const statusCls = d.status === 'alert' ? ' alert' : d.status === 'online' ? ' online' : ''
+    const svgIcon = pe_deviceSvgPaths[d.icon] || ''
+    const el = document.createElement('div'); el.className = 'patrol-indoor-marker'
+    el.style.left = pos.left + '%'; el.style.top = pos.top + '%'
+    el.innerHTML = `<div class="device-poi${statusCls}"><div class="dp-icon"><svg viewBox="0 0 24 24">${svgIcon}</svg></div><span class="dp-name">${d.name}</span></div>`
+    peMkDiv.value.appendChild(el)
+  })
+}
+
+async function pe_enterIndoor(building) {
+  if (peIndoorMode.value && pe_activeBuilding === building) return
+  if (!building.hasFloorPlans) return
+  peIndoorMode.value = true; pe_activeBuilding = building
+  pe_deviceMarkers.forEach(m => m.setMap(null))
+  if (peMkDiv.value) peMkDiv.value.classList.toggle('show-indoor-devices', patrolMap.getZoom() >= PE_INDOOR_DEVICE_MIN_ZOOM)
+  if (peFogDiv.value) peFogDiv.value.classList.add('visible')
+  const floor = building.floors[building.currentFloor]
+
+  if (building.fromConfig) {
+    const cfgArea = pe_cachedAreas.find(a => 'cfg_' + a.id === building.id)
+    const cfgFloor = cfgArea?.floors?.find(f => f.name === building.currentFloor)
+    if (cfgFloor?.hasFloorPlan && peFpDiv.value) {
+      peFpDiv.value.style.backgroundImage = `url("/api/floors/${cfgFloor.id}/image")`
+      const poly = cfgFloor.rulerData?.cropPolygon; const iw = cfgFloor.rulerData?._imgW; const ih = cfgFloor.rulerData?._imgH
+      if (poly && poly.length >= 3 && iw && ih) {
+        const clipPts = poly.map(p => `${(p.x / iw * 100).toFixed(2)}% ${(p.y / ih * 100).toFixed(2)}%`).join(', ')
+        peFpDiv.value.style.clipPath = `polygon(${clipPts})`; peFpDiv.value.classList.add('has-polygon'); peBdDiv.value?.classList.add('has-polygon')
+        const pts = poly.map(p => `${p.x},${p.y}`).join(' ')
+        if (peBdDiv.value) peBdDiv.value.innerHTML = `<svg viewBox="0 0 ${iw} ${ih}" preserveAspectRatio="none"><polygon points="${pts}" fill="none" stroke="rgba(80,140,255,0.6)" stroke-width="${Math.max(iw, ih) * 0.006}" stroke-linejoin="round"/></svg>`
+      }
+    }
+  }
+
+  pe_positionFloorPlan(building)
+  peFpDiv.value?.classList.add('visible'); peBdDiv.value?.classList.add('visible'); peMkDiv.value?.classList.add('visible')
+  pe_renderIndoorMarkers(building, building.currentFloor)
+  indoorBuildingName.value = building.name; indoorFloorLabel.value = floor ? floor.label : ''
+  pe_updateFloorSelector(building)
+  renderCpOverlayMarkers()
+}
+
+function pe_exitIndoor() {
+  if (!peIndoorMode.value) return
+  peIndoorMode.value = false; pe_activeBuilding = null
+  pe_devicesVisible = patrolMap.getZoom() >= PE_DEVICE_MIN_ZOOM
+  if (pe_devicesVisible) pe_deviceMarkers.forEach(m => m.setMap(patrolMap))
+  peMkDiv.value?.classList.remove('show-indoor-devices')
+  peFogDiv.value?.classList.remove('visible'); peFpDiv.value?.classList.remove('visible', 'has-polygon')
+  if (peFpDiv.value) peFpDiv.value.style.clipPath = ''
+  indoorIndicatorVisible.value = false; floorSelectorVisible.value = false
+  if (_hoverHideTimer) { clearTimeout(_hoverHideTimer); _hoverHideTimer = null }
+  _hoveringFloorPlan = false; _hoverBuilding = null
+  if (pe_outdoorBldg?.hasFloorPlans) pe_setupOutdoorBoundary(pe_outdoorBldg)
+  else { peBdDiv.value?.classList.remove('visible', 'has-polygon'); if (peBdDiv.value) peBdDiv.value.innerHTML = '' }
+  renderCpOverlayMarkers()
+}
+
+function pe_setupOutdoorBoundary(building) {
+  if (!building?.hasFloorPlans || !peBdDiv.value) return
+  const areaId = building.id.replace('cfg_', '')
+  const area = pe_cachedAreas.find(a => String(a.id) === areaId)
+  const cfgFloor = area?.floors?.find(f => f.hasFloorPlan)
+  if (!cfgFloor) return
+  const poly = cfgFloor.rulerData?.cropPolygon; const iw = cfgFloor.rulerData?._imgW; const ih = cfgFloor.rulerData?._imgH
+  if (poly && poly.length >= 3 && iw && ih) {
+    const pts = poly.map(p => `${p.x},${p.y}`).join(' ')
+    peBdDiv.value.innerHTML = `<svg viewBox="0 0 ${iw} ${ih}" preserveAspectRatio="none"><polygon points="${pts}" fill="rgba(80,140,255,0.06)" stroke="rgba(80,140,255,0.55)" stroke-width="${Math.max(iw, ih) * 0.008}" stroke-linejoin="round"/></svg>`
+    peBdDiv.value.classList.add('has-polygon')
+  }
+  peBdDiv.value.classList.add('visible')
+}
+
+function pe_syncOverlays() {
+  if (!patrolMap) return
+  if (peIndoorMode.value) pe_positionFloorPlan(pe_activeBuilding)
+  else if (pe_outdoorBldg && peBdDiv.value) {
+    const swPx = patrolMap.lngLatToContainer(new AMap.LngLat(pe_outdoorBldg.sw[0], pe_outdoorBldg.sw[1]))
+    const nePx = patrolMap.lngLatToContainer(new AMap.LngLat(pe_outdoorBldg.ne[0], pe_outdoorBldg.ne[1]))
+    const left = Math.min(swPx.x, nePx.x) + 'px'; const top = Math.min(swPx.y, nePx.y) + 'px'
+    const w = Math.abs(nePx.x - swPx.x) + 'px'; const h = Math.abs(nePx.y - swPx.y) + 'px'
+    const tf = pe_outdoorBldg.rotate ? `rotate(${pe_outdoorBldg.rotate}deg)` : ''
+    ;[peMkDiv.value, peBdDiv.value].forEach(el => { if (!el) return; el.style.left = left; el.style.top = top; el.style.width = w; el.style.height = h; el.style.transform = tf; el.style.transformOrigin = 'center center' })
+  }
+  syncCpOverlay()
+}
+
+function pe_checkIndoorState() {
+  if (!patrolMap) return
+  const zoom = patrolMap.getZoom()
+  const building = pe_getBuildingAtCenter()
+  const threshold = building?.fromConfig ? 20 : PE_INDOOR_ZOOM
+  if (building && zoom >= threshold && building.hasFloorPlans) pe_enterIndoor(building)
+  else if (peIndoorMode.value) {
+    const exitThreshold = (pe_activeBuilding?.fromConfig ? 20 : PE_INDOOR_ZOOM) - 0.5
+    if (!building || zoom < exitThreshold) pe_exitIndoor()
+  }
+}
+
+function pe_updateFloorSelector(building) {
+  let entries
+  if (building.fromConfig) {
+    const areaId = building.id.replace('cfg_', '')
+    const cfgArea = pe_cachedAreas.find(a => String(a.id) === areaId)
+    entries = cfgArea?.floors ? [...cfgArea.floors].reverse().map(f => ({ key: f.name, label: f.name })) : Object.entries(building.floors).map(([k, v]) => ({ key: k, label: v.label }))
+  } else {
+    entries = Object.entries(building.floors).sort((a, b) => (parseFloat(b[0]) || 0) - (parseFloat(a[0]) || 0)).map(([k, v]) => ({ key: k, label: v.label }))
+  }
+  floorEntries.value = entries
+  activeFloorKey.value = building.currentFloor
+  activeFloorLabel.value = building.floors[building.currentFloor]?.label || '-'
+}
+
+function switchFloor(key, label) {
+  if (!pe_activeBuilding && !_hoverBuilding) return
+  const bldg = pe_activeBuilding || _hoverBuilding
+  bldg.currentFloor = key
+  activeFloorKey.value = key; activeFloorLabel.value = label; floorListOpen.value = false
+  if (peIndoorMode.value && pe_activeBuilding === bldg) { peIndoorMode.value = false; pe_enterIndoor(bldg) }
+  renderCpOverlayMarkers()
+}
+
+// ===================================================
+// FLOOR PLAN HOVER
+// ===================================================
+function pe_getFloorPolygonScreen(building) {
+  if (!building || !patrolMap) return null
+  const areaId = building.id.replace('cfg_', '')
+  const area = pe_cachedAreas.find(a => String(a.id) === areaId)
+  const cfgFloor = area?.floors?.find(f => f.name === building.currentFloor && f.hasFloorPlan) || area?.floors?.find(f => f.hasFloorPlan)
+  const poly = cfgFloor?.rulerData?.cropPolygon; const iw = cfgFloor?.rulerData?._imgW; const ih = cfgFloor?.rulerData?._imgH
+  if (!poly || poly.length < 3 || !iw || !ih) return null
+  const swPx = patrolMap.lngLatToContainer(new AMap.LngLat(building.sw[0], building.sw[1]))
+  const nePx = patrolMap.lngLatToContainer(new AMap.LngLat(building.ne[0], building.ne[1]))
+  const fpLeft = Math.min(swPx.x, nePx.x); const fpTop = Math.min(swPx.y, nePx.y)
+  const fpW = Math.abs(nePx.x - swPx.x); const fpH = Math.abs(nePx.y - swPx.y)
+  return poly.map(p => ({ x: fpLeft + (p.x / iw) * fpW, y: fpTop + (p.y / ih) * fpH }))
+}
+
+function pe_pointInScreenPolygon(x, y, polygon) {
+  let inside = false
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x, yi = polygon[i].y, xj = polygon[j].x, yj = polygon[j].y
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside
+  }
+  return inside
+}
+
+function peHandleFloorPlanHover(e) {
+  if (!patrolMap || pe_buildings.length === 0) return
+  const zoom = patrolMap.getZoom()
+  const mapEl = patrolMapRef.value; if (!mapEl) return
+  const rect = mapEl.getBoundingClientRect()
+  const px = e.clientX - rect.left; const py = e.clientY - rect.top
+
+  let hoverBldg = null
+  if (zoom >= PE_HOVER_MIN_ZOOM) {
+    for (const b of pe_buildings) {
+      if (!b.hasFloorPlans || !b.sw || !b.ne) continue
+      const swPx = patrolMap.lngLatToContainer(new AMap.LngLat(b.sw[0], b.sw[1]))
+      const nePx = patrolMap.lngLatToContainer(new AMap.LngLat(b.ne[0], b.ne[1]))
+      if (px < Math.min(swPx.x, nePx.x) || px > Math.max(swPx.x, nePx.x) || py < Math.min(swPx.y, nePx.y) || py > Math.max(swPx.y, nePx.y)) continue
+      const screenPoly = pe_getFloorPolygonScreen(b)
+      if (screenPoly) { if (pe_pointInScreenPolygon(px, py, screenPoly)) { hoverBldg = b; break } }
+      else { hoverBldg = b; break }
+    }
+  }
+
+  if (hoverBldg && !_hoveringFloorPlan) {
+    if (_hoverHideTimer) { clearTimeout(_hoverHideTimer); _hoverHideTimer = null }
+    _hoveringFloorPlan = true; _hoverBuilding = hoverBldg
+    indoorBuildingName.value = hoverBldg.name
+    indoorFloorLabel.value = hoverBldg.floors[hoverBldg.currentFloor]?.label || ''
+    pe_updateFloorSelector(hoverBldg)
+    indoorIndicatorVisible.value = true; floorSelectorVisible.value = true
+  } else if (!hoverBldg && _hoveringFloorPlan) {
+    const overUI = e.target.closest('.patrol-floor-selector') || e.target.closest('.patrol-indoor-indicator')
+    if (overUI) { if (_hoverHideTimer) { clearTimeout(_hoverHideTimer); _hoverHideTimer = null }; return }
+    if (!_hoverHideTimer) {
+      _hoverHideTimer = setTimeout(() => {
+        _hoverHideTimer = null; _hoveringFloorPlan = false; _hoverBuilding = null
+        indoorIndicatorVisible.value = false; floorSelectorVisible.value = false
+      }, 600)
+    }
+    return
+  }
+  if (hoverBldg && _hoverHideTimer) { clearTimeout(_hoverHideTimer); _hoverHideTimer = null }
+}
+
+function peHandleMouseLeave() {
+  if (_hoverHideTimer) { clearTimeout(_hoverHideTimer); _hoverHideTimer = null }
+  if (_hoveringFloorPlan) {
+    _hoveringFloorPlan = false; _hoverBuilding = null
+    indoorIndicatorVisible.value = false; floorSelectorVisible.value = false
+  }
+}
+
+// ===================================================
+// MAP CLICK CREATE CHECKPOINT
+// ===================================================
+function setCpCreateMode(mode) { cpCreateMode.value = mode }
+
+function onMapClickCreate(e) {
+  if (!editorVisible.value || _pendingCpCreate) return
+
+  if (!_hoveringFloorPlan) {
+    cpOutdoorCounter++
+    _pendingCpCreate = { type: 'outdoor', pos: [e.lnglat.getLng(), e.lnglat.getLat()] }
+    showCpNameBubble(e.pixel.x, e.pixel.y, '室外点位' + cpOutdoorCounter)
+  } else if (_hoverBuilding) {
+    const bldg = _hoverBuilding
+    const swPx = patrolMap.lngLatToContainer(new AMap.LngLat(bldg.sw[0], bldg.sw[1]))
+    const nePx = patrolMap.lngLatToContainer(new AMap.LngLat(bldg.ne[0], bldg.ne[1]))
+    const fpLeft = Math.min(swPx.x, nePx.x); const fpTop = Math.min(swPx.y, nePx.y)
+    const fpW = Math.abs(nePx.x - swPx.x); const fpH = Math.abs(nePx.y - swPx.y)
+    const pctX = ((e.pixel.x - fpLeft) / fpW) * 100; const pctY = ((e.pixel.y - fpTop) / fpH) * 100
+    const cfgFloor_w = pe_getFloorByName(bldg.id, bldg.currentFloor)
+    let indoorX, indoorY
+    if (cfgFloor_w?.scale && cfgFloor_w.image_width && cfgFloor_w.image_height) {
+      indoorX = (pctX / 100) * cfgFloor_w.image_width / cfgFloor_w.scale
+      indoorY = (pctY / 100) * cfgFloor_w.image_height / cfgFloor_w.scale
+    } else {
+      indoorX = null; indoorY = null
+    }
+    const geoLng = bldg.sw[0] + (bldg.ne[0] - bldg.sw[0]) * (pctX / 100)
+    const geoLat = bldg.ne[1] - (bldg.ne[1] - bldg.sw[1]) * (pctY / 100)
+    const areaId = bldg.id.replace('cfg_', '')
+    const cfgArea = pe_cachedAreas.find(a => String(a.id) === areaId)
+    const cfgFloor = cfgArea?.floors?.find(f => f.name === bldg.currentFloor)
+    cpIndoorCounter++
+    _pendingCpCreate = { type: 'indoor', pos: [geoLng, geoLat], area_id: cfgArea?.id, floor_id: cfgFloor?.id, floor_name: bldg.currentFloor || '', indoorPos: [indoorX, indoorY] }
+    showCpNameBubble(e.pixel.x, e.pixel.y, '室内点位' + cpIndoorCounter)
+  }
+}
+
+function showCpNameBubble(x, y, defaultName) {
+  const erEl = editorRightRef.value; if (!erEl) return
+  let left = x + 16; let top = y - 20
+  if (left + 230 > erEl.clientWidth) left = x - 236
+  if (top + 110 > erEl.clientHeight) top = erEl.clientHeight - 120
+  if (top < 10) top = 10
+  nameBubbleStyle.value = { left: left + 'px', top: top + 'px' }
+  nameBubbleValue.value = defaultName
+  nameBubbleVisible.value = true
+  nextTick(() => { nameBubbleInput.value?.focus(); nameBubbleInput.value?.select() })
+}
+
+function cancelCpCreate() { _pendingCpCreate = null; nameBubbleVisible.value = false }
+
+async function confirmCpCreate() {
+  if (!_pendingCpCreate) return
+  const name = nameBubbleValue.value.trim()
+  if (!name) return
+  const data = _pendingCpCreate
+  nameBubbleVisible.value = false; _pendingCpCreate = null
+
+  // Build patrol checkpoint payload (new shape)
+  const payload = {
+    name,
+    code: name.replace(/\s+/g, '_').toUpperCase().slice(0, 16),
+    region: '',
+    source_type: 'virtual',
+    point_type: data.type,
+    map_type: data.type === 'indoor' ? 'indoor_positioning' : 'outdoor_gps',
+    latitude: data.type === 'outdoor' ? data.pos[1] : (data.pos ? data.pos[1] : null),
+    longitude: data.type === 'outdoor' ? data.pos[0] : (data.pos ? data.pos[0] : null),
+    floor_id: data.floor_id || null,
+    floor_name: data.floor_name || '',
+    indoor_pos_x: data.indoorPos ? data.indoorPos[0] : null,
+    indoor_pos_y: data.indoorPos ? data.indoorPos[1] : null,
+    radius: data.type === 'indoor' ? 5 : 20,
+    status: 'enabled',
+    device_id: null,
+    beacon_uuid: '',
+  }
+
+  let newCp = null
+  try {
+    newCp = await patrolApi.checkpoints.create(payload)
+  } catch (err) {
+    console.warn('[PatrolMapEditor] checkpoint create failed', err)
+    // Fallback: create local entry without persisting
+    newCp = { id: 'tmp_' + Date.now(), ...payload }
+  }
+
+  if (newCp) {
+    const entry = cpApiToEditor(newCp)
+    // Override pos from data since newCp might not have lat/lng populated correctly
+    if (data.pos) entry.pos = data.pos
+    editorCheckpoints.value.push(entry)
+    updateMap(true)
+  }
+}
+
+// ===================================================
+// MAP INIT & UPDATE
+// ===================================================
+async function pe_loadMapData() {
+  if (pe_mapDataLoaded) return
+  if (pe_mapDataPromise) return pe_mapDataPromise
+  pe_mapDataPromise = (async () => {
+    try {
+      const qs = projectStore.currentProjectId ? '?project_id=' + projectStore.currentProjectId : ''
+      const data = await api.get('/api/map-data' + qs)
+      pe_cachedAreas = data.areas || []; pe_buildings = pe_convertAreasToBuildings(pe_cachedAreas)
+      pe_devices = pe_convertDevices(data.devices || [], pe_cachedAreas); pe_mapDataLoaded = true
+    } catch { /* silently fail */ }
+  })()
+  return pe_mapDataPromise
+}
+
+function pe_setupMapLayers() {
+  if (!patrolMap || !pe_mapDataLoaded) return
+  pe_createBoundaryPolygons(); pe_createDeviceMarkers()
+  pe_devicesVisible = patrolMap.getZoom() >= PE_DEVICE_MIN_ZOOM
+  if (pe_devicesVisible) pe_deviceMarkers.forEach(m => m.setMap(patrolMap))
+  pe_outdoorBldg = pe_buildings.find(b => b.fromConfig)
+  if (pe_outdoorBldg) {
+    setTimeout(() => {
+      if (pe_outdoorBldg?.hasFloorPlans) pe_setupOutdoorBoundary(pe_outdoorBldg)
+      pe_syncOverlays()
+      pe_renderIndoorMarkers(pe_outdoorBldg, null)
+    }, 500)
+  }
+}
+
+function initMap() {
+  if (patrolMap) { try { patrolMap.destroy() } catch {} }
+  mapMarkers = []; mapPolyline = null
+  peIndoorMode.value = false; pe_activeBuilding = null; pe_boundaryPolygons = []; pe_deviceMarkers = []; pe_devicesVisible = false; pe_outdoorBldg = null
+
+  patrolMap = new AMap.Map(patrolMapRef.value, { center: [121.3775, 31.2785], zoom: 16, viewMode: '2D', resizeEnable: true, zooms: [3, 26] })
+  patrolMap.on('click', onMapClickCreate)
+  patrolMap.on('complete', async () => {
+    await pe_loadMapData(); updateMap(); pe_setupMapLayers()
+    patrolMap.on('mapmove', pe_syncOverlays); patrolMap.on('zoomchange', pe_syncOverlays); patrolMap.on('rotatechange', pe_syncOverlays)
+    patrolMap.on('zoomchange', () => {
+      if (!patrolMap) return; const zoom = patrolMap.getZoom()
+      if (!peIndoorMode.value) {
+        if (zoom >= PE_DEVICE_MIN_ZOOM && !pe_devicesVisible) { pe_devicesVisible = true; pe_deviceMarkers.forEach(m => m.setMap(patrolMap)) }
+        else if (zoom < PE_DEVICE_MIN_ZOOM && pe_devicesVisible) { pe_devicesVisible = false; pe_deviceMarkers.forEach(m => m.setMap(null)) }
+      }
+      if (peIndoorMode.value && peMkDiv.value) peMkDiv.value.classList.toggle('show-indoor-devices', zoom >= PE_INDOOR_DEVICE_MIN_ZOOM)
+      if (_hoveringFloorPlan && zoom < PE_HOVER_MIN_ZOOM) { _hoveringFloorPlan = false; _hoverBuilding = null; indoorIndicatorVisible.value = false; floorSelectorVisible.value = false }
+    })
+    patrolMap.on('zoomend', pe_checkIndoorState); patrolMap.on('moveend', pe_checkIndoorState)
+    patrolMap.setDefaultCursor('crosshair')
+  })
+}
+
+function updateMap(skipFit) {
+  if (!patrolMap) return
+  mapMarkers.forEach(m => m.setMap(null)); mapMarkers = []
+  if (mapPolyline) { mapPolyline.setMap(null); mapPolyline = null }
+  renderCpOverlayMarkers()
+  const cps = editorCheckpoints.value.filter(c => c.pos && c.pos.length === 2)
+  if (cps.length === 0) return
+  const positions = cps.map(cp => {
+    const lnglat = new AMap.LngLat(cp.pos[0], cp.pos[1])
+    const marker = new AMap.Marker({ position: lnglat, map: patrolMap, content: '<div style="width:1px;height:1px;"></div>', zIndex: 1 })
+    mapMarkers.push(marker); return lnglat
+  })
+  if (!skipFit) {
+    if (positions.length === 1) { patrolMap.setCenter(positions[0]); patrolMap.setZoom(17) }
+    else patrolMap.setFitView(mapMarkers, false, [40, 40, 60, 40])
+  }
+}
+
+// ===================================================
+// CHECKPOINT OVERLAY (SVG LINES + MARKERS)
+// ===================================================
+function renderCpOverlayMarkers() {
+  const container = cpOverlayRef.value; if (!container) return
+  container.innerHTML = ''
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.id = 'cpOverlaySvg'; svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;overflow:visible;'
+  svg.addEventListener('click', (e) => { const hit = e.target.closest('.cp-line-hit'); if (hit) { e.stopPropagation(); onLineSegmentClick(e, parseInt(hit.dataset.seg)) } })
+  svg.addEventListener('mousedown', (e) => { const wp = e.target.closest('.cp-wp-handle'); if (wp) { e.preventDefault(); e.stopPropagation(); onWpDragStart(e, parseInt(wp.dataset.cp), parseInt(wp.dataset.wp)) } })
+  svg.addEventListener('dblclick', (e) => { const wp = e.target.closest('.cp-wp-handle'); if (wp) { e.stopPropagation(); onWpRemove(parseInt(wp.dataset.cp), parseInt(wp.dataset.wp)) } })
+  container.appendChild(svg)
+
+  const visibleFloorIds = new globalThis.Set()
+  pe_buildings.forEach(b => {
+    if (!b.currentFloor || !b.fromConfig) return
+    const areaId = b.id.replace('cfg_', ''); const cfgArea = pe_cachedAreas.find(a => String(a.id) === areaId)
+    const cfgFloor = cfgArea?.floors?.find(f => f.name === b.currentFloor); if (cfgFloor) visibleFloorIds.add(cfgFloor.id)
+  })
+
+  const cps = editorCheckpoints.value.filter(c => c.pos && c.pos.length === 2)
+  if (!patrolMap || cps.length === 0) return
+
+  cps.forEach((cp, idx) => {
+    if (cp.type === 'indoor' && cp.floor_id && visibleFloorIds.size > 0 && !visibleFloorIds.has(cp.floor_id)) return
+    const isIndoor = cp.type === 'indoor'; const bgColor = isIndoor ? '#b88630' : '#3d8c5c'
+    const el = document.createElement('div')
+    el.className = 'cp-overlay-marker'; el.style.cssText = 'position:absolute;transform:translate(-50%,-16px);display:flex;flex-direction:column;align-items:center;cursor:grab;'
+    el.setAttribute('data-lng', cp.pos[0]); el.setAttribute('data-lat', cp.pos[1]); el.setAttribute('data-idx', idx)
+    el.innerHTML = `<div style="width:32px;height:32px;border-radius:50%;background:${bgColor};color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,0.25);border:2px solid #fff;">${idx + 1}</div><div style="margin-top:4px;background:rgba(255,255,255,0.95);padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;white-space:nowrap;color:#191919;box-shadow:0 1px 3px rgba(0,0,0,0.12);max-width:100px;overflow:hidden;text-overflow:ellipsis;">${cp.name}</div>`
+    el.addEventListener('mousedown', (me) => { me.preventDefault(); me.stopPropagation(); onCpDragStart(me, idx) })
+    container.appendChild(el)
+  })
+  syncCpOverlay()
+}
+
+function syncCpOverlay() {
+  if (!patrolMap) return
+  const markers = cpOverlayRef.value?.querySelectorAll('.cp-overlay-marker') || []
+  markers.forEach(el => {
+    const lng = parseFloat(el.getAttribute('data-lng')); const lat = parseFloat(el.getAttribute('data-lat'))
+    const px = patrolMap.lngLatToContainer(new AMap.LngLat(lng, lat))
+    el.style.left = px.x + 'px'; el.style.top = px.y + 'px'
+  })
+
+  const svg = cpOverlayRef.value?.querySelector('#cpOverlaySvg'); if (!svg) return
+  while (svg.firstChild) svg.removeChild(svg.firstChild)
+
+  const visibleFloorIds = new globalThis.Set()
+  pe_buildings.forEach(b => {
+    if (!b.currentFloor || !b.fromConfig) return
+    const areaId = b.id.replace('cfg_', ''); const cfgArea = pe_cachedAreas.find(a => String(a.id) === areaId)
+    const cfgFloor = cfgArea?.floors?.find(f => f.name === b.currentFloor); if (cfgFloor) visibleFloorIds.add(cfgFloor.id)
+  })
+  const cpVisible = (c) => !(c.type === 'indoor' && c.floor_id && visibleFloorIds.size > 0 && !visibleFloorIds.has(c.floor_id))
+  const cps = editorCheckpoints.value.filter(c => c.pos && c.pos.length === 2)
+  if (cps.length < 2) return
+  const geoToPx = (pos) => { const p = patrolMap.lngLatToContainer(new AMap.LngLat(pos[0], pos[1])); return { x: p.x, y: p.y } }
+  const isDashed = editorMode.value === 'random'
+
+  for (let i = 0; i < cps.length - 1; i++) {
+    if (!cpVisible(cps[i]) || !cpVisible(cps[i + 1])) continue
+    const pts = [geoToPx(cps[i].pos)]; const wps = cps[i + 1].waypoints || []
+    wps.forEach(wp => pts.push(geoToPx(wp))); pts.push(geoToPx(cps[i + 1].pos))
+    const d = pts.map((p, j) => `${j ? 'L' : 'M'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    line.setAttribute('d', d); line.setAttribute('stroke', '#3b82f6'); line.setAttribute('stroke-width', '3')
+    line.setAttribute('stroke-opacity', '0.85'); line.setAttribute('fill', 'none')
+    line.setAttribute('stroke-linecap', 'round'); line.setAttribute('stroke-linejoin', 'round')
+    if (isDashed) line.setAttribute('stroke-dasharray', '8,6')
+    svg.appendChild(line)
+    const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    hit.setAttribute('d', d); hit.setAttribute('stroke', 'transparent'); hit.setAttribute('stroke-width', '16')
+    hit.setAttribute('fill', 'none'); hit.setAttribute('class', 'cp-line-hit'); hit.dataset.seg = i
+    hit.style.pointerEvents = 'stroke'; hit.style.cursor = 'copy'
+    svg.appendChild(hit)
+    wps.forEach((wp, wi) => {
+      const p = geoToPx(wp); const g = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+      g.setAttribute('class', 'cp-wp-handle'); g.dataset.cp = i + 1; g.dataset.wp = wi; g.style.cursor = 'grab'
+      const hitC = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+      hitC.setAttribute('cx', p.x.toFixed(1)); hitC.setAttribute('cy', p.y.toFixed(1)); hitC.setAttribute('r', '14'); hitC.setAttribute('fill', 'transparent')
+      g.appendChild(hitC)
+      const visC = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+      visC.setAttribute('cx', p.x.toFixed(1)); visC.setAttribute('cy', p.y.toFixed(1)); visC.setAttribute('r', '6')
+      visC.setAttribute('fill', '#fff'); visC.setAttribute('stroke', '#3b82f6'); visC.setAttribute('stroke-width', '2')
+      g.appendChild(visC); svg.appendChild(g)
+    })
+  }
+}
+
+// ===================================================
+// WAYPOINT ADD / DRAG / REMOVE
+// ===================================================
+function _distToSeg(p, a, b) {
+  const dx = b[0] - a[0]; const dy = b[1] - a[1]; const lenSq = dx * dx + dy * dy
+  if (!lenSq) return Math.hypot(p[0] - a[0], p[1] - a[1])
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq))
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy))
+}
+
+function onLineSegmentClick(e, segIdx) {
+  const mapEl = patrolMapRef.value; if (!mapEl || !patrolMap) return
+  const rect = mapEl.getBoundingClientRect()
+  const ll = patrolMap.containerToLngLat(new AMap.Pixel(e.clientX - rect.left, e.clientY - rect.top))
+  const newWp = [ll.getLng(), ll.getLat()]
+  const cps = editorCheckpoints.value.filter(c => c.pos && c.pos.length === 2)
+  if (segIdx + 1 >= cps.length) return
+  const target = cps[segIdx + 1]; if (!target.waypoints) target.waypoints = []
+  const allPts = [cps[segIdx].pos, ...target.waypoints, target.pos]
+  let bestIdx = 0; let bestDist = Infinity
+  for (let i = 0; i < allPts.length - 1; i++) { const d = _distToSeg(newWp, allPts[i], allPts[i + 1]); if (d < bestDist) { bestDist = d; bestIdx = i } }
+  target.waypoints.splice(bestIdx, 0, newWp); syncCpOverlay()
+}
+
+function onCpDragStart(e, cpIdx) {
+  const mapEl = patrolMapRef.value; if (!mapEl) return
+  const el = e.currentTarget; el.classList.add('dragging')
+  let moved = false
+  const onMove = (me) => {
+    moved = true; const rect = mapEl.getBoundingClientRect()
+    const ll = patrolMap.containerToLngLat(new AMap.Pixel(me.clientX - rect.left, me.clientY - rect.top))
+    const cp = editorCheckpoints.value[cpIdx]
+    if (cp) { cp.pos = [ll.getLng(), ll.getLat()]; el.setAttribute('data-lng', cp.pos[0]); el.setAttribute('data-lat', cp.pos[1]); el.style.left = (me.clientX - rect.left) + 'px'; el.style.top = (me.clientY - rect.top) + 'px'; syncCpOverlay() }
+  }
+  const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); el.classList.remove('dragging'); if (moved) renderCpOverlayMarkers() }
+  document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
+}
+
+function onWpDragStart(e, cpIdx, wpIdx) {
+  const mapEl = patrolMapRef.value; if (!mapEl) return
+  const onMove = (me) => {
+    const rect = mapEl.getBoundingClientRect()
+    const ll = patrolMap.containerToLngLat(new AMap.Pixel(me.clientX - rect.left, me.clientY - rect.top))
+    const cps = editorCheckpoints.value.filter(c => c.pos && c.pos.length === 2)
+    const cp = cps[cpIdx]; if (cp?.waypoints?.[wpIdx]) { cp.waypoints[wpIdx] = [ll.getLng(), ll.getLat()]; syncCpOverlay() }
+  }
+  const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp) }
+  document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp)
+}
+
+function onWpRemove(cpIdx, wpIdx) {
+  const cps = editorCheckpoints.value.filter(c => c.pos && c.pos.length === 2)
+  const cp = cps[cpIdx]; if (cp?.waypoints) { cp.waypoints.splice(wpIdx, 1); syncCpOverlay() }
+}
+
+// ===================================================
+// SAVE
+// ===================================================
+async function saveRoute() {
+  const name = routeName.value.trim()
+  if (!name) return
+  if (editorCheckpoints.value.length === 0) return
+
+  // Derive map_type from points
+  const types = [...new globalThis.Set(editorCheckpoints.value.map(c => c.type))]
+  let map_type = 'outdoor'
+  if (types.length === 1 && types[0] === 'indoor') map_type = 'indoor'
+  else if (types.length > 1) map_type = 'indoor_outdoor'
+
+  const points = editorCheckpoints.value.map((c, idx) => ({
+    checkpoint_id: c.id,
+    order: idx + 1,
+    eta_offset_min: c._eta_offset_min ?? 0,
+  }))
+
+  const payload = {
+    name,
+    map_type,
+    status: 'enabled',
+    estimated_min: points.length * 5, // rough estimate
+    exec_mode_hint: editorMode.value,
+    points,
+  }
+
+  try {
+    if (props.routeId) {
+      await patrolApi.routes.update(props.routeId, payload)
+    } else {
+      await patrolApi.routes.create(payload)
+    }
+    emit('saved')
+    closeEditor()
+  } catch (err) {
+    console.error('[PatrolMapEditor] saveRoute failed', err)
+  }
+}
+
+// ===================================================
+// LIFECYCLE
+// ===================================================
+onBeforeUnmount(() => {
+  if (patrolMap) { try { patrolMap.destroy() } catch {}; patrolMap = null }
+  if (_hoverHideTimer) clearTimeout(_hoverHideTimer)
+})
+</script>
+
+<style scoped>
+/* Buttons */
+.btn-primary { height: 40px; padding: 0 24px; background: var(--black); color: var(--bg); border: none; border-radius: var(--radius-btn); font-size: 14px; font-weight: 550; font-family: var(--font-cn); cursor: pointer; transition: all var(--duration) var(--ease); display: inline-flex; align-items: center; gap: 8px; }
+.btn-primary:hover { opacity: 0.85; }
+.btn-secondary { height: 40px; padding: 0 24px; background: var(--white); color: var(--text-2); border: 1px solid var(--border); border-radius: var(--radius-btn); font-size: 14px; font-weight: 450; font-family: var(--font-cn); cursor: pointer; display: inline-flex; align-items: center; gap: 8px; }
+.btn-secondary:hover { background: var(--surface-hover); color: var(--text); }
+
+/* Route Editor overlay */
+.route-editor { position: fixed; inset: 0; top: var(--topnav-h, 60px); left: var(--sidebar-w, 232px); display: none; flex-direction: column; background: var(--bg); z-index: 200; }
+.route-editor.active { display: flex; }
+.editor-topbar { height: 56px; flex-shrink: 0; background: var(--nav-bg); backdrop-filter: blur(20px); display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid var(--border-light); gap: 16px; }
+.editor-breadcrumb { display: flex; align-items: center; gap: 8px; font-size: 15px; color: var(--text-2); }
+.bc-link { cursor: pointer; font-weight: 420; }
+.bc-link:hover { color: var(--text); }
+.bc-sep { color: var(--text-3); }
+.bc-current { color: var(--text); font-weight: 600; }
+.editor-topbar-actions { display: flex; gap: 10px; margin-left: auto; }
+.editor-body { flex: 1; display: flex; overflow: hidden; }
+.editor-left { width: 320px; flex-shrink: 0; background: var(--bg); border-right: 1px solid var(--border-light); display: flex; flex-direction: column; overflow: hidden; }
+.editor-left-inner { flex: 1; overflow-y: auto; padding: 20px; }
+.editor-section { margin-bottom: 20px; }
+.editor-section-title { font-size: 13px; font-weight: 600; color: var(--text-2); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
+.editor-section-count { font-size: 12px; font-family: var(--font-num); color: var(--text-3); }
+.editor-form-group { margin-bottom: 16px; }
+.editor-label { display: block; font-size: 13px; font-weight: 550; color: var(--text-2); margin-bottom: 6px; }
+.editor-input { width: 100%; height: 42px; padding: 0 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 14px; font-family: var(--font-cn); color: var(--text); background: var(--bg); outline: none; }
+.editor-input:focus { border-color: var(--text-3); }
+
+/* Radio */
+.radio-group { display: flex; flex-direction: column; gap: 8px; }
+.radio-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--radius-sm); border: 1.5px solid var(--border); cursor: pointer; background: var(--bg); transition: all var(--duration) var(--ease); }
+.radio-item:hover { border-color: var(--text-3); }
+.radio-item.checked { border-color: var(--accent); background: var(--accent-bg); }
+.radio-dot { width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--border); flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+.radio-item.checked .radio-dot { border-color: var(--accent); background: var(--accent); }
+.radio-item.checked .radio-dot::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: white; }
+.radio-text { font-size: 14px; color: var(--text); }
+.radio-item.checked .radio-text { color: var(--accent); font-weight: 550; }
+
+/* Checkpoint create tabs */
+.cp-create-tabs { display: flex; gap: 0; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.cp-create-tab { flex: 1; padding: 7px 0; text-align: center; font-size: 12px; font-weight: 550; cursor: pointer; background: var(--bg); color: var(--text-3); border: none; font-family: var(--font-cn); }
+.cp-create-tab + .cp-create-tab { border-left: 1px solid var(--border); }
+.cp-create-tab.active { background: var(--accent); color: #fff; }
+.cp-create-hint { font-size: 12px; color: var(--danger); font-weight: 500; padding: 6px 0 4px; }
+
+/* Checkpoint list */
+.cp-list { display: flex; flex-direction: column; gap: 6px; }
+.cp-item { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: var(--radius-sm); background: var(--surface); border: 1px solid var(--border-light); }
+.cp-item:hover { background: var(--surface-hover); }
+.cp-drag-handle { color: var(--text-3); cursor: grab; flex-shrink: 0; }
+.cp-index { font-size: 12px; font-family: var(--font-num); font-weight: 600; color: var(--accent); background: var(--accent-bg); width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.cp-info { flex: 1; min-width: 0; }
+.cp-name { font-size: 13px; font-weight: 550; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cp-type-badge { font-size: 11px; padding: 1px 7px; border-radius: 8px; font-weight: 550; flex-shrink: 0; }
+.cp-type-badge.indoor { background: var(--warning-bg); color: var(--warning); }
+.cp-type-badge.outdoor { background: var(--success-bg); color: var(--success); }
+.cp-remove { width: 24px; height: 24px; border-radius: 6px; border: none; background: none; cursor: pointer; color: var(--text-3); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.cp-remove:hover { background: var(--danger-bg); color: var(--danger); }
+.cp-empty { text-align: center; padding: 24px 16px; color: var(--text-3); font-size: 13px; border: 1.5px dashed var(--border); border-radius: var(--radius-sm); }
+
+/* Editor right / map */
+.editor-right { flex: 1; position: relative; overflow: hidden; }
+.patrol-map-fog { position: absolute; inset: 0; background: rgba(250,249,240,0.3); z-index: 200; opacity: 0; pointer-events: none; transition: opacity 0.5s ease; }
+.patrol-map-fog.visible { opacity: 1; }
+.patrol-floor-boundary { position: absolute; z-index: 215; pointer-events: none; overflow: visible; opacity: 0; transition: opacity 0.4s ease; }
+.patrol-floor-boundary.visible { opacity: 1; }
+.patrol-floor-boundary:not(.has-polygon) { border: 2.5px solid rgba(80,140,255,0.55); border-radius: 4px; }
+.patrol-floor-plan { position: absolute; z-index: 210; pointer-events: none; background-size: contain; background-repeat: no-repeat; background-position: center; border-radius: 6px; opacity: 0; transition: opacity 0.4s ease; }
+.patrol-floor-plan.visible { opacity: 1; }
+.patrol-indoor-markers { position: absolute; z-index: 220; pointer-events: none; }
+.cp-overlay { position: absolute; inset: 0; z-index: 230; pointer-events: none; overflow: hidden; }
+
+/* Indoor indicator */
+.patrol-indoor-indicator { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: var(--white); border-radius: 20px; padding: 6px 18px; box-shadow: var(--shadow-panel); font-size: 13px; font-weight: 550; color: var(--accent); display: flex; align-items: center; gap: 8px; z-index: 500; opacity: 0; pointer-events: none; transition: opacity 0.4s ease, transform 0.4s ease; transform: translateX(-50%) translateY(-8px); }
+.patrol-indoor-indicator.visible { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }
+.building-name { color: var(--text); }
+.floor-label { color: var(--accent); font-family: var(--font-num); }
+
+/* Floor selector */
+.patrol-floor-selector { position: absolute; bottom: 24px; right: 24px; z-index: 500; display: flex; flex-direction: column; align-items: center; gap: 8px; opacity: 0; pointer-events: none; transition: opacity 0.3s ease; }
+.patrol-floor-selector.visible { opacity: 1; pointer-events: auto; }
+.patrol-floor-btn { width: 44px; height: 44px; border-radius: 50%; background: var(--white); border: none; box-shadow: var(--shadow-panel); display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.patrol-floor-btn.active { background: var(--black); color: var(--bg); }
+.patrol-floor-list { display: flex; flex-direction: column; gap: 4px; background: var(--white); border-radius: var(--radius-md); padding: 6px; box-shadow: var(--shadow-panel); opacity: 0; transform: translateY(8px); pointer-events: none; transition: all 0.25s var(--ease); }
+.patrol-floor-list.open { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.patrol-floor-list-btn { width: 38px; height: 34px; border: none; background: none; border-radius: var(--radius-sm); font-size: 13px; font-family: var(--font-num); font-weight: 500; color: var(--text-2); cursor: pointer; }
+.patrol-floor-list-btn:hover { background: var(--surface-hover); color: var(--text); }
+.patrol-floor-list-btn.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+
+/* Map hint */
+.map-hint { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: var(--white); border-radius: 20px; box-shadow: var(--shadow-panel); padding: 6px 18px; font-size: 13px; font-weight: 550; display: flex; align-items: center; gap: 8px; color: var(--text-2); z-index: 300; pointer-events: none; white-space: nowrap; }
+.hint-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse-dot 2s ease-in-out infinite; }
+@keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.8); } }
+
+/* Naming bubble */
+.cp-name-bubble { position: absolute; z-index: 2500; background: var(--white); border-radius: var(--radius-md); box-shadow: var(--shadow-dropdown); padding: 12px 14px; width: 220px; display: none; }
+.cp-name-bubble.active { display: block; }
+.cp-name-bubble-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
+.cp-name-bubble-input { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; font-family: var(--font-cn); color: var(--text); background: var(--bg); outline: none; margin-bottom: 8px; }
+.cp-name-bubble-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.cp-name-bubble-actions button { padding: 4px 14px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 550; font-family: var(--font-cn); cursor: pointer; }
+.cp-name-bubble-cancel { background: var(--surface); color: var(--text-2); border: 1px solid var(--border); }
+.cp-name-bubble-cancel:hover { background: var(--surface-hover); }
+.cp-name-bubble-confirm { background: var(--accent); color: #fff; border: none; }
+.cp-name-bubble-confirm:hover { opacity: 0.85; }
+
+/* num helper */
+.num { font-family: var(--font-num); }
+</style>
