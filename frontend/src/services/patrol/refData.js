@@ -10,9 +10,11 @@ export const refData = {
   areas:     () => safe(() => api.get('/api/areas'), []),
   personnel: () => safe(() => api.get('/api/personnel'),
     Object.entries(seed.personnelName).map(([id, name]) => ({ id, name }))),
-  // 信标设备：用于同步设备生成巡更点
+  // 信标设备范围：蓝牙定位天线 + 蓝牙标签（用于同步设备生成巡更点）
   beaconDevices: () => safe(async () => {
     const d = await api.get('/api/devices')
-    return (Array.isArray(d) ? d : (d.items || [])).filter(x => /beacon|信标/i.test(x.type || x.product_type || ''))
+    return (Array.isArray(d) ? d : (d.items || [])).filter(x =>
+      /beacon|信标|蓝牙|定位天线|天线|标签|tag|antenna/i.test(x.type || x.product_type || '')
+    )
   }, seed.checkpoints.filter(c => c.source_type === 'device').map(c => ({ id: c.device_id, name: c.name, region: c.region, beacon_uuid: c.beacon_uuid }))),
 }

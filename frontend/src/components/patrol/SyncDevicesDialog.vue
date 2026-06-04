@@ -1,5 +1,5 @@
 <!-- src/components/patrol/SyncDevicesDialog.vue -->
-<!-- Task 2.3: 同步设备 dialog — imports beacon devices, creates device-sourced checkpoints -->
+<!-- Task 2R.4: 同步设备 dialog — progress animation → result summary → details-on-demand -->
 <template>
   <Teleport to="body">
     <Transition name="dialog">
@@ -11,72 +11,76 @@
             <button class="icon-btn" @click="close">✕</button>
           </div>
 
-          <!-- Body -->
-          <div class="dialog-body">
-            <!-- Loading state -->
-            <div v-if="loading" class="state-loading">
-              <span class="spin-icon">⟳</span>
-              <span>加载中…</span>
+          <!-- Body: syncing phase -->
+          <div v-if="phase === 'syncing'" class="dialog-body">
+            <div class="state-syncing">
+              <div class="css-spinner"></div>
+              <p class="syncing-text">正在从设备管理同步蓝牙定位天线/标签…</p>
+            </div>
+          </div>
+
+          <!-- Body: result phase -->
+          <div v-else class="dialog-body">
+            <!-- Result summary -->
+            <div class="result-summary">
+              <span class="result-check">✓</span>
+              <span class="sum-item sum-new">新增 <strong>{{ newDevices.length }}</strong></span>
+              <span class="sum-sep">·</span>
+              <span class="sum-item sum-synced">已同步 <strong>{{ syncedDevices.length }}</strong></span>
+              <template v-if="removedCheckpoints.length">
+                <span class="sum-sep">·</span>
+                <span class="sum-item sum-removed">已移除 <strong>{{ removedCheckpoints.length }}</strong></span>
+              </template>
+              <button class="toggle-details-btn" @click="showDetails = !showDetails">
+                {{ showDetails ? '收起详情' : '查看详情' }}
+                <span class="toggle-arrow" :class="{ 'arrow-up': showDetails }">▾</span>
+              </button>
             </div>
 
-            <!-- Loaded -->
-            <div v-else class="body-content">
-              <!-- Summary bar -->
-              <div class="summary-bar">
-                <span class="sum-item sum-new">新增 <strong>{{ newDevices.length }}</strong></span>
-                <span class="sum-sep">·</span>
-                <span class="sum-item sum-synced">已同步 <strong>{{ syncedDevices.length }}</strong></span>
-                <template v-if="removedCheckpoints.length">
-                  <span class="sum-sep">·</span>
-                  <span class="sum-item sum-removed">已移除 <strong>{{ removedCheckpoints.length }}</strong></span>
-                </template>
+            <!-- Empty state (no devices at all) -->
+            <div v-if="!newDevices.length && !syncedDevices.length && !removedCheckpoints.length" class="empty-hint">
+              暂无可同步设备
+            </div>
+
+            <!-- Details section (toggled) -->
+            <div v-if="showDetails" class="device-list">
+              <!-- Select-all row (only when there are new devices) -->
+              <div v-if="newDevices.length" class="list-section-title">
+                <label class="row-check-label">
+                  <input type="checkbox" :checked="allNewChecked" :indeterminate.prop="someNewChecked && !allNewChecked" @change="toggleSelectAll" />
+                  <span>新增设备（{{ newDevices.length }}）— 勾选后将创建点位</span>
+                </label>
               </div>
 
-              <!-- Empty state -->
-              <div v-if="!newDevices.length && !syncedDevices.length && !removedCheckpoints.length" class="empty-hint">
-                暂无可同步设备
-              </div>
-
-              <!-- Device list -->
-              <div v-else class="device-list">
-                <!-- Select-all row (only when there are new devices) -->
-                <div v-if="newDevices.length" class="list-section-title">
-                  <label class="row-check-label">
-                    <input type="checkbox" :checked="allNewChecked" :indeterminate.prop="someNewChecked && !allNewChecked" @change="toggleSelectAll" />
-                    <span>新增设备（{{ newDevices.length }}）— 勾选后将创建点位</span>
-                  </label>
-                </div>
-
-                <!-- New devices rows -->
-                <div v-for="dev in newDevices" :key="dev.id" class="device-row row-new">
-                  <label class="row-check-label">
-                    <input type="checkbox" :value="dev.id" v-model="checkedIds" />
-                    <span class="type-badge badge-new">新增</span>
-                    <span class="dev-name">{{ dev.name }}</span>
-                    <span class="dev-region muted">{{ dev.region || '—' }}</span>
-                    <span class="dev-uuid muted mono">{{ dev.beacon_uuid || dev.id }}</span>
-                  </label>
-                </div>
-
-                <!-- Synced section -->
-                <div v-if="syncedDevices.length" class="list-section-title muted">已同步设备（{{ syncedDevices.length }}）</div>
-                <div v-for="dev in syncedDevices" :key="dev.id" class="device-row row-synced">
-                  <span class="row-check-placeholder"></span>
-                  <span class="type-badge badge-synced">已同步</span>
-                  <span class="dev-name muted">{{ dev.name }}</span>
+              <!-- New devices rows -->
+              <div v-for="dev in newDevices" :key="dev.id" class="device-row row-new">
+                <label class="row-check-label">
+                  <input type="checkbox" :value="dev.id" v-model="checkedIds" />
+                  <span class="type-badge badge-new">新增</span>
+                  <span class="dev-name">{{ dev.name }}</span>
                   <span class="dev-region muted">{{ dev.region || '—' }}</span>
                   <span class="dev-uuid muted mono">{{ dev.beacon_uuid || dev.id }}</span>
-                </div>
+                </label>
+              </div>
 
-                <!-- Removed section -->
-                <div v-if="removedCheckpoints.length" class="list-section-title warning-title">已移除设备的点位（建议清理）</div>
-                <div v-for="cp in removedCheckpoints" :key="cp.id" class="device-row row-removed">
-                  <span class="row-check-placeholder"></span>
-                  <span class="type-badge badge-removed">已移除</span>
-                  <span class="dev-name muted">{{ cp.name }}</span>
-                  <span class="dev-region muted">{{ cp.region || '—' }}</span>
-                  <span class="dev-uuid muted mono">{{ cp.device_id }}</span>
-                </div>
+              <!-- Synced section -->
+              <div v-if="syncedDevices.length" class="list-section-title muted">已同步设备（{{ syncedDevices.length }}）</div>
+              <div v-for="dev in syncedDevices" :key="dev.id" class="device-row row-synced">
+                <span class="row-check-placeholder"></span>
+                <span class="type-badge badge-synced">已同步</span>
+                <span class="dev-name muted">{{ dev.name }}</span>
+                <span class="dev-region muted">{{ dev.region || '—' }}</span>
+                <span class="dev-uuid muted mono">{{ dev.beacon_uuid || dev.id }}</span>
+              </div>
+
+              <!-- Removed section -->
+              <div v-if="removedCheckpoints.length" class="list-section-title warning-title">已移除设备的点位（建议清理）</div>
+              <div v-for="cp in removedCheckpoints" :key="cp.id" class="device-row row-removed">
+                <span class="row-check-placeholder"></span>
+                <span class="type-badge badge-removed">已移除</span>
+                <span class="dev-name muted">{{ cp.name }}</span>
+                <span class="dev-region muted">{{ cp.region || '—' }}</span>
+                <span class="dev-uuid muted mono">{{ cp.device_id }}</span>
               </div>
             </div>
           </div>
@@ -84,8 +88,12 @@
           <!-- Footer -->
           <div class="dialog-footer">
             <button class="btn-secondary" @click="close">取消</button>
-            <button class="btn-primary" :disabled="saving || !checkedIds.length" @click="doSync">
-              {{ saving ? '同步中…' : (checkedIds.length ? ('确认同步 (' + checkedIds.length + ')') : '确认同步') }}
+            <button
+              class="btn-primary"
+              :disabled="phase === 'syncing' || saving || syncCount === 0"
+              @click="doSync"
+            >
+              {{ saving ? '同步中…' : syncBtnLabel }}
             </button>
           </div>
         </div>
@@ -104,16 +112,16 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:visible', 'synced'])
 
-// ─── state ───────────────────────────────────────────────────────────────────
-const loading = ref(false)
-const saving  = ref(false)
+// ─── phase: 'syncing' | 'result' ─────────────────────────────────────────────
+const phase       = ref('syncing')
+const showDetails = ref(false)
+const saving      = ref(false)
 
 const beaconDevs  = ref([])
 const existingCps = ref([])
 const checkedIds  = ref([])
 
 // ─── computed groups ──────────────────────────────────────────────────────────
-// device_id set from existing device-sourced checkpoints
 const existingDeviceIdSet = computed(() => {
   const s = new Set()
   for (const cp of existingCps.value) {
@@ -122,24 +130,20 @@ const existingDeviceIdSet = computed(() => {
   return s
 })
 
-// live beacon device id set
 const liveDeviceIdSet = computed(() => {
   const s = new Set()
   for (const d of beaconDevs.value) s.add(d.id)
   return s
 })
 
-// New: beacon devices with no existing checkpoint
 const newDevices = computed(() =>
   beaconDevs.value.filter(d => !existingDeviceIdSet.value.has(d.id))
 )
 
-// Synced: beacon devices that already have a checkpoint
 const syncedDevices = computed(() =>
   beaconDevs.value.filter(d => existingDeviceIdSet.value.has(d.id))
 )
 
-// Removed: existing device-checkpoints whose device no longer in beacon list
 const removedCheckpoints = computed(() =>
   existingCps.value.filter(cp =>
     cp.source_type === 'device' && cp.device_id && !liveDeviceIdSet.value.has(cp.device_id)
@@ -163,32 +167,56 @@ function toggleSelectAll() {
   }
 }
 
-// ─── load on open ─────────────────────────────────────────────────────────────
+// sync button: when details collapsed all new; when details expanded only checked
+const syncCount = computed(() => {
+  if (showDetails.value) return checkedIds.value.length
+  return newDevices.value.length
+})
+
+const syncBtnLabel = computed(() => {
+  if (syncCount.value === 0) return '确认同步'
+  return '确认同步 (' + syncCount.value + ')'
+})
+
+// ─── load on open with minimum animation duration ─────────────────────────────
+const MIN_SYNC_MS = 700
+
 async function loadData() {
-  loading.value = true
+  phase.value       = 'syncing'
+  showDetails.value = false
   beaconDevs.value  = []
   existingCps.value = []
   checkedIds.value  = []
-  try {
-    const [devs, cps] = await Promise.all([
-      refData.beaconDevices(),
-      patrolApi.checkpoints.list(),
-    ])
-    beaconDevs.value  = devs
-    existingCps.value = cps
-    // default-check all new devices
-    checkedIds.value  = newDevices.value.map(d => d.id)
-  } catch (e) {
-    console.error('[SyncDevicesDialog] loadData', e)
-  } finally {
-    loading.value = false
-  }
+
+  const [dataResult] = await Promise.all([
+    (async () => {
+      try {
+        const [devs, cps] = await Promise.all([
+          refData.beaconDevices(),
+          patrolApi.checkpoints.list(),
+        ])
+        return { devs, cps }
+      } catch (e) {
+        console.error('[SyncDevicesDialog] loadData', e)
+        return { devs: [], cps: [] }
+      }
+    })(),
+    new Promise(resolve => setTimeout(resolve, MIN_SYNC_MS)),
+  ])
+
+  beaconDevs.value  = dataResult.devs
+  existingCps.value = dataResult.cps
+  // default-check all new devices
+  checkedIds.value  = newDevices.value.map(d => d.id)
+  phase.value = 'result'
 }
 
 watch(() => props.visible, (v) => {
   if (v) {
     loadData()
   } else {
+    phase.value       = 'syncing'
+    showDetails.value = false
     beaconDevs.value  = []
     existingCps.value = []
     checkedIds.value  = []
@@ -197,10 +225,15 @@ watch(() => props.visible, (v) => {
 
 // ─── sync action ──────────────────────────────────────────────────────────────
 async function doSync() {
-  if (!checkedIds.value.length) return
+  // When details collapsed: sync all new; when details expanded: sync only checked
+  const idsToSync = showDetails.value
+    ? checkedIds.value
+    : newDevices.value.map(d => d.id)
+
+  if (!idsToSync.length) return
   saving.value = true
   try {
-    const toCreate = newDevices.value.filter(d => checkedIds.value.includes(d.id))
+    const toCreate = newDevices.value.filter(d => idsToSync.includes(d.id))
     for (const dev of toCreate) {
       await patrolApi.checkpoints.create({
         name: dev.name,
@@ -274,36 +307,73 @@ function close() {
   padding: 20px 24px;
 }
 
-/* Loading */
-.state-loading {
-  display: flex; align-items: center; justify-content: center;
-  gap: 8px; padding: 48px 0;
-  color: var(--text-3); font-size: 14px;
+/* ─── Syncing phase ───────────────────────────────────────────────────────── */
+.state-syncing {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 16px; padding: 52px 0;
+  color: var(--text-3);
 }
-.spin-icon {
-  display: inline-block; font-size: 20px;
-  animation: spin 1s linear infinite;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
 
-/* Summary bar */
-.summary-bar {
-  display: flex; align-items: center; gap: 8px;
+.css-spinner {
+  width: 36px; height: 36px;
+  border: 3px solid var(--border);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: sd-spin 0.8s linear infinite;
+}
+
+@keyframes sd-spin {
+  to { transform: rotate(360deg); }
+}
+
+.syncing-text {
+  font-size: 13.5px; color: var(--text-3);
+  margin: 0; text-align: center;
+}
+
+/* ─── Result summary bar ──────────────────────────────────────────────────── */
+.result-summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   margin-bottom: 14px; font-size: 13px;
 }
+
+.result-check {
+  font-size: 15px; font-weight: 700;
+  color: #16a34a; flex-shrink: 0;
+}
+
 .sum-item strong { font-weight: 700; }
 .sum-new strong     { color: #16a34a; }
 .sum-synced strong  { color: #2563eb; }
 .sum-removed strong { color: #dc2626; }
 .sum-sep { color: var(--text-3); }
 
-/* Empty */
+.toggle-details-btn {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--white);
+  border-radius: var(--radius-btn);
+  padding: 3px 10px;
+  font-size: 12px; color: var(--text-3);
+  cursor: pointer;
+  display: flex; align-items: center; gap: 3px;
+  transition: background 0.15s;
+}
+.toggle-details-btn:hover { background: var(--surface); color: var(--text); }
+
+.toggle-arrow {
+  display: inline-block;
+  transition: transform 0.2s;
+}
+.toggle-arrow.arrow-up { transform: rotate(180deg); }
+
+/* ─── Empty ───────────────────────────────────────────────────────────────── */
 .empty-hint {
   text-align: center; padding: 40px 0;
   color: var(--text-3); font-size: 14px;
 }
 
-/* Device list */
+/* ─── Device list ─────────────────────────────────────────────────────────── */
 .device-list { display: flex; flex-direction: column; gap: 2px; }
 
 .list-section-title {
