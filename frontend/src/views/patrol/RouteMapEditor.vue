@@ -35,12 +35,14 @@
         <!-- 区域 / 楼层切换 -->
         <div class="rme-section">
           <label class="rme-label">区域 / 楼层</label>
-          <NfSelect v-model="filterRegion" :options="regionOptions" placeholder="全部区域" compact />
+          <!-- 区域选择: 室外总览 + 室内区域 -->
+          <NfSelect v-model="selectedAreaId" :options="areaSelectOptions" placeholder="室外总览" compact />
+          <!-- 楼层选择: 仅室内区域选中时显示 -->
           <NfSelect
-            v-if="filterRegion && areaFloors.length"
-            v-model="filterFloorId"
-            :options="floorOptions"
-            placeholder="全部楼层"
+            v-if="selectedAreaId"
+            v-model="selectedFloorId"
+            :options="floorSelectOptions"
+            placeholder="选择楼层"
             compact
             style="margin-top:6px"
           />
@@ -150,44 +152,35 @@ const selectedPoints = ref([])
 // outdoor: [[lng,lat],...] | indoor: [[wx,wy],...]
 const polylinePath   = ref([])
 
-// ===== Area/floor selects =====
-const filterRegion  = ref("")
-const filterFloorId = ref("")
+// ===== Area/floor selectors =====
+// selectedAreaId: "" = 室外总览, else = indoor area.id (stringified)
+const selectedAreaId  = ref("")
+const selectedFloorId = ref("")
 
-const regionOptions = computed(() => {
-  const s = new globalThis.Set()
-  for (const cp of allCheckpoints.value) if (cp.region) s.add(cp.region)
-  return [{ value: "", label: "全部区域" }, ...[...s].sort().map(r => ({ value: r, label: r }))]
-})
+// Cached indoor areas from map (populated after map:ready + area load)
+const cachedIndoorAreas = ref([])
 
-const areaFloors = computed(() => {
-  if (!filterRegion.value || !mapRef.value) return []
-  const areas = mapRef.value.getCachedAreas?.() || []
-  const area = areas.find(a => a.name === filterRegion.value)
-  return area?.floors || []
-})
-
-const floorOptions = computed(() => [
-  { value: "", label: "全部楼层" },
-  ...areaFloors.value.map(f => ({ value: f.id, label: f.name })),
+// Area selector options: 室外总览 first, then indoor areas
+const areaSelectOptions = computed(() => [
+  { value: "", label: "室外总览" },
+  ...cachedIndoorAreas.value
+    .filter(a => a.floors && a.floors.length)
+    .map(a => ({ value: String(a.id), label: a.name })),
 ])
 
-watch(filterRegion, (newRegion) => {
-  filterFloorId.value = ""
-  if (!newRegion || !mapRef.value) return
-  const areas = mapRef.value.getCachedAreas?.() || []
-  const area = areas.find(a => a.name === newRegion)
-  if (area) mapRef.value.enterIndoor(area)
-})
+const selectedAreaObj = computed(() =>
+  cachedIndoorAreas.value.find(a => String(a.id) === String(selectedAreaId.value)) || null
+)
 
-watch(filterFloorId, (newFloor) => {
-  if (!newFloor || !mapRef.value) return
-  mapRef.value.switchFloor?.(newFloor)
+const floorSelectOptions = computed(() => {
+  if (!selectedAreaObj.value) return []
+  return selectedAreaObj.value.floors.map(f => ({ value: String(f.id), label: f.name }))
 })
 
 // ===== Map state =====
 const mapRef        = ref(null)
 let   mapInst       = null
+let   mapReady      = false
 const indoorAreaRef = ref(null)
 const indoorFloorId = ref(null)
 
@@ -647,42 +640,39 @@ async function onMapReady(inst) {
     }
   }
 
-  // Auto-enter the indoor area so the editor lands on the floor plan with checkpoints visible.
-  // Poll for getCachedAreas() up to ~3s (loads concurrently with map init).
+  mapReady = true
+
+  // Poll getCachedAreas to populate the area selector options.
+  // CREATE mode: stays outdoor. EDIT mode: sets selectedAreaId from loaded route.
   let _retries = 0
-  const tryAutoEnter = () => {
+  const pollAreas = () => {
     if (!mapRef.value) return
     const areas = mapRef.value.getCachedAreas?.() || []
     if (!areas.length && _retries < 30) {
       _retries++
-      setTimeout(tryAutoEnter, 100)
+      setTimeout(pollAreas, 100)
       return
     }
-    if (!areas.length) {
-      console.warn("[RME] no areas after retries; skipping auto-enter")
-      return
-    }
-    // For edit mode: prefer the area of the loaded route or its first checkpoint
-    let targetName = null
+    cachedIndoorAreas.value = areas.filter(a => a.floors && a.floors.length)
+
+    // EDIT mode only: auto-enter the route's area via selectors
     if (_loadedRoute) {
       const firstPt = allCheckpoints.value.find(
         cp => (_loadedRoute.points || []).some(p => p.checkpoint_id === cp.id)
       )
-      targetName = firstPt?.region || null
+      const targetName = firstPt?.region || null
+      if (targetName) {
+        const targetArea = areas.find(a => a.name === targetName)
+        if (targetArea) {
+          selectedAreaId.value = String(targetArea.id)
+          // watch(selectedAreaId) fires → enterIndoor
+          // onIndoorEnter picks floor from _loadedRoute.floor_id
+        }
+      }
     }
-    // For new route or no match: pick first indoor checkpoint region or real area name
-    if (!targetName) {
-      const firstIndoor = allCheckpoints.value.find(cp => cp.point_type === "indoor" && cp.region)
-      targetName = firstIndoor?.region || "真实图纸区域"
-    }
-    const targetArea = areas.find(a => a.name === targetName)
-                    || areas.find(a => a.name === "真实图纸区域")
-                    || areas[0]
-    if (!targetArea) return
-    filterRegion.value = targetArea.name
-    mapRef.value.enterIndoor(targetArea)  // fires onIndoorEnter after ~500ms
+    // CREATE mode: selectedAreaId stays "" = outdoor
   }
-  setTimeout(tryAutoEnter, 100)
+  setTimeout(pollAreas, 100)
 }
 
 function onIndoorEnter(area) {
@@ -714,8 +704,7 @@ function onIndoorEnter(area) {
   }
 
   indoorFloorId.value = targetFloorId
-  filterRegion.value  = area.name
-  if (targetFloorId != null) filterFloorId.value = targetFloorId
+  if (targetFloorId != null) selectedFloorId.value = String(targetFloorId)
   polylinePathIndoor  = []
 
   nextTick(() => {
@@ -737,6 +726,51 @@ function onFloorChange(floorId) {
   polylinePathIndoor  = []
   nextTick(() => renderIndoorMarkers(floorId))
 }
+
+// ===== Area selector watcher: drives indoor enter/exit =====
+watch(selectedAreaId, async (newAreaId) => {
+  if (!mapReady) return
+
+  if (!newAreaId) {
+    // Switching to 室外总览
+    selectedFloorId.value = ""
+    if (indoorAreaRef.value && mapRef.value) {
+      mapRef.value.exitIndoor?.()
+    }
+    nextTick(() => {
+      renderOutdoorMarkers()
+      _rebuildOutdoorPolyline()
+    })
+    return
+  }
+
+  // Switching to an indoor area
+  const area = cachedIndoorAreas.value.find(a => String(a.id) === String(newAreaId))
+  if (!area || !mapRef.value) return
+
+  mapRef.value.enterIndoor(area)
+  // onIndoorEnter will set selectedFloorId via floor selection logic
+  // For create mode: first floor; for edit mode: _loadedRoute.floor_id
+})
+
+// ===== Floor selector watcher: handles manual floor switch from selector =====
+watch(selectedFloorId, (newFloorId) => {
+  if (!mapReady || !newFloorId) return
+  if (!indoorAreaRef.value) return  // not yet in indoor mode
+
+  // Only act if floor changed (onIndoorEnter already calls switchFloor in nextTick)
+  const curFloor = indoorFloorId.value
+  if (String(newFloorId) !== String(curFloor)) {
+    nextTick(() => {
+      mapRef.value?.switchFloor?.(newFloorId)
+      nextTick(() => {
+        indoorFloorId.value = newFloorId
+        polylinePathIndoor  = []
+        renderIndoorMarkers(newFloorId)
+      })
+    })
+  }
+})
 
 // ===== Save =====
 async function saveRoute() {

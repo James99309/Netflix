@@ -33,9 +33,11 @@
         <!-- filters -->
         <div class="cmm-list-filters">
           <input v-model="searchKw" class="cmm-search" placeholder="搜索名称 / 编号" />
-          <NfSelect v-model="filterRegion" :options="regionOptions" placeholder="全部区域" compact />
-          <NfSelect v-if="filterRegion && areaFloors.length"
-                    v-model="filterFloorId" :options="floorOptions" placeholder="全部楼层" compact />
+          <!-- 区域选择: 室外总览 + 室内区域 -->
+          <NfSelect v-model="selectedAreaId" :options="areaSelectOptions" placeholder="室外总览" compact />
+          <!-- 楼层选择: 仅室内区域选中时显示 -->
+          <NfSelect v-if="selectedAreaId"
+                    v-model="selectedFloorId" :options="floorSelectOptions" placeholder="选择楼层" compact />
         </div>
 
         <!-- list -->
@@ -193,30 +195,35 @@ function routeCountFor(cpId) {
   return allRoutes.value.filter(r => (r.points || []).some(p => p.checkpoint_id === cpId)).length
 }
 
-// ===== Left-panel filters =====
-const searchKw     = ref('')
-const filterRegion = ref('')
-const filterFloorId = ref('')
+// ===== Left-panel: area/floor selectors =====
+const searchKw        = ref('')
+// selectedAreaId: '' = 室外总览, else = indoor area.id (stringified)
+const selectedAreaId  = ref('')
+const selectedFloorId = ref('')
 
-const regionOptions = computed(() => {
-  const set = new globalThis.Set()
-  for (const cp of allCheckpoints.value) if (cp.region) set.add(cp.region)
-  return [{ value: '', label: '全部区域' }, ...[...set].sort().map(r => ({ value: r, label: r }))]
-})
+// Cached indoor areas from map (populated after map:ready + area load)
+const cachedIndoorAreas = ref([])
 
-// Floors of the selected region (from LocationMapBase cached areas)
-const areaFloors = computed(() => {
-  if (!filterRegion.value || !mapRef.value) return []
-  const areas = mapRef.value.getCachedAreas?.() || []
-  const area = areas.find(a => a.name === filterRegion.value)
-  return area?.floors || []
-})
-
-const floorOptions = computed(() => [
-  { value: '', label: '全部楼层' },
-  ...areaFloors.value.map(f => ({ value: f.id, label: f.name })),
+// Area selector options: 室外总览 first, then indoor areas (those with floors)
+const areaSelectOptions = computed(() => [
+  { value: '', label: '室外总览' },
+  ...cachedIndoorAreas.value
+    .filter(a => a.floors && a.floors.length)
+    .map(a => ({ value: String(a.id), label: a.name })),
 ])
 
+// The area object matching selectedAreaId
+const selectedAreaObj = computed(() =>
+  cachedIndoorAreas.value.find(a => String(a.id) === String(selectedAreaId.value)) || null
+)
+
+// Floor selector options: floors of the selected indoor area
+const floorSelectOptions = computed(() => {
+  if (!selectedAreaObj.value) return []
+  return selectedAreaObj.value.floors.map(f => ({ value: String(f.id), label: f.name }))
+})
+
+// ===== List filtering =====
 const filteredCheckpoints = computed(() => {
   let list = allCheckpoints.value
   const kw = searchKw.value.trim().toLowerCase()
@@ -224,17 +231,28 @@ const filteredCheckpoints = computed(() => {
     (cp.name || '').toLowerCase().includes(kw) ||
     (cp.code || '').toLowerCase().includes(kw)
   )
-  if (filterRegion.value) list = list.filter(cp => cp.region === filterRegion.value)
-  if (filterFloorId.value) list = list.filter(cp => cp.floor_id === filterFloorId.value)
+  if (!selectedAreaId.value) {
+    // Outdoor mode: show non-indoor checkpoints only
+    list = list.filter(cp => cp.point_type !== 'indoor')
+  } else if (selectedFloorId.value) {
+    // Indoor floor selected: show checkpoints on this floor
+    list = list.filter(cp => String(cp.floor_id) === String(selectedFloorId.value))
+  } else {
+    // Indoor area selected but no floor yet: show all indoor checkpoints in this area
+    const areaObj = selectedAreaObj.value
+    if (areaObj) list = list.filter(cp => cp.point_type === 'indoor' && cp.region === areaObj.name)
+    else list = []
+  }
   return list
 })
-
-// Reset floor filter when region changes
-watch(filterRegion, () => { filterFloorId.value = '' })
 
 // ===== Map =====
 const mapRef = ref(null)
 let mapInst  = null
+let mapReady = false
+
+// Deep-link target pending open (set in pollAreas / locateCheckpoint)
+let _deepLinkCp = null
 
 // Outdoor AMap.Marker map: cp.id -> marker
 const outdoorCpMarkers = new globalThis.Map()
@@ -486,105 +504,53 @@ function clearIndoorMarkers() {
 }
 
 // ===== Map events =====
-// Flag: set true when auto-enter is triggered; cleared in onIndoorEnter to signal deep-link handling
-let _autoEnterPending = false
-
 async function onMapReady(inst) {
   mapInst = inst
+  mapReady = true
   renderOutdoorMarkers()
   renderAssocDeviceMarkers()
   _installMapClickHandler()
 
-  // Auto-enter the indoor area so the page opens on the floor plan (not a blank outdoor map).
-  // getCachedAreas() fills after loadAreas() which runs concurrently; poll up to ~3s.
-  _autoEnterPending = true
+  // Poll getCachedAreas to populate the area selector options ONLY.
+  // The map stays outdoor on load — no auto-enter.
   let _retries = 0
-  const tryAutoEnter = () => {
-    if (!mapRef.value) { _autoEnterPending = false; return }
+  const pollAreas = () => {
+    if (!mapRef.value) return
     const areas = mapRef.value.getCachedAreas?.() || []
     if (!areas.length && _retries < 30) {
       _retries++
-      setTimeout(tryAutoEnter, 100)
+      setTimeout(pollAreas, 100)
       return
     }
-    if (!areas.length) {
-      console.warn('[CMM] no areas after retries; skipping auto-enter')
-      _autoEnterPending = false
-      return
+    // Populate area selector
+    cachedIndoorAreas.value = areas.filter(a => a.floors && a.floors.length)
+
+    // Handle ?edit=<id> deep-link after areas are ready
+    const editId = route.query.edit
+    if (editId) {
+      const cp = allCheckpoints.value.find(c => String(c.id) === String(editId))
+      if (cp) {
+        if (cp.point_type === 'indoor' && cp.floor_id != null) {
+          const area = areas.find(a => a.name === cp.region)
+          if (area) {
+            _deepLinkCp = cp
+            selectedAreaId.value = String(area.id)
+            // watch(selectedAreaId) fires → enterIndoor + auto-select first floor
+            // watch(selectedFloorId) fires → if floor doesn't match, will set to cp's floor
+          }
+        } else {
+          drawerCp.value = cp
+          drawerMode.value = 'edit'
+          drawerVisible.value = true
+        }
+      }
     }
-    // Pick target area: first indoor checkpoint's region, or fallback to named real area
-    const firstIndoor = allCheckpoints.value.find(cp => cp.point_type === 'indoor' && cp.region)
-    const targetName  = firstIndoor?.region || '真实图纸区域'
-    const targetArea  = areas.find(a => a.name === targetName)
-                     || areas.find(a => a.name === '真实图纸区域')
-                     || areas[0]
-    if (!targetArea) { _autoEnterPending = false; return }
-    filterRegion.value = targetArea.name
-    mapRef.value.enterIndoor(targetArea)  // fires onIndoorEnter after ~500ms
   }
-  setTimeout(tryAutoEnter, 100)
+  setTimeout(pollAreas, 100)
 }
 
 function onIndoorEnter(area) {
   indoorAreaRef.value = area
-  const floors = area.floors || []
-
-  // Prefer the floor_id of the first checkpoint in this area for the default landing floor
-  let targetFloorId = null
-  const areaCps = allCheckpoints.value.filter(
-    cp => cp.point_type === 'indoor' && cp.region === area.name && cp.floor_id != null
-  )
-  if (areaCps.length) {
-    const fid   = String(areaCps[0].floor_id)
-    const match = floors.find(f => String(f.id) === fid)
-    if (match) targetFloorId = match.id
-  }
-  // Fallback: basis or lowest numbered floor
-  if (!targetFloorId) {
-    const basis  = floors.find(f => f.is_basis)
-    const sorted = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((a, b) => (a.floor_num||0) - (b.floor_num||0))
-    const def    = basis || sorted[0] || floors[0]
-    targetFloorId = def?.id || null
-  }
-
-  indoorFloorId.value = targetFloorId
-  filterRegion.value  = area.name
-  if (targetFloorId != null) filterFloorId.value = targetFloorId
-
-  nextTick(() => {
-    // switchFloor is valid now that indoorMode is active
-    if (targetFloorId && mapRef.value) mapRef.value.switchFloor?.(targetFloorId)
-    nextTick(() => {
-      renderIndoorMarkers(targetFloorId)
-
-      // Deep-link: ?edit=<id> — handled here so the floor plan + markers are rendered first
-      if (_autoEnterPending) {
-        _autoEnterPending = false
-        const editId = route.query.edit
-        if (editId) {
-          const cp = allCheckpoints.value.find(c => c.id === editId)
-          if (cp) {
-            if (cp.floor_id && String(cp.floor_id) !== String(targetFloorId)) {
-              // Checkpoint lives on a different floor — switch to it
-              const cpFid = cp.floor_id
-              filterFloorId.value = cpFid
-              mapRef.value?.switchFloor?.(cpFid)
-              nextTick(() => {
-                renderIndoorMarkers(cpFid)
-                drawerCp.value = cp
-                drawerMode.value = 'edit'
-                drawerVisible.value = true
-              })
-            } else {
-              drawerCp.value = cp
-              drawerMode.value = 'edit'
-              drawerVisible.value = true
-            }
-          }
-        }
-      }
-    })
-  })
 }
 
 function onIndoorExit() {
@@ -597,6 +563,67 @@ function onFloorChange(floorId) {
   indoorFloorId.value = floorId
   nextTick(() => renderIndoorMarkers(floorId))
 }
+
+// ===== Area selector watcher: drives indoor enter/exit =====
+watch(selectedAreaId, async (newAreaId) => {
+  if (!mapReady) return
+
+  if (!newAreaId) {
+    // Switching to 室外总览
+    selectedFloorId.value = ''
+    if (indoorAreaRef.value && mapRef.value) {
+      mapRef.value.exitIndoor?.()
+      // onIndoorExit will clear indoorAreaRef + markers
+    }
+    nextTick(() => {
+      renderOutdoorMarkers()
+      renderAssocDeviceMarkers()
+    })
+    return
+  }
+
+  // Switching to an indoor area
+  const area = cachedIndoorAreas.value.find(a => String(a.id) === String(newAreaId))
+  if (!area || !mapRef.value) return
+
+  mapRef.value.enterIndoor(area)
+
+  // Auto-select the first floor
+  await nextTick()
+  const floors = area.floors || []
+  if (floors.length) {
+    selectedFloorId.value = String(floors[0].id)
+  }
+})
+
+// ===== Floor selector watcher: drives switchFloor + indoor markers =====
+watch(selectedFloorId, (newFloorId) => {
+  if (!mapReady || !newFloorId) return
+  if (!indoorAreaRef.value) return  // not yet in indoor mode
+
+  nextTick(() => {
+    mapRef.value?.switchFloor?.(newFloorId)
+    nextTick(() => {
+      indoorFloorId.value = newFloorId
+      renderIndoorMarkers(newFloorId)
+
+      // Deep-link: if cp lives on a different floor than the auto-selected first floor
+      if (_deepLinkCp) {
+        const cp = _deepLinkCp
+        if (String(cp.floor_id) !== String(newFloorId)) {
+          // Need to switch to cp's floor; keep _deepLinkCp so next watcher call opens drawer
+          selectedFloorId.value = String(cp.floor_id)
+          return
+        }
+        // Now on the right floor: open the drawer
+        _deepLinkCp = null
+        drawerCp.value = cp
+        drawerMode.value = 'edit'
+        drawerVisible.value = true
+      }
+    })
+  })
+})
 
 // ===== Pick mode =====
 const pickMode = ref(false)
@@ -952,28 +979,28 @@ function locateCheckpoint(cp) {
     return
   }
 
-  // Indoor: enter the area then switch floor
-  if (!mapRef.value) return
-  const areas = mapRef.value.getCachedAreas?.() || []
-  const area  = areas.find(a => a.name === cp.region)
-  if (area) {
-    mapRef.value.enterIndoor(area)
-    if (cp.floor_id) {
-      nextTick(() => {
-        mapRef.value?.switchFloor?.(cp.floor_id)
-        nextTick(() => {
-          // Position the detail card
-          openDetailCard(cp)
-        })
-      })
-    } else {
-      nextTick(() => openDetailCard(cp))
-    }
+  // Indoor cp: set selectors to drill into the correct area/floor
+  const area = cachedIndoorAreas.value.find(a => a.name === cp.region)
+  if (!area) return
+
+  const areaIdStr = String(area.id)
+  if (selectedAreaId.value !== areaIdStr) {
+    // Different area: set area (watch fires → enterIndoor + first floor)
+    // Then floor watcher will handle switching to cp.floor_id via _deepLinkCp
+    _deepLinkCp = cp
+    selectedAreaId.value = areaIdStr
+    return
   }
+  // Same area, just switch floor if needed
+  if (cp.floor_id && String(selectedFloorId.value) !== String(cp.floor_id)) {
+    selectedFloorId.value = String(cp.floor_id)
+    nextTick(() => nextTick(() => openDetailCard(cp)))
+    return
+  }
+  openDetailCard(cp)
 }
 
 // ===== Lifecycle =====
-// Note: ?edit=<id> deep-link is handled in onIndoorEnter after auto-enter.
 onMounted(async () => {
   await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices()])
 })
