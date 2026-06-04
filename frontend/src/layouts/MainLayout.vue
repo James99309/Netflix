@@ -224,7 +224,7 @@ async function handleNotifClick(n) {
   showNotifPanel.value = false
   if (n.ref_type === 'work_order') router.push('/work-orders')
   else if (n.ref_type === 'alarm') router.push('/alarm-center')
-  else if (n.ref_type === 'patrol_exception') router.push('/patrol-exceptions')
+  else if (n.ref_type === 'patrol_exception') router.push('/patrol/exceptions')
 }
 
 async function markAllRead() {
@@ -312,11 +312,15 @@ const menuSections = computed(() => {
     {
       key: 'biz', label: '业务应用', icon: ClipboardList,
       items: [
-        { groupLabel: '巡更' },
-        { path: '/patrol-routes', label: '巡更点位/路线', icon: Route },
-        { path: '/patrol-plans', label: '巡更计划', icon: CalendarClock },
-        { path: '/patrol-tasks', label: '巡更任务', icon: ClipboardList },
-        { path: '/patrol-exceptions', label: '巡更异常', icon: AlertTriangle },
+        { path: '/patrol', label: '巡更管理', icon: Route, children: [
+          { path: '/patrol/dashboard',  label: '巡更工作台', icon: LayoutDashboard },
+          { path: '/patrol/locations',  label: '点位与路线', icon: MapPin },
+          { path: '/patrol/plans',      label: '巡更计划',   icon: CalendarClock },
+          { path: '/patrol/tasks',      label: '巡更任务',   icon: ClipboardList },
+          { path: '/patrol/exceptions', label: '异常处置',   icon: AlertTriangle },
+          { path: '/patrol/analytics',  label: '业务分析',   icon: BarChart3 },
+          { path: '/patrol/settings',   label: '参数配置',   icon: SlidersHorizontal },
+        ] },
         { groupLabel: '服务工单' },
         { path: '/work-orders', label: '工单列表', icon: Wrench },
         { groupLabel: '录音管理' },
