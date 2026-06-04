@@ -1,9 +1,8 @@
 <!--
-  CheckpointMapManager.vue -- 巡更点管理地图页 (Task 2R.2).
-  左侧列表 + 右侧 LocationMapBase; 新增 pick-mode; 编辑/停用/删除 detail card.
-  deep-link: ?edit=<id> 自动打开编辑抽屉.
-  FIX: LocationMapBase and PatrolFloorPlan are mutually exclusive (v-if).
-  Selectors driven by areasData loaded from /api/areas (not getCachedAreas).
+  CheckpointMapManager.vue -- 巡更点管理地图页 (Task 2R.2 + H2 打磨).
+  左侧列表仿 PersonnelListPanel 风格; 进室内默认基准层;
+  列表点击 → 高亮地图点位(不弹卡); 地图点击 → 卡片跟随点位;
+  确保未关联蓝牙设备显示.
 -->
 <template>
   <PageLayout>
@@ -30,43 +29,74 @@
     <!-- main body: left list + right map -->
     <div class="cmm-body">
 
-      <!-- ===== LEFT PANEL ===== -->
+      <!-- ===== LEFT PANEL (PersonnelListPanel 风格) ===== -->
       <aside class="cmm-list-panel">
-        <!-- filters -->
-        <div class="cmm-list-filters">
-          <input v-model="searchKw" class="cmm-search" placeholder="搜索名称 / 编号" />
-          <!-- 区域选择: 室外总览 + 室内区域 -->
+        <!-- header: 标题 + 计数 -->
+        <header class="cmm-list-header">
+          <span class="cmm-list-title">巡更点</span>
+          <span class="cmm-list-counter">{{ filteredCheckpoints.length }} 项</span>
+        </header>
+
+        <!-- search bar -->
+        <div class="cmm-search-bar">
+          <div class="cmm-search-input-wrap">
+            <svg class="cmm-search-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input
+              v-model="searchKw"
+              type="text"
+              class="cmm-search-input"
+              placeholder="搜索名称 / 编号"
+            />
+            <button v-if="searchKw" class="cmm-search-clear" type="button" @click="searchKw = ''">×</button>
+          </div>
+        </div>
+
+        <!-- 区域/楼层选择器 -->
+        <div class="cmm-selector-bar">
           <NfSelect v-model="selectedAreaId" :options="areaSelectOptions" placeholder="室外总览" compact />
-          <!-- 楼层选择: 仅室内区域选中时显示 -->
           <NfSelect v-if="selectedAreaId"
                     v-model="selectedFloorId" :options="floorSelectOptions" placeholder="选择楼层" compact />
         </div>
 
-        <!-- list -->
+        <!-- list body -->
         <div class="cmm-list-body">
           <div v-if="listLoading" class="cmm-list-empty">加载中…</div>
-          <div v-else-if="!filteredCheckpoints.length" class="cmm-list-empty">暂无巡更点</div>
-          <div v-else>
-            <div
-              v-for="cp in filteredCheckpoints"
-              :key="cp.id"
-              class="cmm-list-item"
-              :class="{ active: selectedCpId === cp.id, disabled: cp.status === 'disabled' }"
-              @click="locateCheckpoint(cp)"
-            >
-              <div class="cmm-item-head">
-                <span class="cmm-item-badge" :class="cp.source_type === 'device' ? 'badge-device' : 'badge-virtual'">
-                  {{ cp.source_type === 'device' ? '设备' : '虚拟' }}
+          <div v-else-if="!filteredCheckpoints.length" class="cmm-list-empty">
+            <template v-if="!selectedAreaId">该范围暂无室外巡更点，选择区域楼层查看室内点位</template>
+            <template v-else>暂无巡更点</template>
+          </div>
+          <div
+            v-for="cp in filteredCheckpoints"
+            :key="cp.id"
+            class="cmm-row"
+            :class="{ 'is-active': highlightCpId === cp.id, 'is-disabled': cp.status === 'disabled' }"
+            @click="locateCheckpoint(cp)"
+          >
+            <!-- 左侧指示条 (active 时青色) -->
+            <div class="cmm-row-track-ind"></div>
+
+            <!-- 圆形色点头像 -->
+            <div class="cmm-row-avatar" :class="cp.source_type === 'device' ? 'avatar-device' : 'avatar-virtual'">
+              <span>{{ cp.source_type === 'device' ? 'B' : 'V' }}</span>
+            </div>
+
+            <!-- 主体两行 -->
+            <div class="cmm-row-main">
+              <div class="cmm-row-line1">
+                <span class="cmm-row-name">{{ cp.name }}</span>
+                <span class="cmm-row-status-chip" :class="cp.status === 'enabled' ? 'chip-enabled' : 'chip-disabled'">
+                  {{ cp.status === 'enabled' ? '启用' : '停用' }}
                 </span>
-                <span class="cmm-item-name">{{ cp.name }}</span>
-                <span v-if="cp.status === 'disabled'" class="cmm-item-disabled-tag">停用</span>
               </div>
-              <div class="cmm-item-meta">
-                <span v-if="cp.code" class="cmm-item-code">{{ cp.code }}</span>
-                <span v-if="cp.region" class="cmm-item-region">{{ cp.region }}</span>
-                <span v-if="cp.point_type === 'indoor' && cp.floor_name" class="cmm-item-floor">{{ cp.floor_name }}</span>
-                <span class="cmm-item-routes">关联路线 {{ routeCountFor(cp.id) }}</span>
+              <div class="cmm-row-line2">
+                <span v-if="cp.code" class="cmm-row-code">#{{ cp.code }}</span>
+                <span class="cmm-row-routes">已关联 {{ routeCountFor(cp.id) }} 条路线</span>
               </div>
+            </div>
+
+            <!-- 右侧箭头 -->
+            <div class="cmm-row-arrow">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
         </div>
@@ -91,9 +121,11 @@
         <!-- Indoor: PatrolFloorPlan (only mounted when indoor floor is selected) -->
         <PatrolFloorPlan
           v-if="indoorActive"
+          ref="pfpRef"
           :floor="selectedFloorObj"
           :markers="indoorPfpMarkers"
           :pick-mode="pickMode"
+          :highlight-id="highlightCpId"
           style="position:absolute;inset:0;z-index:1"
           @floor-click="onPfpFloorClick"
           @marker-click="onPfpMarkerClick"
@@ -262,6 +294,20 @@ const selectedFloorObj = computed(() => {
 // Key computed: indoor is active when a floor is fully selected with a valid floor object
 const indoorActive = computed(() => !!selectedFloorId.value && !!selectedFloorObj.value)
 
+// ===== Highlight state (#4a: list click → pulse marker, no card) =====
+const highlightCpId = ref(null)
+let _highlightTimer = null
+
+function setHighlight(id) {
+  if (_highlightTimer) clearTimeout(_highlightTimer)
+  highlightCpId.value = id
+  // Auto-clear after 3 seconds
+  _highlightTimer = setTimeout(() => { highlightCpId.value = null }, 3000)
+}
+
+// ===== PFP ref for worldToClient (#4b) =====
+const pfpRef = ref(null)
+
 // PFP markers: indoor checkpoints + associable beacons + temp pending
 const indoorPfpMarkers = computed(() => {
   if (!selectedFloorId.value) return []
@@ -281,6 +327,7 @@ const indoorPfpMarkers = computed(() => {
   )
   for (const dev of beaconDevices.value) {
     if (usedDevIds.has(String(dev.id))) continue
+    // #5: String-normalize floor_id comparison
     if (String(dev.floor_id) !== fStr) continue
     if (dev.indoor_pos_x == null || dev.indoor_pos_y == null) continue
     result.push({ id: 'assoc_' + dev.id, _devId: dev.id, _devObj: dev,
@@ -303,7 +350,9 @@ function onPfpFloorClick({ x, y }) {
   pendingPos.value = { indoor_pos_x: x, indoor_pos_y: y, floor_id: floorId, floor_name: floorName, point_type: 'indoor' }
   drawerCp.value = null; drawerMode.value = 'create'; drawerVisible.value = true
 }
+
 function onPfpMarkerClick(id) {
+  // assoc_ prefix: pre-fill new checkpoint drawer with device (only in pick mode)
   if (typeof id === 'string' && id.startsWith('assoc_')) {
     if (!pickMode.value) return
     const marker = indoorPfpMarkers.value.find(m => m.id === id)
@@ -316,10 +365,22 @@ function onPfpMarkerClick(id) {
     drawerMode.value = 'create'; drawerVisible.value = true
     return
   }
+
+  // Known checkpoint marker: show detail card at marker position (#4b)
   const cp = allCheckpoints.value.find(cx => cx.id === id)
   if (!cp) return
-  selectedCpId.value = cp.id; _refreshMarkerSelected(); openDetailCard(cp)
+  selectedCpId.value = cp.id
+  _refreshMarkerSelected()
+
+  // #4b: worldToClient — card appears above the clicked marker
+  const pt = pfpRef.value?.worldToClient(cp.indoor_pos_x, cp.indoor_pos_y)
+  detailCardStyle.value = pt
+    ? { position: 'fixed', left: pt.clientX + 'px', top: (pt.clientY - 12) + 'px', transform: 'translate(-50%, -100%)' }
+    : { position: 'fixed', left: '50%', top: '30%', transform: 'translate(-50%,-50%)' }
+
+  openDetailCard(cp)
 }
+
 function onPfpMarkerPointerDown(_id) {}
 function onPfpMarkerDrag({ id, x, y }) {
   if (id === '__pending__' && pendingPos.value)
@@ -378,7 +439,6 @@ function openDetailCard(cp) {
   detailCardCp.value = cp
   selectedCpId.value = cp.id
   detailCardVisible.value = true
-  positionDetailCard(cp)
 }
 
 function closeDetailCard() {
@@ -388,10 +448,9 @@ function closeDetailCard() {
   _refreshMarkerSelected()
 }
 
-function positionDetailCard(cp) {
+function positionDetailCardOutdoor(cp) {
   if (!mapInst) return
-  // Outdoor: use lngLatToContainer
-  if (cp.point_type !== 'indoor' && cp.longitude != null && cp.latitude != null) {
+  if (cp.longitude != null && cp.latitude != null) {
     try {
       const pixel = mapInst.lngLatToContainer(new window.AMap.LngLat(cp.longitude, cp.latitude))
       const mapEl = mapRef.value?.getMapContainer?.()
@@ -400,6 +459,7 @@ function positionDetailCard(cp) {
         const x = rect.left + pixel.x + 20
         const y = rect.top + pixel.y - 60
         detailCardStyle.value = {
+          position: 'fixed',
           left: Math.min(x, window.innerWidth - 280) + 'px',
           top:  Math.max(8, y) + 'px',
         }
@@ -407,8 +467,8 @@ function positionDetailCard(cp) {
       }
     } catch (_) {}
   }
-  // Indoor or fallback: center card on screen
-  detailCardStyle.value = { left: '50%', top: '30%', transform: 'translateX(-50%)' }
+  // Fallback
+  detailCardStyle.value = { position: 'fixed', left: '50%', top: '30%', transform: 'translate(-50%,-50%)' }
 }
 
 // ===== Marker rendering =====
@@ -429,6 +489,7 @@ function _createOutdoorMarkerEl(cp) {
   `
   root.addEventListener('click', (e) => {
     e.stopPropagation()
+    positionDetailCardOutdoor(cp)
     openDetailCard(cp)
     _refreshMarkerSelected()
   })
@@ -531,8 +592,6 @@ async function onMapReady(inst) {
         if (area) {
           _deepLinkCp = cp
           selectedAreaId.value = String(area.id)
-          // watch(selectedAreaId) fires → auto-select first floor
-          // watch(selectedFloorId) fires → will correct to cp's floor if needed
         }
       } else {
         drawerCp.value = cp
@@ -546,34 +605,30 @@ async function onMapReady(inst) {
 // ===== Area selector watcher: drives indoor/outdoor switch =====
 watch(selectedAreaId, async (newAreaId) => {
   if (!newAreaId) {
-    // Switching to 室外总览: clear floor selection
-    // LocationMapBase will remount (indoorActive becomes false)
     selectedFloorId.value = ''
     return
   }
 
-  // Switching to an indoor area: auto-select the first floor
+  // Switching to an indoor area: auto-select basis floor (#3)
   const area = areasData.value.find(a => String(a.id) === String(newAreaId))
   if (!area) return
   const floors = area.floors || []
   if (floors.length) {
-    selectedFloorId.value = String(floors[0].id)
-    // indoorActive flips true → PatrolFloorPlan mounts, LocationMapBase unmounts
+    // #3: prefer is_basis floor, fallback to first
+    const basisFloor = floors.find(f => f.is_basis === true) || floors[0]
+    selectedFloorId.value = String(basisFloor.id)
   }
 })
 
 // ===== Floor selector watcher: handle floor switch (deep-link support) =====
 watch(selectedFloorId, (newFloorId) => {
   if (!newFloorId) return
-  // Deep-link: if cp lives on a different floor than the auto-selected first floor
   if (_deepLinkCp) {
     const cp = _deepLinkCp
     if (String(cp.floor_id) !== String(newFloorId)) {
-      // Switch to cp's floor; keep _deepLinkCp so next watcher call opens drawer
       selectedFloorId.value = String(cp.floor_id)
       return
     }
-    // Now on the right floor: open the drawer
     _deepLinkCp = null
     nextTick(() => {
       drawerCp.value = cp
@@ -823,36 +878,38 @@ function openConfirm(title, message, text, action) {
   confirmVisible.value = true
 }
 
-// ===== Locate checkpoint from list =====
+// ===== Locate checkpoint from list (#4a: highlight only, no card) =====
 function locateCheckpoint(cp) {
-  selectedCpId.value = cp.id
-  _refreshMarkerSelected()
+  // #4a: set highlight on map marker; do NOT open detail card
+  setHighlight(cp.id)
 
   if (cp.point_type !== 'indoor') {
     if (cp.longitude != null && cp.latitude != null && mapInst) {
       mapInst.setCenter([cp.longitude, cp.latitude])
     }
-    openDetailCard(cp)
     return
   }
 
-  // Indoor cp: set selectors to drill into the correct area/floor
+  // Indoor cp: drill into the correct area/floor
   const area = areasData.value.find(a => a.name === cp.region)
   if (!area) return
 
   const areaIdStr = String(area.id)
   if (selectedAreaId.value !== areaIdStr) {
-    _deepLinkCp = cp
+    _deepLinkCp = null  // do not open drawer on this navigate
     selectedAreaId.value = areaIdStr
+    // watcher selects basis floor; override to cp's floor if different
+    nextTick(() => {
+      if (cp.floor_id && String(selectedFloorId.value) !== String(cp.floor_id)) {
+        selectedFloorId.value = String(cp.floor_id)
+      }
+    })
     return
   }
-  // Same area, just switch floor if needed
+  // Same area, switch floor if needed
   if (cp.floor_id && String(selectedFloorId.value) !== String(cp.floor_id)) {
     selectedFloorId.value = String(cp.floor_id)
-    nextTick(() => nextTick(() => openDetailCard(cp)))
-    return
   }
-  openDetailCard(cp)
 }
 
 // ===== Lifecycle =====
@@ -865,6 +922,7 @@ onUnmounted(() => {
     try { mapInst.off('click', mapClickHandler) } catch (_) {}
   }
   _removeTempMarker()
+  if (_highlightTimer) clearTimeout(_highlightTimer)
 })
 </script>
 
@@ -912,106 +970,241 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-/* ===== Left panel ===== */
+/* ===== Left panel (仿 PersonnelListPanel) ===== */
 .cmm-list-panel {
   width: 300px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border-light, rgba(255,255,255,0.08));
-  background: var(--bg, #0f172a);
+  border-right: 1px solid rgba(15,23,42,0.08);
+  background: rgba(255,255,255,0.96);
   overflow: hidden;
+  font-size: 12px;
+  color: #0f172a;
 }
-.cmm-list-filters {
+
+/* header (仿 .plp-header) */
+.cmm-list-header {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  border-bottom: 1px solid var(--border-light, rgba(255,255,255,0.06));
+  align-items: baseline;
+  padding: 12px 14px 8px 14px;
+  flex-shrink: 0;
+  border-bottom: 1px solid rgba(15,23,42,0.06);
+}
+.cmm-list-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: #0f172a;
+}
+.cmm-list-counter {
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+/* search bar (仿 .plp-search-bar) */
+.cmm-search-bar {
+  display: flex;
+  align-items: center;
+  padding: 8px 14px 6px;
   flex-shrink: 0;
 }
-.cmm-search {
-  background: var(--input-bg, rgba(255,255,255,0.06));
-  border: 1px solid var(--border-light, rgba(255,255,255,0.1));
-  border-radius: 6px;
-  color: var(--text-primary, #e5e7eb);
-  font-size: 13px;
-  padding: 6px 10px;
-  outline: none;
-  width: 100%;
-  box-sizing: border-box;
+.cmm-search-input-wrap {
+  position: relative;
+  flex: 1;
 }
-.cmm-search:focus { border-color: #06b6d4; }
+.cmm-search-icon {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  color: #94a3b8;
+  pointer-events: none;
+  display: block;
+}
+.cmm-search-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 28px 0 28px;
+  border: 1px solid rgba(15,23,42,0.10);
+  border-radius: 4px;
+  font-size: 12px;
+  color: #0f172a;
+  background: rgba(255,255,255,0.6);
+  box-sizing: border-box;
+  outline: none;
+}
+.cmm-search-input:focus { border-color: #06b6d4; }
+.cmm-search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px; height: 20px;
+  border: 0; background: transparent;
+  cursor: pointer;
+  font-size: 16px;
+  color: #94a3b8;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  line-height: 1;
+}
+.cmm-search-clear:hover { background: rgba(15,23,42,0.04); }
 
-.cmm-list-body { flex: 1; overflow-y: auto; }
+/* selector bar */
+.cmm-selector-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 14px 8px;
+  border-bottom: 1px solid rgba(15,23,42,0.06);
+  flex-shrink: 0;
+}
 
+/* list body */
+.cmm-list-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 0;
+}
 .cmm-list-empty {
   text-align: center;
-  color: var(--text-secondary, #64748b);
-  font-size: 13px;
-  padding: 32px 16px;
+  color: #94a3b8;
+  font-size: 12px;
+  padding: 24px 16px;
+  line-height: 1.6;
 }
 
-.cmm-list-item {
-  padding: 10px 14px;
+/* ===== Row (仿 .plp-row: 60px 双行布局) ===== */
+.cmm-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 60px;
+  padding: 0 6px 0 0;
   cursor: pointer;
-  border-bottom: 1px solid var(--border-light, rgba(255,255,255,0.04));
-  transition: background 0.12s;
+  transition: background 0.1s;
+  border-bottom: 1px solid rgba(15,23,42,0.04);
 }
-.cmm-list-item:hover { background: rgba(255,255,255,0.04); }
-.cmm-list-item.active { background: rgba(6,182,212,0.1); border-left: 2px solid #06b6d4; }
-.cmm-list-item.disabled { opacity: 0.55; }
+.cmm-row:hover { background: rgba(6,182,212,0.07); }
+.cmm-row.is-active { background: rgba(6,182,212,0.12); }
+.cmm-row.is-disabled { opacity: 0.6; }
 
-.cmm-item-head {
+/* 左侧活跃指示条 (仿 .plp-row-track-ind) */
+.cmm-row-track-ind {
+  width: 3px;
+  align-self: stretch;
+  background: transparent;
+  flex-shrink: 0;
+}
+.cmm-row.is-active .cmm-row-track-ind { background: #06b6d4; }
+
+/* 圆形色点头像 (仿 .plp-row-avatar) */
+.cmm-row-avatar {
+  width: 28px;
+  height: 28px;
+  margin: 0 8px 0 9px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  box-sizing: border-box;
+}
+.cmm-row-avatar.avatar-device {
+  background: #06b6d4;
+  border: 2px solid rgba(6,182,212,0.4);
+}
+.cmm-row-avatar.avatar-virtual {
+  background: #8b5cf6;
+  border: 2px solid rgba(139,92,246,0.4);
+}
+
+/* 主体两行 (仿 .plp-row-main) */
+.cmm-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+  overflow: hidden;
+}
+.cmm-row-line1 {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 3px;
+  min-width: 0;
 }
-.cmm-item-badge {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 8px;
-  flex-shrink: 0;
+.cmm-row-line2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 18px;
 }
-.badge-device {
-  background: rgba(6,182,212,0.15);
-  color: #67e8f9;
-  border: 1px solid rgba(6,182,212,0.3);
-}
-.badge-virtual {
-  background: rgba(139,92,246,0.15);
-  color: #c4b5fd;
-  border: 1px solid rgba(139,92,246,0.3);
-}
-.cmm-item-name {
+.cmm-row-name {
   font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary, #e5e7eb);
-  flex: 1;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
 }
-.cmm-item-disabled-tag {
+
+/* 状态胶囊 (仿 .plp-row-loc) */
+.cmm-row-status-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 10px;
   font-size: 10px;
-  color: #f87171;
-  background: rgba(239,68,68,0.1);
-  border: 1px solid rgba(239,68,68,0.2);
-  border-radius: 4px;
-  padding: 0 5px;
+  line-height: 1.4;
+  white-space: nowrap;
   flex-shrink: 0;
 }
-.cmm-item-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--text-secondary, #64748b);
+.chip-enabled {
+  background: rgba(16,185,129,0.10);
+  color: #047857;
 }
-.cmm-item-code { font-family: monospace; }
-.cmm-item-routes { color: #475569; }
+.chip-disabled {
+  background: rgba(148,163,184,0.10);
+  color: #64748b;
+}
+.cmm-row-code {
+  font-size: 11px;
+  color: #64748b;
+  font-family: monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 80px;
+}
+.cmm-row-routes {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+/* 右侧箭头 (仿 .plp-row-detail) */
+.cmm-row-arrow {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #cbd5e1;
+}
+.cmm-row-arrow svg { width: 16px; height: 16px; display: block; }
+.cmm-row:hover .cmm-row-arrow { color: #64748b; }
+.cmm-row.is-active .cmm-row-arrow { color: #06b6d4; }
 
 /* ===== Right map ===== */
 .cmm-map-wrap {
