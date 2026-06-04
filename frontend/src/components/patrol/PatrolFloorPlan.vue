@@ -226,6 +226,19 @@ function onDocMouseUp() {
   document.removeEventListener('mouseup',   onDocMouseUp)
 }
 
+// ───────── point-in-polygon helper (ray-casting) ─────────
+function _pointInPoly(px, py, poly) {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = Array.isArray(poly[i]) ? poly[i][0] : (poly[i]?.x ?? 0)
+    const yi = Array.isArray(poly[i]) ? poly[i][1] : (poly[i]?.y ?? 0)
+    const xj = Array.isArray(poly[j]) ? poly[j][0] : (poly[j]?.x ?? 0)
+    const yj = Array.isArray(poly[j]) ? poly[j][1] : (poly[j]?.y ?? 0)
+    if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) inside = !inside
+  }
+  return inside
+}
+
 // ───────── stage click -> floor-click (pick mode) ─────────
 function onStageClick(e) {
   if (!props.pickMode) return
@@ -247,7 +260,14 @@ function onStageClick(e) {
   const worldX = imgPx / floorScale.value
   const worldY = imgPy / floorScale.value
 
-  emit('floor-click', { x: worldX, y: worldY })
+  // In-bounds check against crop_polygon (pixel coords)
+  const poly = props.floor?.crop_polygon
+  let inBounds = true
+  if (Array.isArray(poly) && poly.length >= 3) {
+    inBounds = _pointInPoly(imgPx, imgPy, poly)
+  }
+
+  emit('floor-click', { x: worldX, y: worldY, inBounds })
 }
 
 // ───────── marker events + drag ─────────

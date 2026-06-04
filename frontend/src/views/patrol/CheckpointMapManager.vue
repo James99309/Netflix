@@ -347,7 +347,12 @@ const indoorPfpMarkers = computed(() => {
   return result
 })
 
-function onPfpFloorClick({ x, y }) {
+function onPfpFloorClick(payload) {
+  if (payload && payload.inBounds === false) {
+    showToast('只能在图纸范围内新增巡更点', 'error')
+    return
+  }
+  const { x, y } = payload || {}
   if (!pickMode.value || drawerVisible.value) return
   const floorId = selectedFloorId.value
   const floorName = (selectedFloorObj.value && selectedFloorObj.value.name) || ''
