@@ -30,4 +30,26 @@ export const refData = {
     id: c.device_id, name: c.name, region: c.region, beacon_uuid: c.beacon_uuid,
     floor_id: c.floor_id, indoor_pos_x: c.indoor_pos_x, indoor_pos_y: c.indoor_pos_y, area_id: c.area_id,
   }))),
+  // 室外可关联设备：优先真实接口（有 position_lng/position_lat 的蓝牙类型），失败回落 seed.outdoorBeacons
+  outdoorBeacons: (projectId) => safe(async () => {
+    const qs = projectId ? `?project_id=${projectId}` : ''
+    const d = await api.get('/api/devices/positionable' + qs)
+    const items = Array.isArray(d) ? d : (d.items || [])
+    const result = items
+      .filter(x => (
+        (/蓝牙|天线|信标|标签/.test(x.type || '') || /蓝牙/.test(x.name || '')) &&
+        x.position_lng != null && x.position_lat != null
+      ))
+      .map(x => ({
+        id: x.id,
+        name: x.name || '',
+        type: x.type || '',
+        beacon_uuid: x.beacon_uuid || '',
+        latitude: x.position_lat,
+        longitude: x.position_lng,
+        area_id: x.area_id ?? null,
+      }))
+    if (!result.length) throw new Error('empty')
+    return result
+  }, seed.outdoorBeacons),
 }

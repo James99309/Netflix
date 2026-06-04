@@ -19,6 +19,15 @@ const checkpoints = [
   // 3F (floor_id 21)
   { id: 'cp_7', code: 'PT007', name: '3F-7#天线点', region: AREA_NAME, source_type: 'device',  point_type: 'indoor', map_type: 'indoor_positioning', device_id: 10867, beacon_uuid: '', area_id: AREA_ID, floor_id: 21, floor_name: '3F', indoor_pos_x: 57.03, indoor_pos_y: 21.80, latitude: null, longitude: null, radius: 10, status: 'enabled' },
   { id: 'cp_8', code: 'PT008', name: '3F-8#天线点', region: AREA_NAME, source_type: 'device',  point_type: 'indoor', map_type: 'indoor_positioning', device_id: 10868, beacon_uuid: '', area_id: AREA_ID, floor_id: 21, floor_name: '3F', indoor_pos_x: 29.07, indoor_pos_y: 14.63, latitude: null, longitude: null, radius: 10, status: 'disabled' },
+  // 室外巡更点 (area10 GPS, mock 演示)
+  { id:'cp_o1', code:'PT101', name:'大门巡查点', region:'', source_type:'device',  point_type:'outdoor', map_type:'outdoor_gps', device_id:90001, beacon_uuid:'OUT-90001', area_id:10, floor_id:null, floor_name:'', latitude:31.27740, longitude:121.37600, radius:20, status:'enabled' },
+  { id:'cp_o2', code:'PT102', name:'停车场巡查点', region:'', source_type:'virtual', point_type:'outdoor', map_type:'outdoor_gps', device_id:null, beacon_uuid:'', area_id:10, floor_id:null, floor_name:'', latitude:31.27680, longitude:121.37700, radius:20, status:'enabled' },
+  { id:'cp_o3', code:'PT103', name:'东围墙巡查点', region:'', source_type:'device',  point_type:'outdoor', map_type:'outdoor_gps', device_id:90002, beacon_uuid:'OUT-90002', area_id:10, floor_id:null, floor_name:'', latitude:31.27730, longitude:121.37720, radius:20, status:'enabled' },
+]
+
+const outdoorBeacons = [
+  { id: 90003, name:'室外信标A', type:'信标', beacon_uuid:'OUT-90003', latitude:31.27670, longitude:121.37580, area_id:10 },
+  { id: 90004, name:'室外信标B', type:'天线', beacon_uuid:'OUT-90004', latitude:31.27760, longitude:121.37680, area_id:10 },
 ]
 
 const routes = [
@@ -79,4 +88,4 @@ const settings = {
   suspicious_speed_kmh: 60, missed_retry_min: 30, auto_mark_missed: true,
 }
 
-export const seed = { checkpoints, routes, plans, tasks, records, exceptions, settings, personnelName }
+export const seed = { checkpoints, routes, plans, tasks, records, exceptions, settings, personnelName, outdoorBeacons }

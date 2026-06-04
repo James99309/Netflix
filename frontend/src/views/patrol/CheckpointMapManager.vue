@@ -224,7 +224,8 @@ function showToast(message, type = 'success') {
 // ===== Data =====
 const allCheckpoints = ref([])
 const allRoutes      = ref([])
-const beaconDevices  = ref([])    // refData.beaconDevices()
+const beaconDevices       = ref([])    // refData.beaconDevices() -- indoor
+const outdoorBeaconDevices = ref([])    // refData.outdoorBeacons() -- outdoor
 const listLoading    = ref(false)
 
 async function loadCheckpoints() {
@@ -242,6 +243,11 @@ async function loadRoutes() {
 async function loadBeaconDevices() {
   try { beaconDevices.value = await refData.beaconDevices(projectId.value) }
   catch (e) { console.error('[CMM] loadBeaconDevices', e) }
+}
+
+async function loadOutdoorBeacons() {
+  try { outdoorBeaconDevices.value = await refData.outdoorBeacons(projectId.value) }
+  catch (e) { console.error('[CMM] loadOutdoorBeacons', e) }
 }
 
 function routeCountFor(cpId) {
@@ -401,6 +407,26 @@ function onAssociateDevice() {
   const dev = detailCardDevice.value
   if (!dev) return
   closeDetailCard()
+  if (!indoorActive.value) {
+    // Outdoor: use GPS coords
+    const lng = dev.longitude ?? dev.lng ?? null
+    const lat = dev.latitude  ?? dev.lat ?? null
+    pendingPos.value = { lat, lng, point_type: 'outdoor', source_type: 'device' }
+    drawerCp.value = {
+      source_type: 'device',
+      device_id: dev.id,
+      beacon_uuid: dev.beacon_uuid || '',
+      name: dev.name || '',
+      region: dev.region || '',
+      point_type: 'outdoor',
+      map_type: 'outdoor_gps',
+      latitude: lat,
+      longitude: lng,
+    }
+    drawerMode.value = 'create'
+    drawerVisible.value = true
+    return
+  }
   const floorId = selectedFloorId.value
   const floorName = (selectedFloorObj.value && selectedFloorObj.value.name) || ''
   pendingPos.value = {
@@ -528,14 +554,14 @@ function _cpColorClass(cp) {
 
 function _createOutdoorMarkerEl(cp) {
   const root = document.createElement('div')
-  root.className = `pcm-marker ${_cpColorClass(cp)}`
-  if (cp.status === 'disabled') root.classList.add('disabled')
-  if (selectedCpId.value === cp.id) root.classList.add('selected')
+  const cls2 = cp.source_type === 'virtual' ? 'pmk--virtual' : 'pmk--device'
+  root.className = `pmk ${cls2}`
+  if (cp.status === 'disabled') root.style.opacity = '0.55'
   root.innerHTML = `
-    <div class="pcm-pin-glow"></div>
-    <div class="pcm-pin-line"></div>
-    <div class="pcm-pin-cap">${cp.source_type === 'device' ? 'B' : 'P'}</div>
-    <div class="pcm-pin-name">${_esc(cp.name)}</div>
+    <div class="pmk-glow"></div>
+    <div class="pmk-line"></div>
+    <div class="pmk-cap">${cp.source_type === 'virtual' ? 'V' : 'B'}</div>
+    <div class="pmk-name">${_esc(cp.name)}</div>
   `
   root.addEventListener('click', (e) => {
     e.stopPropagation()
@@ -548,18 +574,49 @@ function _createOutdoorMarkerEl(cp) {
 
 function _createAssocDevEl(dev) {
   const root = document.createElement('div')
-  root.className = 'pcm-marker assoc-device'
+  root.className = 'pmk pmk--assoc'
   root.innerHTML = `
-    <div class="pcm-dev-dot">B</div>
-    <div class="pcm-dev-name">${_esc(dev.name || dev.id)}</div>
+    <div class="pmk-dot">B</div>
+    <div class="pmk-name">${_esc(dev.name || String(dev.id))}</div>
   `
   root.addEventListener('click', (e) => {
     e.stopPropagation()
     if (pickMode.value) {
       _startCreateFromDevice(dev)
+    } else {
+      _openOutdoorDeviceCard(dev)
     }
   })
   return root
+}
+
+function _openOutdoorDeviceCard(dev) {
+  const lng = dev.longitude ?? dev.lng ?? null
+  const lat = dev.latitude  ?? dev.lat ?? null
+  if (mapInst && lng != null && lat != null) {
+    try {
+      const pixel = mapInst.lngLatToContainer(new window.AMap.LngLat(lng, lat))
+      const mapEl = mapRef.value?.getMapContainer?.()
+      if (mapEl && pixel) {
+        const rect = mapEl.getBoundingClientRect()
+        detailCardStyle.value = {
+          position: 'fixed',
+          left: Math.min(rect.left + pixel.x, window.innerWidth - 280) + 'px',
+          top:  Math.max(8, rect.top + pixel.y - 60) + 'px',
+          transform: 'translate(-50%, -100%)',
+        }
+      } else throw new Error('no el')
+    } catch (_) {
+      detailCardStyle.value = { position: 'fixed', left: '50%', top: '30%', transform: 'translate(-50%,-50%)' }
+    }
+  } else {
+    detailCardStyle.value = { position: 'fixed', left: '50%', top: '30%', transform: 'translate(-50%,-50%)' }
+  }
+  detailCardMode.value = 'device'
+  detailCardDevice.value = dev
+  detailCardCp.value = null
+  selectedCpId.value = null
+  detailCardVisible.value = true
 }
 
 function _esc(s) {
@@ -603,11 +660,11 @@ function renderAssocDeviceMarkers() {
   assocDevMarkers.clear()
 
   const usedDevIds = new globalThis.Set(
-    allCheckpoints.value.filter(cp => cp.source_type === 'device').map(cp => cp.device_id)
+    allCheckpoints.value.filter(cp => cp.source_type === 'device').map(cp => String(cp.device_id))
   )
 
-  for (const dev of beaconDevices.value) {
-    if (usedDevIds.has(dev.id)) continue
+  for (const dev of outdoorBeaconDevices.value) {
+    if (usedDevIds.has(String(dev.id))) continue
     const lng = dev.longitude ?? dev.lng ?? (dev.pos ? dev.pos[0] : null)
     const lat = dev.latitude  ?? dev.lat ?? (dev.pos ? dev.pos[1] : null)
     if (lng == null || lat == null) continue
@@ -629,7 +686,8 @@ async function onMapReady(inst) {
   mapInst = inst
   mapReady = true
   renderOutdoorMarkers()
-  renderAssocDeviceMarkers()
+  // outdoorBeaconDevices may still be loading; re-render happens in onMounted after all loads
+  if (outdoorBeaconDevices.value.length) renderAssocDeviceMarkers()
   _installMapClickHandler()
 
   // Handle ?edit=<id> deep-link after areasData is available
@@ -964,7 +1022,9 @@ function locateCheckpoint(cp) {
 
 // ===== Lifecycle =====
 onMounted(async () => {
-  await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices(), loadAreasData()])
+  await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices(), loadAreasData(), loadOutdoorBeacons()])
+  // After all data loaded, re-render outdoor assoc markers if map is ready
+  if (mapReady && !indoorActive.value) renderAssocDeviceMarkers()
 })
 
 onUnmounted(() => {
