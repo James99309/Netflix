@@ -435,26 +435,30 @@ onUnmounted(() => {
 }
 .pfp-mk.disabled { opacity: 0.55; }
 
-/* ── Highlight pulse (list-click highlight) ──
-   Animation is placed on .pfp-pin-cap (child element) so that the
-   --inv-zoom counter-scale on the marker root does NOT distort the
-   pulse ring size. box-shadow expansion is used for the ripple effect. */
+/* -- Highlight (list-click highlight) -- */
+/* Cap: scale up slightly for feedback */
 .pfp-mk.highlighted .pfp-pin-cap {
-  animation: pfp-pulse 1.2s ease-out infinite;
+  transform: translateX(-50%) scale(1.18);
+  box-shadow: 0 6px 20px rgba(8,15,40,0.2), 0 0 20px var(--pfp-color, #06b6d4);
 }
-@keyframes pfp-pulse {
-  0%   { box-shadow: 0 0 0 0    rgba(6,182,212,.65), 0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pfp-color, #06b6d4); }
-  70%  { box-shadow: 0 0 0 14px rgba(6,182,212,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pfp-color, #06b6d4); }
-  100% { box-shadow: 0 0 0 0    rgba(6,182,212,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pfp-color, #06b6d4); }
+/* Expanding ring anchored to pin bottom-center */
+.pfp-mk.highlighted::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 30px;
+  height: 30px;
+  margin-left: -15px;
+  border-radius: 50%;
+  border: 2px solid var(--pfp-color, #06b6d4);
+  animation: pfp-ring 1.1s ease-out infinite;
+  pointer-events: none;
+  z-index: 0;
 }
-/* virtual highlighted: violet pulse */
-.pfp-mk.virtual.highlighted .pfp-pin-cap {
-  animation: pfp-pulse-violet 1.2s ease-out infinite;
-}
-@keyframes pfp-pulse-violet {
-  0%   { box-shadow: 0 0 0 0    rgba(139,92,246,.65), 0 6px 16px rgba(8,15,40,0.12), 0 0 14px #8b5cf6; }
-  70%  { box-shadow: 0 0 0 14px rgba(139,92,246,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px #8b5cf6; }
-  100% { box-shadow: 0 0 0 0    rgba(139,92,246,0),   0 6px 16px rgba(8,15,40,0.12), 0 0 14px #8b5cf6; }
+@keyframes pfp-ring {
+  0%   { transform: scale(0.5); opacity: 0.9; }
+  100% { transform: scale(2.4); opacity: 0; }
 }
 /* assoc dot highlighted: amber pulse */
 .pfp-mk.assoc.highlighted .pfp-mk-dot-inner {
@@ -510,13 +514,14 @@ onUnmounted(() => {
   width: 32px; height: 32px;
   transform: translateX(-50%);
   display: flex; align-items: center; justify-content: center;
-  background: rgba(255,255,255,0.94);
-  border: 2px solid var(--pfp-color, #06b6d4);
+  background: var(--pfp-color, #06b6d4);
+  border: 2px solid rgba(255,255,255,0.9);
   border-radius: 8px;
   box-shadow: 0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pfp-color, #06b6d4);
-  color: var(--pfp-color, #06b6d4);
+  color: #fff;
   font-size: 13px; font-weight: 700;
   z-index: 3;
+  transition: transform 0.15s ease;
 }
 
 /* Name label above cap */

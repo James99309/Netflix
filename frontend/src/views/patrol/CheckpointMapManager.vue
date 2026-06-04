@@ -318,7 +318,7 @@ const indoorPfpMarkers = computed(() => {
     if (String(cp.floor_id) !== fStr) continue
     if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
     result.push({ id: cp.id, x: cp.indoor_pos_x, y: cp.indoor_pos_y,
-      kind: 'device', label: cp.name || '', order: null,
+      kind: cp.source_type === 'virtual' ? 'virtual' : 'device', label: cp.name || '', order: null,
       selected: String(cp.id) === String(selectedCpId.value),
       disabled: cp.status === 'disabled' })
   }
@@ -354,7 +354,6 @@ function onPfpFloorClick({ x, y }) {
 function onPfpMarkerClick(id) {
   // assoc_ prefix: pre-fill new checkpoint drawer with device (only in pick mode)
   if (typeof id === 'string' && id.startsWith('assoc_')) {
-    if (!pickMode.value) return
     const marker = indoorPfpMarkers.value.find(m => m.id === id)
     if (!marker) return
     const dev = marker._devObj; if (!dev) return
@@ -1056,11 +1055,16 @@ onUnmounted(() => {
 /* selector bar */
 .cmm-selector-bar {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
   padding: 4px 14px 8px;
   border-bottom: 1px solid rgba(15,23,42,0.06);
   flex-shrink: 0;
+}
+.cmm-selector-bar > * {
+  flex: 1;
+  min-width: 0;
 }
 
 /* list body */
