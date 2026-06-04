@@ -304,7 +304,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import PageLayout from '../../components/PageLayout.vue'
 import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import NfPagination from '../../components/NfPagination.vue'
@@ -315,6 +315,7 @@ import SyncDevicesDialog from '../../components/patrol/SyncDevicesDialog.vue'
 import { patrolApi } from '../../api/patrol'
 
 const router = useRouter()
+const route = useRoute()
 
 // ─── Toast ───────────────────────────────────────────────────────────────────
 const toast = reactive({ visible: false, message: '', type: 'success' })
@@ -356,6 +357,8 @@ async function loadRoutes() {
 }
 
 onMounted(() => {
+  const t = route.query.tab
+  if (t === 'routes' || t === 'checkpoints') activeTab.value = t
   loadCheckpoints()
   loadRoutes()
 })

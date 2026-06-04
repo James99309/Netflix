@@ -14,7 +14,7 @@
       ]" />
 
       <div class="cmm-topbar">
-        <button class="cmm-btn cmm-btn-back" type="button" @click="router.push('/patrol/locations')">
+        <button class="cmm-btn cmm-btn-back" type="button" @click="router.push('/patrol/locations?tab=checkpoints')">
           ← 返回
         </button>
         <div class="cmm-topbar-right">
@@ -138,9 +138,12 @@
           :suppress-alarm="true"
           :area-stroke="false"
           :area-label-min-zoom="15"
+          :external-indoor-mount="true"
           @map:ready="onMapReady"
+          @area:dblclick="onAreaDblclick"
           style="position:absolute;inset:0"
         />
+        <div v-if="!indoorActive" class="cmm-map-tip">双击区域进入室内</div>
 
         <!-- Indoor: PatrolFloorPlan (only mounted when indoor floor is selected) -->
         <PatrolFloorPlan
@@ -157,6 +160,9 @@
           @marker-drag="onPfpMarkerDrag"
           @marker-dragend="onPfpMarkerDragEnd"
         />
+
+        <!-- 室内: 返回室外 -->
+        <button v-if="indoorActive" class="cmm-back-outdoor" type="button" @click="exitToOutdoor">← 返回室外</button>
 
         <!-- pick mode hint banner (outdoor only) -->
         <Transition name="hint-fade">
@@ -323,7 +329,9 @@ const selectedAreaObj = computed(() =>
 // Floor selector options: floors of the selected indoor area
 const floorSelectOptions = computed(() => {
   if (!selectedAreaObj.value) return []
-  return (selectedAreaObj.value.floors || []).map(f => ({ value: String(f.id), label: f.name }))
+  const floors = [...(selectedAreaObj.value.floors || [])]
+  floors.sort((a, b) => (a.floor_num ?? 0) - (b.floor_num ?? 0))   // 按楼层顺序
+  return floors.map(f => ({ value: String(f.id), label: f.name }))
 })
 
 // Floor object (carries scale/image_width/image_height/crop_polygon for PatrolFloorPlan)
@@ -335,6 +343,10 @@ const selectedFloorObj = computed(() => {
 
 // Key computed: indoor is active when a floor is fully selected with a valid floor object
 const indoorActive = computed(() => !!selectedFloorId.value && !!selectedFloorObj.value)
+
+// 双击室外区域 -> 进入该区域室内; 室内 -> 返回室外
+function onAreaDblclick(area) { if (area && area.id != null) selectedAreaId.value = String(area.id) }
+function exitToOutdoor() { selectedAreaId.value = '' }
 
 // ===== Highlight state (#4a: list click → pulse marker, no card) =====
 const highlightCpId  = ref(null)
@@ -731,6 +743,25 @@ function _refreshMarkerSelected() {
   }
 }
 
+// list-click pulse on an outdoor AMap marker (mirrors indoor PFP .highlighted ring)
+let _pulseTimer = null
+function _pulseOutdoorMarker(markerMap, id) {
+  if (_pulseTimer) clearTimeout(_pulseTimer)
+  for (const m of [outdoorCpMarkers, assocDevMarkers]) {
+    for (const [, mk] of m) {
+      const e = mk.getContent?.()
+      if (e && e.classList) e.classList.remove('pmk-pulse')
+    }
+  }
+  const mk = markerMap.get(id)
+  if (!mk) return
+  const el = mk.getContent?.()
+  if (el && el.classList) {
+    el.classList.add('pmk-pulse')
+    _pulseTimer = setTimeout(() => { try { el.classList.remove('pmk-pulse') } catch (_) {} }, 3000)
+  }
+}
+
 // Render outdoor checkpoint markers
 function renderOutdoorMarkers() {
   if (!mapInst) return
@@ -1098,6 +1129,7 @@ function locateCheckpoint(cp) {
     if (cp.longitude != null && cp.latitude != null && mapInst) {
       mapInst.setCenter([cp.longitude, cp.latitude])
     }
+    _pulseOutdoorMarker(outdoorCpMarkers, cp.id)
     return
   }
 
@@ -1125,34 +1157,27 @@ function locateCheckpoint(cp) {
 
 // ===== Locate unassigned device from list =====
 function locateDevice(dev) {
-  if (_highlightTimer) clearTimeout(_highlightTimer)
-  highlightDevId.value = dev.id
-  _highlightTimer = setTimeout(() => { highlightDevId.value = null }, 3000)
-
+  // list click = locate + highlight pulse only (NO card); map marker click opens the card
   if (!indoorActive.value) {
     const lng = dev.longitude ?? dev.lng ?? (dev.pos ? dev.pos[0] : null)
     const lat = dev.latitude  ?? dev.lat ?? (dev.pos ? dev.pos[1] : null)
     if (lng != null && lat != null && mapInst) mapInst.setCenter([lng, lat])
-    const mk = assocDevMarkers.get(dev.id)
-    if (mk) {
-      const el = mk.getContent?.()
-      if (el && el.classList) {
-        el.classList.add('selected')
-        setTimeout(() => el.classList.remove('selected'), 3000)
-      }
-    }
-    _openOutdoorDeviceCard(dev)
+    _pulseOutdoorMarker(assocDevMarkers, dev.id)
   } else {
-    const marker = indoorPfpMarkers.value.find(m => m._devId === dev.id)
-    if (marker) onPfpMarkerClick(marker.id)
+    // indoor: PFP pulses the marker whose id matches highlightCpId
+    setHighlight('assoc_' + dev.id)
   }
 }
 
 // ===== Lifecycle =====
 onMounted(async () => {
   await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices(), loadAreasData(), loadOutdoorBeacons(), loadLandmarks()])
-  // After all data loaded, re-render outdoor assoc markers if map is ready
-  if (mapReady && !indoorActive.value) renderAssocDeviceMarkers()
+  // After all data loaded, re-render outdoor markers if map is ready
+  // (onMapReady may have run with empty data due to parallel load race)
+  if (mapReady && !indoorActive.value) {
+    renderOutdoorMarkers()
+    renderAssocDeviceMarkers()
+  }
 })
 
 onUnmounted(() => {
@@ -1341,6 +1366,27 @@ onUnmounted(() => {
   flex: 1;
   overflow-y: auto;
   padding: 4px 0;
+}
+.cmm-list-body::-webkit-scrollbar { width: 8px; }
+.cmm-list-body::-webkit-scrollbar-track { background: transparent; }
+.cmm-list-body::-webkit-scrollbar-thumb { background: rgba(15,23,42,0.18); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+.cmm-list-body::-webkit-scrollbar-thumb:hover { background: rgba(15,23,42,0.32); background-clip: padding-box; }
+:deep(.cmm-selector-bar .nf-select-dropdown::-webkit-scrollbar) { width: 8px; }
+:deep(.cmm-selector-bar .nf-select-dropdown::-webkit-scrollbar-track) { background: transparent; }
+:deep(.cmm-selector-bar .nf-select-dropdown::-webkit-scrollbar-thumb) { background: rgba(15,23,42,0.18); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+:deep(.cmm-selector-bar .nf-select-dropdown::-webkit-scrollbar-thumb:hover) { background: rgba(15,23,42,0.32); background-clip: padding-box; }
+.cmm-back-outdoor {
+  position: absolute; top: 12px; left: 12px; z-index: 6;
+  display: flex; align-items: center; gap: 4px; height: 32px; padding: 0 14px;
+  border: 1px solid rgba(15,23,42,0.12); border-radius: 8px; cursor: pointer;
+  background: rgba(255,255,255,0.95); color: #0f172a; font-size: 13px; font-weight: 600;
+  box-shadow: 0 2px 8px rgba(8,15,40,0.12);
+}
+.cmm-back-outdoor:hover { background: #fff; border-color: #06b6d4; color: #0e7490; }
+.cmm-map-tip {
+  position: absolute; top: 12px; left: 12px; z-index: 6;
+  padding: 5px 12px; border-radius: 8px; background: rgba(15,23,42,0.62); color: #e2e8f0;
+  font-size: 12px; pointer-events: none;
 }
 .cmm-list-empty {
   text-align: center;
