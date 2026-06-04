@@ -2,6 +2,8 @@
   CheckpointMapManager.vue -- 巡更点管理地图页 (Task 2R.2).
   左侧列表 + 右侧 LocationMapBase; 新增 pick-mode; 编辑/停用/删除 detail card.
   deep-link: ?edit=<id> 自动打开编辑抽屉.
+  FIX: LocationMapBase and PatrolFloorPlan are mutually exclusive (v-if).
+  Selectors driven by areasData loaded from /api/areas (not getCachedAreas).
 -->
 <template>
   <PageLayout>
@@ -72,7 +74,9 @@
 
       <!-- ===== RIGHT MAP ===== -->
       <div class="cmm-map-wrap">
+        <!-- Outdoor: AMap (only mounted when NOT in indoor mode) -->
         <LocationMapBase
+          v-if="!indoorActive"
           ref="mapRef"
           :project-id="projectId"
           :read-only="false"
@@ -81,19 +85,16 @@
           :area-stroke="false"
           :area-label-min-zoom="15"
           @map:ready="onMapReady"
-          @indoor:enter="onIndoorEnter"
-          @indoor:exit="onIndoorExit"
-          @floor:change="onFloorChange"
           style="position:absolute;inset:0"
         />
 
-        <!-- PatrolFloorPlan indoor overlay -->
+        <!-- Indoor: PatrolFloorPlan (only mounted when indoor floor is selected) -->
         <PatrolFloorPlan
-          v-if="selectedFloorId && selectedAreaObj"
+          v-if="indoorActive"
           :floor="selectedFloorObj"
           :markers="indoorPfpMarkers"
           :pick-mode="pickMode"
-          style="z-index:10"
+          style="position:absolute;inset:0;z-index:1"
           @floor-click="onPfpFloorClick"
           @marker-click="onPfpMarkerClick"
           @marker-pointerdown="onPfpMarkerPointerDown"
@@ -101,9 +102,9 @@
           @marker-dragend="onPfpMarkerDragEnd"
         />
 
-        <!-- pick mode hint banner -->
+        <!-- pick mode hint banner (outdoor only) -->
         <Transition name="hint-fade">
-          <div v-if="pickMode && !selectedFloorId" class="pcm-pick-hint">
+          <div v-if="pickMode && !indoorActive" class="pcm-pick-hint">
             点击地图放置巡更点；点击蓝点关联已有设备
           </div>
         </Transition>
@@ -169,6 +170,7 @@ import PatrolFloorPlan from '../../components/patrol/PatrolFloorPlan.vue'
 
 import { patrolApi } from '../../api/patrol'
 import { refData } from '../../services/patrol/refData'
+import { api } from '../../api'
 
 // ===== Router / project =====
 const route  = useRoute()
@@ -211,18 +213,54 @@ function routeCountFor(cpId) {
   return allRoutes.value.filter(r => (r.points || []).some(p => p.checkpoint_id === cpId)).length
 }
 
+// ===== Area/floor data (loaded directly, not from LocationMapBase) =====
+const areasData = ref([])
+
+async function loadAreasData() {
+  try {
+    const pid = projectId.value
+    const data = await api.get('/api/areas?project_id=' + pid)
+    areasData.value = Array.isArray(data) ? data : []
+  } catch (e) {
+    console.error('[CMM] loadAreasData', e)
+    areasData.value = []
+  }
+}
+
 // ===== Left-panel: area/floor selectors =====
 const searchKw        = ref('')
 // selectedAreaId: '' = 室外总览, else = indoor area.id (stringified)
 const selectedAreaId  = ref('')
 const selectedFloorId = ref('')
 
-// Floor object from getCachedAreas() -- carries scale/image_width/image_height for PatrolFloorPlan
+// Area selector options: 室外总览 first, then indoor areas (those with floors)
+const areaSelectOptions = computed(() => [
+  { value: '', label: '室外总览' },
+  ...areasData.value
+    .filter(a => a.floors && a.floors.length)
+    .map(a => ({ value: String(a.id), label: a.name })),
+])
+
+// The area object matching selectedAreaId
+const selectedAreaObj = computed(() =>
+  areasData.value.find(a => String(a.id) === String(selectedAreaId.value)) || null
+)
+
+// Floor selector options: floors of the selected indoor area
+const floorSelectOptions = computed(() => {
+  if (!selectedAreaObj.value) return []
+  return (selectedAreaObj.value.floors || []).map(f => ({ value: String(f.id), label: f.name }))
+})
+
+// Floor object (carries scale/image_width/image_height/crop_polygon for PatrolFloorPlan)
 const selectedFloorObj = computed(() => {
   if (!selectedAreaObj.value || !selectedFloorId.value) return null
   const floors = selectedAreaObj.value.floors || []
   return floors.find(f => String(f.id) === String(selectedFloorId.value)) || null
 })
+
+// Key computed: indoor is active when a floor is fully selected with a valid floor object
+const indoorActive = computed(() => !!selectedFloorId.value && !!selectedFloorObj.value)
 
 // PFP markers: indoor checkpoints + associable beacons + temp pending
 const indoorPfpMarkers = computed(() => {
@@ -292,28 +330,6 @@ function onPfpMarkerDragEnd({ id, x, y }) {
     pendingPos.value = Object.assign({}, pendingPos.value, { indoor_pos_x: x, indoor_pos_y: y })
 }
 
-// Cached indoor areas from map (populated after map:ready + area load)
-const cachedIndoorAreas = ref([])
-
-// Area selector options: 室外总览 first, then indoor areas (those with floors)
-const areaSelectOptions = computed(() => [
-  { value: '', label: '室外总览' },
-  ...cachedIndoorAreas.value
-    .filter(a => a.floors && a.floors.length)
-    .map(a => ({ value: String(a.id), label: a.name })),
-])
-
-// The area object matching selectedAreaId
-const selectedAreaObj = computed(() =>
-  cachedIndoorAreas.value.find(a => String(a.id) === String(selectedAreaId.value)) || null
-)
-
-// Floor selector options: floors of the selected indoor area
-const floorSelectOptions = computed(() => {
-  if (!selectedAreaObj.value) return []
-  return selectedAreaObj.value.floors.map(f => ({ value: String(f.id), label: f.name }))
-})
-
 // ===== List filtering =====
 const filteredCheckpoints = computed(() => {
   let list = allCheckpoints.value
@@ -342,25 +358,15 @@ const mapRef = ref(null)
 let mapInst  = null
 let mapReady = false
 
-// Deep-link target pending open (set in pollAreas / locateCheckpoint)
+// Deep-link target pending open
 let _deepLinkCp = null
 
 // Outdoor AMap.Marker map: cp.id -> marker
 const outdoorCpMarkers = new globalThis.Map()
 // assoc-device markers: device.id -> AMap.Marker
 const assocDevMarkers  = new globalThis.Map()
-// Indoor DOM elements: cp.id -> element (placed in indoorMarkerLayer)
-const indoorCpEls      = new globalThis.Map()
-// Indoor assoc-device DOM elements: device.id -> DOM el
-const indoorAssocEls   = new globalThis.Map()
-// temp marker for new pick
-let tempMarker       = null   // AMap.Marker (outdoor) or DOM el (indoor)
-let tempMarkerIsMap  = false  // true = AMap.Marker, false = DOM in indoorLayer
-let mapClickHandler  = null
 
-// Current indoor state
-const indoorAreaRef  = ref(null)  // area object from indoor:enter
-const indoorFloorId  = ref(null)
+let mapClickHandler  = null
 
 // ===== Selected / detail card =====
 const selectedCpId     = ref(null)
@@ -439,7 +445,6 @@ function _createAssocDevEl(dev) {
   root.addEventListener('click', (e) => {
     e.stopPropagation()
     if (pickMode.value) {
-      // Associate this device as a new checkpoint
       _startCreateFromDevice(dev)
     }
   })
@@ -462,7 +467,6 @@ function _refreshMarkerSelected() {
 // Render outdoor checkpoint markers
 function renderOutdoorMarkers() {
   if (!mapInst) return
-  // Remove all old
   for (const [, mk] of outdoorCpMarkers) { try { mapInst.remove(mk) } catch (_) {} }
   outdoorCpMarkers.clear()
 
@@ -493,7 +497,6 @@ function renderAssocDeviceMarkers() {
 
   for (const dev of beaconDevices.value) {
     if (usedDevIds.has(dev.id)) continue
-    // Only render if the device has outdoor coords
     const lng = dev.longitude ?? dev.lng ?? (dev.pos ? dev.pos[0] : null)
     const lat = dev.latitude  ?? dev.lat ?? (dev.pos ? dev.pos[1] : null)
     if (lng == null || lat == null) continue
@@ -510,90 +513,6 @@ function renderAssocDeviceMarkers() {
   }
 }
 
-// ===== Indoor marker rendering =====
-function _createIndoorEl(cp) {
-  const el = document.createElement('div')
-  el.className = `pcm-indoor-marker ${_cpColorClass(cp)}`
-  if (cp.status === 'disabled') el.classList.add('disabled')
-  if (selectedCpId.value === cp.id) el.classList.add('selected')
-  el.innerHTML = `
-    <div class="pcm-pin-glow"></div>
-    <div class="pcm-pin-line"></div>
-    <div class="pcm-pin-cap">${cp.source_type === 'device' ? 'B' : 'P'}</div>
-    <div class="pcm-pin-name">${_esc(cp.name)}</div>
-  `
-  el.style.pointerEvents = 'auto'
-  el.addEventListener('click', (e) => {
-    e.stopPropagation()
-    openDetailCard(cp)
-  })
-  return el
-}
-
-function renderIndoorMarkers(floorId) {
-  if (!mapRef.value) return
-  const layer = mapRef.value.getMarkerLayer()
-  if (!layer) return
-
-  // Clear old indoor cp elements
-  for (const [, el] of indoorCpEls) {
-    if (el.parentNode) el.parentNode.removeChild(el)
-  }
-  indoorCpEls.clear()
-  // Clear old indoor assoc device elements
-  for (const [, el] of indoorAssocEls) {
-    if (el.parentNode) el.parentNode.removeChild(el)
-  }
-  indoorAssocEls.clear()
-
-  if (!floorId) return
-
-  // Normalize floorId to string for reliable comparison (seed uses numbers, API may use strings)
-  const fStr = String(floorId)
-
-  // Render checkpoints on this floor
-  for (const cp of allCheckpoints.value) {
-    if (cp.point_type !== 'indoor') continue
-    if (String(cp.floor_id) !== fStr) continue
-    if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
-
-    const { px, py } = mapRef.value.floorWorldToPixel(cp.indoor_pos_x, cp.indoor_pos_y)
-    const el = _createIndoorEl(cp)
-    el.style.left = px + 'px'
-    el.style.top  = py + 'px'
-    layer.appendChild(el)
-    indoorCpEls.set(cp.id, el)
-  }
-
-  // Render beacon devices on this floor that are NOT yet associated to a checkpoint
-  const usedDevIds = new globalThis.Set(
-    allCheckpoints.value.filter(cp => cp.source_type === 'device').map(cp => String(cp.device_id))
-  )
-  for (const dev of beaconDevices.value) {
-    if (usedDevIds.has(String(dev.id))) continue
-    if (String(dev.floor_id) !== fStr) continue
-    if (dev.indoor_pos_x == null || dev.indoor_pos_y == null) continue
-    const { px, py } = mapRef.value.floorWorldToPixel(dev.indoor_pos_x, dev.indoor_pos_y)
-    const el = _createAssocDevEl(dev)
-    el.style.position = 'absolute'
-    el.style.left = px + 'px'
-    el.style.top  = py + 'px'
-    layer.appendChild(el)
-    indoorAssocEls.set(String(dev.id), el)
-  }
-}
-
-function clearIndoorMarkers() {
-  for (const [, el] of indoorCpEls) {
-    if (el.parentNode) el.parentNode.removeChild(el)
-  }
-  indoorCpEls.clear()
-  for (const [, el] of indoorAssocEls) {
-    if (el.parentNode) el.parentNode.removeChild(el)
-  }
-  indoorAssocEls.clear()
-}
-
 // ===== Map events =====
 async function onMapReady(inst) {
   mapInst = inst
@@ -602,119 +521,66 @@ async function onMapReady(inst) {
   renderAssocDeviceMarkers()
   _installMapClickHandler()
 
-  // Poll getCachedAreas to populate the area selector options ONLY.
-  // The map stays outdoor on load — no auto-enter.
-  let _retries = 0
-  const pollAreas = () => {
-    if (!mapRef.value) return
-    const areas = mapRef.value.getCachedAreas?.() || []
-    if (!areas.length && _retries < 30) {
-      _retries++
-      setTimeout(pollAreas, 100)
-      return
-    }
-    // Populate area selector
-    cachedIndoorAreas.value = areas.filter(a => a.floors && a.floors.length)
-
-    // Handle ?edit=<id> deep-link after areas are ready
-    const editId = route.query.edit
-    if (editId) {
-      const cp = allCheckpoints.value.find(c => String(c.id) === String(editId))
-      if (cp) {
-        if (cp.point_type === 'indoor' && cp.floor_id != null) {
-          const area = areas.find(a => a.name === cp.region)
-          if (area) {
-            _deepLinkCp = cp
-            selectedAreaId.value = String(area.id)
-            // watch(selectedAreaId) fires → enterIndoor + auto-select first floor
-            // watch(selectedFloorId) fires → if floor doesn't match, will set to cp's floor
-          }
-        } else {
-          drawerCp.value = cp
-          drawerMode.value = 'edit'
-          drawerVisible.value = true
+  // Handle ?edit=<id> deep-link after areasData is available
+  const editId = route.query.edit
+  if (editId) {
+    const cp = allCheckpoints.value.find(c => String(c.id) === String(editId))
+    if (cp) {
+      if (cp.point_type === 'indoor' && cp.floor_id != null) {
+        const area = areasData.value.find(a => a.name === cp.region)
+        if (area) {
+          _deepLinkCp = cp
+          selectedAreaId.value = String(area.id)
+          // watch(selectedAreaId) fires → auto-select first floor
+          // watch(selectedFloorId) fires → will correct to cp's floor if needed
         }
-      }
-    }
-  }
-  setTimeout(pollAreas, 100)
-}
-
-function onIndoorEnter(area) {
-  indoorAreaRef.value = area
-}
-
-function onIndoorExit() {
-  indoorAreaRef.value = null
-  indoorFloorId.value = null
-  clearIndoorMarkers()
-}
-
-function onFloorChange(floorId) {
-  indoorFloorId.value = floorId
-  nextTick(() => renderIndoorMarkers(floorId))
-}
-
-// ===== Area selector watcher: drives indoor enter/exit =====
-watch(selectedAreaId, async (newAreaId) => {
-  if (!mapReady) return
-
-  if (!newAreaId) {
-    // Switching to 室外总览
-    selectedFloorId.value = ''
-    if (indoorAreaRef.value && mapRef.value) {
-      mapRef.value.exitIndoor?.()
-      // onIndoorExit will clear indoorAreaRef + markers
-    }
-    nextTick(() => {
-      renderOutdoorMarkers()
-      renderAssocDeviceMarkers()
-    })
-    return
-  }
-
-  // Switching to an indoor area
-  const area = cachedIndoorAreas.value.find(a => String(a.id) === String(newAreaId))
-  if (!area || !mapRef.value) return
-
-  mapRef.value.enterIndoor(area)
-
-  // Auto-select the first floor
-  await nextTick()
-  const floors = area.floors || []
-  if (floors.length) {
-    selectedFloorId.value = String(floors[0].id)
-  }
-})
-
-// ===== Floor selector watcher: drives switchFloor + indoor markers =====
-watch(selectedFloorId, (newFloorId) => {
-  if (!mapReady || !newFloorId) return
-  if (!indoorAreaRef.value) return  // not yet in indoor mode
-
-  nextTick(() => {
-    mapRef.value?.switchFloor?.(newFloorId)
-    nextTick(() => {
-      indoorFloorId.value = newFloorId
-      // PFP handles indoor markers via indoorPfpMarkers computed
-      // renderIndoorMarkers(newFloorId)
-
-      // Deep-link: if cp lives on a different floor than the auto-selected first floor
-      if (_deepLinkCp) {
-        const cp = _deepLinkCp
-        if (String(cp.floor_id) !== String(newFloorId)) {
-          // Need to switch to cp's floor; keep _deepLinkCp so next watcher call opens drawer
-          selectedFloorId.value = String(cp.floor_id)
-          return
-        }
-        // Now on the right floor: open the drawer
-        _deepLinkCp = null
+      } else {
         drawerCp.value = cp
         drawerMode.value = 'edit'
         drawerVisible.value = true
       }
+    }
+  }
+}
+
+// ===== Area selector watcher: drives indoor/outdoor switch =====
+watch(selectedAreaId, async (newAreaId) => {
+  if (!newAreaId) {
+    // Switching to 室外总览: clear floor selection
+    // LocationMapBase will remount (indoorActive becomes false)
+    selectedFloorId.value = ''
+    return
+  }
+
+  // Switching to an indoor area: auto-select the first floor
+  const area = areasData.value.find(a => String(a.id) === String(newAreaId))
+  if (!area) return
+  const floors = area.floors || []
+  if (floors.length) {
+    selectedFloorId.value = String(floors[0].id)
+    // indoorActive flips true → PatrolFloorPlan mounts, LocationMapBase unmounts
+  }
+})
+
+// ===== Floor selector watcher: handle floor switch (deep-link support) =====
+watch(selectedFloorId, (newFloorId) => {
+  if (!newFloorId) return
+  // Deep-link: if cp lives on a different floor than the auto-selected first floor
+  if (_deepLinkCp) {
+    const cp = _deepLinkCp
+    if (String(cp.floor_id) !== String(newFloorId)) {
+      // Switch to cp's floor; keep _deepLinkCp so next watcher call opens drawer
+      selectedFloorId.value = String(cp.floor_id)
+      return
+    }
+    // Now on the right floor: open the drawer
+    _deepLinkCp = null
+    nextTick(() => {
+      drawerCp.value = cp
+      drawerMode.value = 'edit'
+      drawerVisible.value = true
     })
-  })
+  }
 })
 
 // ===== Pick mode =====
@@ -743,15 +609,8 @@ function _installMapClickHandler() {
   if (!mapInst) return
   mapClickHandler = (e) => {
     if (!pickMode.value) return
-    // If drawer is already open (user picked a spot), don't re-open
     if (drawerVisible.value) return
-
-    const isIndoor = !!indoorAreaRef.value
-    if (isIndoor) {
-      _handleIndoorPick(e)
-    } else {
-      _handleOutdoorPick(e)
-    }
+    _handleOutdoorPick(e)
   }
   mapInst.on('click', mapClickHandler)
 }
@@ -763,7 +622,6 @@ function _handleOutdoorPick(e) {
 
   _removeTempMarker()
 
-  // Drop temp marker
   const el = document.createElement('div')
   el.className = 'pcm-marker virtual temp'
   el.innerHTML = `
@@ -772,128 +630,29 @@ function _handleOutdoorPick(e) {
     <div class="pcm-pin-cap">+</div>
     <div class="pcm-pin-name">新巡更点</div>
   `
-  tempMarker = new window.AMap.Marker({
+  const tempMk = new window.AMap.Marker({
     position: [lng, lat],
     content: el,
     offset: new window.AMap.Pixel(0, 0),
     draggable: true,
     zIndex: 200,
   })
-  mapInst.add(tempMarker)
-  tempMarkerIsMap = true
+  mapInst.add(tempMk)
+  _tempMarker = tempMk
+  _tempMarkerIsMap = true
 
-  // Track drag
-  tempMarker.on('dragend', () => {
-    const pos = tempMarker.getPosition()
+  tempMk.on('dragend', () => {
+    const pos = tempMk.getPosition()
     pendingPos.value = { lat: pos.getLat(), lng: pos.getLng() }
   })
 
   pendingPos.value = { lat, lng }
-
-  // Pre-fill and open drawer
-  drawerCp.value = null
-  drawerMode.value = 'create'
-  drawerVisible.value = true
-}
-
-function _handleIndoorPick(e) {
-  // Indoor: e.pixel gives the click position in the map container.
-  // We use floorWorldToPixel for forward transform; for inverse we approximate:
-  // pixel (container) -> indoorMarkerLayer -> compute world coords via inverse ratio.
-  // NOTE: LocationMapBase only exposes the forward transform (floorWorldToPixel).
-  // We compute the inverse manually using the same formulas.
-  if (!mapRef.value) return
-
-  const overlay = mapRef.value.getCachedAreas?.()
-    .find(a => a.name === (indoorAreaRef.value?.name || ''))
-
-  const currentFloor = mapRef.value.getCurrentFloor?.()
-  if (!currentFloor) return
-
-  // Use pixel from click event (relative to map container)
-  const mapEl = mapRef.value.getMapContainer?.()
-  if (!mapEl || !e.pixel) return
-
-  const scale = Number(currentFloor.scale) || 0
-  const imgW  = Number(currentFloor.image_width) || 0
-  const imgH  = Number(currentFloor.image_height) || 0
-
-  // We need floorPlanOverlayEl rect. We don't have direct access, but
-  // we can reverse-engineer via floorWorldToPixel(0,0) => gives offsetX/Y in layer coords.
-  const layer = mapRef.value.getMarkerLayer()
-  if (!layer) return
-
-  // Compute origin pixel of overlay in layer coords:
-  // floorWorldToPixel(0,0) = { px: offsetX, py: offsetY }
-  const origin = mapRef.value.floorWorldToPixel(0, 0)
-  // floorWorldToPixel(1,0) = { px: offsetX + rect.width/widthM }
-  const ptX = mapRef.value.floorWorldToPixel(1, 0)
-
-  const overlayWidthPx = (ptX.px - origin.px) * (scale > 0 && imgW > 0 ? imgW / scale : 1)
-  const overlayHeightPxFromX = overlayWidthPx // square approximation if no y known
-  const ptY = mapRef.value.floorWorldToPixel(0, 1)
-  const overlayHeightPx = (ptY.py - origin.py) * (scale > 0 && imgH > 0 ? imgH / scale : 1)
-
-  const widthM  = (scale > 0 && imgW > 0) ? imgW / scale : 100
-  const heightM = (scale > 0 && imgH > 0) ? imgH / scale : 100
-
-  // Click pixel in layer (layer has same top/left as map container, 0-based)
-  const layerRect  = layer.getBoundingClientRect()
-  const clickPixel = e.pixel  // { x, y } relative to map container pixel origin
-
-  // Approximate: layerRect top-left is 0,0 in the layer; overlayRect offset = origin
-  const relX = clickPixel.x - origin.px
-  const relY = clickPixel.y - origin.py
-
-  // Inverse ratio
-  const overlayRect_w = ptX.px !== origin.px
-    ? Math.abs(ptX.px - origin.px) * widthM   // actually = rect.width
-    : 100
-  const overlayRect_h = ptY.py !== origin.py
-    ? Math.abs(ptY.py - origin.py) * heightM
-    : 100
-
-  // world coords
-  const worldX = relX * (widthM / (overlayRect_w || 1))
-  const worldY = relY * (heightM / (overlayRect_h || 1))
-
-  // Place indoor temp marker
-  _removeTempMarker()
-  const layer2 = mapRef.value.getMarkerLayer()
-  if (layer2) {
-    const el = document.createElement('div')
-    el.className = 'pcm-indoor-marker virtual temp'
-    el.innerHTML = `
-      <div class="pcm-pin-glow"></div>
-      <div class="pcm-pin-line"></div>
-      <div class="pcm-pin-cap">+</div>
-      <div class="pcm-pin-name">新巡更点</div>
-    `
-    el.style.left = clickPixel.x + 'px'
-    el.style.top  = clickPixel.y + 'px'
-    el.style.pointerEvents = 'none'
-    layer2.appendChild(el)
-    tempMarker = el
-    tempMarkerIsMap = false
-  }
-
-  const floorName = mapRef.value.getCurrentFloor?.()?.name || ''
-  const floorId   = indoorFloorId.value
-
-  pendingPos.value = {
-    indoor_pos_x: worldX,
-    indoor_pos_y: worldY,
-    floor_id:   floorId,
-    floor_name: floorName,
-  }
-
   drawerCp.value = null
   drawerMode.value = 'create'
   drawerVisible.value = true
 }
 
 function _startCreateFromDevice(dev) {
-  // Pick mode + device click: pre-fill with device info
   _removeTempMarker()
 
   const lng = dev.longitude ?? dev.lng ?? (dev.pos ? dev.pos[0] : null)
@@ -908,17 +667,18 @@ function _startCreateFromDevice(dev) {
       <div class="pcm-pin-cap">B</div>
       <div class="pcm-pin-name">${_esc(dev.name || '')}</div>
     `
-    tempMarker = new window.AMap.Marker({
+    const tempMk = new window.AMap.Marker({
       position: [lng, lat],
       content: el,
       offset: new window.AMap.Pixel(0, 0),
       draggable: true,
       zIndex: 200,
     })
-    mapInst.add(tempMarker)
-    tempMarkerIsMap = true
-    tempMarker.on('dragend', () => {
-      const pos = tempMarker.getPosition()
+    mapInst.add(tempMk)
+    _tempMarker = tempMk
+    _tempMarkerIsMap = true
+    tempMk.on('dragend', () => {
+      const pos = tempMk.getPosition()
       pendingPos.value = { lat: pos.getLat(), lng: pos.getLng() }
     })
     pendingPos.value = { lat, lng }
@@ -938,15 +698,18 @@ function _startCreateFromDevice(dev) {
   drawerVisible.value = true
 }
 
+let _tempMarker      = null
+let _tempMarkerIsMap = false
+
 function _removeTempMarker() {
-  if (!tempMarker) return
-  if (tempMarkerIsMap) {
-    try { mapInst?.remove(tempMarker) } catch (_) {}
+  if (!_tempMarker) return
+  if (_tempMarkerIsMap) {
+    try { mapInst?.remove(_tempMarker) } catch (_) {}
   } else {
-    if (tempMarker.parentNode) tempMarker.parentNode.removeChild(tempMarker)
+    if (_tempMarker.parentNode) _tempMarker.parentNode.removeChild(_tempMarker)
   }
-  tempMarker = null
-  tempMarkerIsMap = false
+  _tempMarker = null
+  _tempMarkerIsMap = false
 }
 
 // ===== pendingPos (live coord update from drag) =====
@@ -971,9 +734,10 @@ async function onDrawerSave(payload) {
     _removeTempMarker()
     exitPickMode()
     await loadCheckpoints()
-    renderOutdoorMarkers()
-    renderAssocDeviceMarkers()
-    if (indoorAreaRef.value) renderIndoorMarkers(indoorFloorId.value)
+    if (!indoorActive.value) {
+      renderOutdoorMarkers()
+      renderAssocDeviceMarkers()
+    }
   } catch (e) {
     console.error('[CMM] save checkpoint', e)
     showToast('保存失败', 'error')
@@ -1006,13 +770,13 @@ function onDeleteFromCard(cp) {
         await patrolApi.checkpoints.remove(cp.id)
         showToast('巡更点已删除')
         await loadCheckpoints()
-        renderOutdoorMarkers()
-        renderAssocDeviceMarkers()
-        if (indoorAreaRef.value) renderIndoorMarkers(indoorFloorId.value)
-        // If it was a device checkpoint, reload assoc markers to make device re-associable
-        if (cp.source_type === 'device') {
-          await loadBeaconDevices()
+        if (!indoorActive.value) {
+          renderOutdoorMarkers()
           renderAssocDeviceMarkers()
+          if (cp.source_type === 'device') {
+            await loadBeaconDevices()
+            renderAssocDeviceMarkers()
+          }
         }
       } catch (e) {
         showToast('删除失败', 'error')
@@ -1034,8 +798,9 @@ function onDisableFromCard(cp) {
         await patrolApi.checkpoints.update(cp.id, { status: nextStatus })
         showToast(`已${verb}`)
         await loadCheckpoints()
-        renderOutdoorMarkers()
-        if (indoorAreaRef.value) renderIndoorMarkers(indoorFloorId.value)
+        if (!indoorActive.value) {
+          renderOutdoorMarkers()
+        }
       } catch (e) {
         showToast(`操作失败`, 'error')
       }
@@ -1072,13 +837,11 @@ function locateCheckpoint(cp) {
   }
 
   // Indoor cp: set selectors to drill into the correct area/floor
-  const area = cachedIndoorAreas.value.find(a => a.name === cp.region)
+  const area = areasData.value.find(a => a.name === cp.region)
   if (!area) return
 
   const areaIdStr = String(area.id)
   if (selectedAreaId.value !== areaIdStr) {
-    // Different area: set area (watch fires → enterIndoor + first floor)
-    // Then floor watcher will handle switching to cp.floor_id via _deepLinkCp
     _deepLinkCp = cp
     selectedAreaId.value = areaIdStr
     return
@@ -1094,7 +857,7 @@ function locateCheckpoint(cp) {
 
 // ===== Lifecycle =====
 onMounted(async () => {
-  await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices()])
+  await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices(), loadAreasData()])
 })
 
 onUnmounted(() => {

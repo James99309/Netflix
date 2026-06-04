@@ -4,6 +4,8 @@
   右侧: LocationMapBase; 点击现有巡更点 toggle 进/出路线.
   室外: AMap.Polyline + AMap.PolyEditor (可重复拖拽节点/中点).
   室内: PatrolFloorPlan overlay + SVG polyline + draggable shaping handles (overlay slot).
+  FIX: LocationMapBase and PatrolFloorPlan are mutually exclusive (v-if).
+  Selectors driven by areasData loaded from /api/areas (not getCachedAreas).
 -->
 <template>
   <PageLayout>
@@ -86,7 +88,9 @@
 
       <!-- RIGHT MAP -->
       <div class="rme-map-wrap">
+        <!-- Outdoor: AMap (only mounted when NOT in indoor mode) -->
         <LocationMapBase
+          v-if="!indoorActive"
           ref="mapRef"
           :project-id="projectId"
           :read-only="false"
@@ -95,20 +99,17 @@
           :area-stroke="false"
           :area-label-min-zoom="15"
           @map:ready="onMapReady"
-          @indoor:enter="onIndoorEnter"
-          @indoor:exit="onIndoorExit"
-          @floor:change="onFloorChange"
           style="position:absolute;inset:0"
         />
 
-        <!-- PatrolFloorPlan indoor overlay (replaces old LocationMapBase indoor marker/SVG layer) -->
+        <!-- Indoor: PatrolFloorPlan (only mounted when indoor floor is selected) -->
         <PatrolFloorPlan
-          v-if="selectedFloorId && selectedAreaObj"
+          v-if="indoorActive"
           ref="pfpRef"
           :floor="selectedFloorObj"
           :markers="indoorRouteMarkers"
           :markers-draggable="false"
-          style="z-index:10"
+          style="position:absolute;inset:0;z-index:1"
           @marker-click="onPfpMarkerClick"
         >
           <!-- overlay slot: SVG polyline + draggable shaping handles -->
@@ -176,7 +177,7 @@
 <script setup>
 import "../../styles/patrol-map.css"
 
-import { ref, reactive, computed, onUnmounted, watch, nextTick } from "vue"
+import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import { useProjectStore } from "../../stores/project"
 
@@ -188,6 +189,7 @@ import NfToast from "../../components/NfToast.vue"
 import LocationMapBase from "../location-map/components/LocationMapBase.vue"
 import PatrolFloorPlan from "../../components/patrol/PatrolFloorPlan.vue"
 import { patrolApi } from "../../api/patrol"
+import { api } from "../../api"
 
 // ===== Router / project =====
 const route  = useRoute()
@@ -215,37 +217,51 @@ const selectedPoints = ref([])
 // outdoor: [[lng,lat],...] | indoor: [[wx,wy],...]
 const polylinePath   = ref([])
 
+// ===== Area/floor data (loaded directly, not from LocationMapBase) =====
+const areasData = ref([])
+
+async function loadAreasData() {
+  try {
+    const pid = projectId.value
+    const data = await api.get('/api/areas?project_id=' + pid)
+    areasData.value = Array.isArray(data) ? data : []
+  } catch (e) {
+    console.error('[RME] loadAreasData', e)
+    areasData.value = []
+  }
+}
+
 // ===== Area/floor selectors =====
 // selectedAreaId: "" = outdoor, else = indoor area.id (stringified)
 const selectedAreaId  = ref("")
 const selectedFloorId = ref("")
 
-// Cached indoor areas from map (populated after map:ready + area load)
-const cachedIndoorAreas = ref([])
-
 // Area selector options: outdoor first, then indoor areas
 const areaSelectOptions = computed(() => [
   { value: "", label: "室外总览" },
-  ...cachedIndoorAreas.value
+  ...areasData.value
     .filter(a => a.floors && a.floors.length)
     .map(a => ({ value: String(a.id), label: a.name })),
 ])
 
 const selectedAreaObj = computed(() =>
-  cachedIndoorAreas.value.find(a => String(a.id) === String(selectedAreaId.value)) || null
+  areasData.value.find(a => String(a.id) === String(selectedAreaId.value)) || null
 )
 
 const floorSelectOptions = computed(() => {
   if (!selectedAreaObj.value) return []
-  return selectedAreaObj.value.floors.map(f => ({ value: String(f.id), label: f.name }))
+  return (selectedAreaObj.value.floors || []).map(f => ({ value: String(f.id), label: f.name }))
 })
 
-// Floor object from areas cache (carries scale/image_width/image_height for PatrolFloorPlan)
+// Floor object from areas cache (carries scale/image_width/image_height/crop_polygon for PatrolFloorPlan)
 const selectedFloorObj = computed(() => {
   if (!selectedAreaObj.value || !selectedFloorId.value) return null
   const floors = selectedAreaObj.value.floors || []
   return floors.find(f => String(f.id) === String(selectedFloorId.value)) || null
 })
+
+// Key computed: indoor is active when a floor is fully selected with a valid floor object
+const indoorActive = computed(() => !!selectedFloorId.value && !!selectedFloorObj.value)
 
 // ===== Indoor PFP markers =====
 // ALL checkpoints on selectedFloorId; those in route -> kind 'in-route' with order
@@ -285,11 +301,9 @@ const indoorPolylinePoints = computed(() => indoorPolylinePath.value)
 const pfpRef = ref(null)
 
 // ===== Map state =====
-const mapRef        = ref(null)
-let   mapInst       = null
-let   mapReady      = false
-const indoorAreaRef = ref(null)
-const indoorFloorId = ref(null)
+const mapRef  = ref(null)
+let   mapInst = null
+let   mapReady = false
 
 // Marker stores (outdoor only)
 const outdoorCpMarkers = new globalThis.Map()  // cpId -> AMap.Marker
@@ -374,7 +388,7 @@ function toggleCheckpoint(cp) {
   } else {
     selectedPoints.value.push({ checkpoint: cp })
   }
-  if (selectedAreaId.value) {
+  if (indoorActive.value) {
     // Indoor: rebuild polyline from updated selectedPoints
     _rebuildIndoorPolylinePath()
   } else {
@@ -386,7 +400,7 @@ function toggleCheckpoint(cp) {
 // ===== Remove from ordered list =====
 function removeFromRoute(idx) {
   selectedPoints.value.splice(idx, 1)
-  if (selectedAreaId.value) {
+  if (indoorActive.value) {
     _rebuildIndoorPolylinePath()
   } else {
     refreshOutdoorMarkerStyles()
@@ -405,7 +419,7 @@ function onDrop(idx) {
   const [moved] = items.splice(dragFromIdx, 1)
   items.splice(idx, 0, moved)
   selectedPoints.value = items
-  if (selectedAreaId.value) {
+  if (indoorActive.value) {
     _rebuildIndoorPolylinePath()
   } else {
     refreshOutdoorMarkerStyles()
@@ -599,6 +613,21 @@ async function onMapReady(inst) {
         }
         refreshOutdoorMarkerStyles()
         _rebuildOutdoorPolyline()
+
+        // EDIT mode: auto-navigate to the route's area/floor via selectors
+        if (_loadedRoute) {
+          const firstPt = allCheckpoints.value.find(
+            cp => (_loadedRoute.points || []).some(p => p.checkpoint_id === cp.id)
+          )
+          const targetName = firstPt?.region || null
+          if (targetName) {
+            const targetArea = areasData.value.find(a => a.name === targetName)
+            if (targetArea) {
+              selectedAreaId.value = String(targetArea.id)
+              // watch(selectedAreaId) fires → auto-select first floor / onIndoorEnter logic
+            }
+          }
+        }
       }
     } catch (e) {
       console.error("[RME] load route", e)
@@ -606,46 +635,31 @@ async function onMapReady(inst) {
   }
 
   mapReady = true
-
-  // Poll getCachedAreas to populate the area selector options
-  let _retries = 0
-  const pollAreas = () => {
-    if (!mapRef.value) return
-    const areas = mapRef.value.getCachedAreas?.() || []
-    if (!areas.length && _retries < 30) {
-      _retries++
-      setTimeout(pollAreas, 100)
-      return
-    }
-    cachedIndoorAreas.value = areas.filter(a => a.floors && a.floors.length)
-
-    // EDIT mode only: auto-enter the route's area via selectors
-    if (_loadedRoute) {
-      const firstPt = allCheckpoints.value.find(
-        cp => (_loadedRoute.points || []).some(p => p.checkpoint_id === cp.id)
-      )
-      const targetName = firstPt?.region || null
-      if (targetName) {
-        const targetArea = areas.find(a => a.name === targetName)
-        if (targetArea) {
-          selectedAreaId.value = String(targetArea.id)
-        }
-      }
-    }
-  }
-  setTimeout(pollAreas, 100)
 }
 
-function onIndoorEnter(area) {
-  indoorAreaRef.value = area
-  const floors = area.floors || []
+// ===== Area selector watcher: drives indoor/outdoor switch =====
+watch(selectedAreaId, async (newAreaId) => {
+  if (!newAreaId) {
+    // Switching to outdoor
+    selectedFloorId.value = ""
+    indoorPolylinePath.value = []
+    // LocationMapBase will remount (indoorActive becomes false)
+    // Re-render outdoor markers on next tick after remount fires @map:ready
+    return
+  }
 
-  // Choose target floor: prefer floor_id from loaded route, or first checkpoint in area
+  // Switching to an indoor area
+  const area = areasData.value.find(a => String(a.id) === String(newAreaId))
+  if (!area) return
+
+  // Choose target floor: prefer floor_id from loaded route, or first checkpoint in area, or first floor
+  const floors = area.floors || []
   let targetFloorId = null
+
   if (_loadedRoute?.floor_id) {
     const fid   = String(_loadedRoute.floor_id)
     const match = floors.find(f => String(f.id) === fid)
-    if (match) targetFloorId = match.id
+    if (match) targetFloorId = String(match.id)
   }
   if (!targetFloorId) {
     const areaCps = allCheckpoints.value.filter(
@@ -654,79 +668,31 @@ function onIndoorEnter(area) {
     if (areaCps.length) {
       const fid   = String(areaCps[0].floor_id)
       const match = floors.find(f => String(f.id) === fid)
-      if (match) targetFloorId = match.id
+      if (match) targetFloorId = String(match.id)
     }
   }
   if (!targetFloorId) {
-    const basis  = floors.find(f => f.is_basis)
-    const asc    = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((a, b) => (a.floor_num||0)-(b.floor_num||0))
-    const def    = basis || asc[0] || floors[0]
-    targetFloorId = def?.id || null
+    const basis = floors.find(f => f.is_basis)
+    const asc   = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((a, b) => (a.floor_num||0)-(b.floor_num||0))
+    const def   = basis || asc[0] || floors[0]
+    targetFloorId = def ? String(def.id) : null
   }
 
-  indoorFloorId.value = targetFloorId
-  if (targetFloorId != null) selectedFloorId.value = String(targetFloorId)
-
-  nextTick(() => {
-    if (targetFloorId && mapRef.value) mapRef.value.switchFloor?.(targetFloorId)
+  if (targetFloorId) {
+    selectedFloorId.value = targetFloorId
+    // indoorActive flips true → PatrolFloorPlan mounts, LocationMapBase unmounts
     nextTick(() => _rebuildIndoorPolylinePath())
-  })
-}
-
-function onIndoorExit() {
-  indoorAreaRef.value = null
-  indoorFloorId.value = null
-  indoorPolylinePath.value = []
-  nextTick(() => { renderOutdoorMarkers(); _rebuildOutdoorPolyline() })
-}
-
-function onFloorChange(floorId) {
-  indoorFloorId.value = floorId
-  indoorPolylinePath.value = []
-  nextTick(() => _rebuildIndoorPolylinePath())
-}
-
-// ===== Area selector watcher: drives indoor enter/exit =====
-watch(selectedAreaId, async (newAreaId) => {
-  if (!mapReady) return
-
-  if (!newAreaId) {
-    // Switching to outdoor
-    selectedFloorId.value = ""
-    if (indoorAreaRef.value && mapRef.value) {
-      mapRef.value.exitIndoor?.()
-    }
-    nextTick(() => {
-      renderOutdoorMarkers()
-      _rebuildOutdoorPolyline()
-    })
-    return
   }
-
-  // Switching to an indoor area
-  const area = cachedIndoorAreas.value.find(a => String(a.id) === String(newAreaId))
-  if (!area || !mapRef.value) return
-
-  mapRef.value.enterIndoor(area)
-  // onIndoorEnter will set selectedFloorId
 })
 
 // ===== Floor selector watcher: handles manual floor switch from selector =====
 watch(selectedFloorId, (newFloorId) => {
-  if (!mapReady || !newFloorId) return
-  if (!indoorAreaRef.value) return  // not yet in indoor mode
-
-  const curFloor = indoorFloorId.value
-  if (String(newFloorId) !== String(curFloor)) {
-    nextTick(() => {
-      mapRef.value?.switchFloor?.(newFloorId)
-      nextTick(() => {
-        indoorFloorId.value = newFloorId
-        indoorPolylinePath.value = []
-        _rebuildIndoorPolylinePath()
-      })
-    })
-  }
+  if (!newFloorId) return
+  // Rebuild indoor polyline for new floor
+  nextTick(() => {
+    indoorPolylinePath.value = []
+    _rebuildIndoorPolylinePath()
+  })
 })
 
 // ===== Save =====
@@ -768,6 +734,11 @@ async function saveRoute() {
     showToast("保存失败", "error")
   }
 }
+
+// ===== Lifecycle =====
+onMounted(async () => {
+  await loadAreasData()
+})
 
 // ===== Cleanup =====
 onUnmounted(() => {
