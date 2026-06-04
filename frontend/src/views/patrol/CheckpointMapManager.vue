@@ -34,7 +34,7 @@
         <!-- header: 标题 + 计数 -->
         <header class="cmm-list-header">
           <span class="cmm-list-title">巡更点</span>
-          <span class="cmm-list-counter">{{ filteredCheckpoints.length }} 项</span>
+          <span class="cmm-list-counter">{{ listRows.length }} 项</span>
         </header>
 
         <!-- search bar -->
@@ -61,36 +61,60 @@
         <!-- list body -->
         <div class="cmm-list-body">
           <div v-if="listLoading" class="cmm-list-empty">加载中…</div>
-          <div v-else-if="!filteredCheckpoints.length" class="cmm-list-empty">
-            <template v-if="!selectedAreaId">该范围暂无室外巡更点，选择区域楼层查看室内点位</template>
+          <div v-else-if="!listRows.length" class="cmm-list-empty">
+            <template v-if="!selectedAreaId">该范围暂无点位，选择区域楼层查看室内点位</template>
             <template v-else>暂无巡更点</template>
           </div>
           <div
-            v-for="cp in filteredCheckpoints"
-            :key="cp.id"
+            v-for="row in listRows"
+            :key="row._rowKind === 'checkpoint' ? row.id : ('dev_' + row._devObj.id)"
             class="cmm-row"
-            :class="{ 'is-active': highlightCpId === cp.id, 'is-disabled': cp.status === 'disabled' }"
-            @click="locateCheckpoint(cp)"
+            :class="{
+              'is-active': row._rowKind === 'checkpoint'
+                ? highlightCpId === row.id
+                : highlightDevId === row._devObj.id,
+              'is-disabled': row._rowKind === 'checkpoint' && row.status === 'disabled'
+            }"
+            @click="row._rowKind === 'checkpoint' ? locateCheckpoint(row) : locateDevice(row._devObj)"
           >
-            <!-- 左侧指示条 (active 时青色) -->
+            <!-- 左侧指示条 -->
             <div class="cmm-row-track-ind"></div>
 
-            <!-- 圆形色点头像 -->
-            <div class="cmm-row-avatar" :class="cp.source_type === 'device' ? 'avatar-device' : 'avatar-virtual'">
-              <span>{{ cp.source_type === 'device' ? 'B' : 'V' }}</span>
+            <!-- checkpoint 行: 青/紫色点头像 -->
+            <div v-if="row._rowKind === 'checkpoint'"
+                 class="cmm-row-avatar"
+                 :class="row.source_type === 'device' ? 'avatar-device' : 'avatar-virtual'">
+              <span>{{ row.source_type === 'device' ? 'B' : 'V' }}</span>
+            </div>
+            <!-- device 行: 琥珀色点头像 -->
+            <div v-else class="cmm-row-avatar avatar-unassoc">
+              <span>B</span>
             </div>
 
             <!-- 主体两行 -->
             <div class="cmm-row-main">
-              <div class="cmm-row-line1">
-                <span class="cmm-row-name">{{ cp.name }}</span>
-                <span class="cmm-row-status-chip" :class="cp.status === 'enabled' ? 'chip-enabled' : 'chip-disabled'">
-                  {{ cp.status === 'enabled' ? '启用' : '停用' }}
-                </span>
+              <!-- checkpoint 行内容 -->
+              <div v-if="row._rowKind === 'checkpoint'">
+                <div class="cmm-row-line1">
+                  <span class="cmm-row-name">{{ row.name }}</span>
+                  <span class="cmm-row-status-chip" :class="row.status === 'enabled' ? 'chip-enabled' : 'chip-disabled'">
+                    {{ row.status === 'enabled' ? '启用' : '停用' }}
+                  </span>
+                </div>
+                <div class="cmm-row-line2">
+                  <span v-if="row.code" class="cmm-row-code">#{{ row.code }}</span>
+                  <span class="cmm-row-routes">已关联 {{ routeCountFor(row.id) }} 条路线</span>
+                </div>
               </div>
-              <div class="cmm-row-line2">
-                <span v-if="cp.code" class="cmm-row-code">#{{ cp.code }}</span>
-                <span class="cmm-row-routes">已关联 {{ routeCountFor(cp.id) }} 条路线</span>
+              <!-- device 行内容 -->
+              <div v-else>
+                <div class="cmm-row-line1">
+                  <span class="cmm-row-name">{{ row._devObj.name }}</span>
+                  <span class="cmm-row-status-chip chip-unassoc">未关联</span>
+                </div>
+                <div class="cmm-row-line2">
+                  <span class="cmm-row-routes" style="color:#94a3b8">蓝牙设备</span>
+                </div>
               </div>
             </div>
 
@@ -226,6 +250,7 @@ const allCheckpoints = ref([])
 const allRoutes      = ref([])
 const beaconDevices       = ref([])    // refData.beaconDevices() -- indoor
 const outdoorBeaconDevices = ref([])    // refData.outdoorBeacons() -- outdoor
+const landmarkData        = ref([])    // [{ id, name, outdoor_pos:[lng,lat], icon_asset }]
 const listLoading    = ref(false)
 
 async function loadCheckpoints() {
@@ -248,6 +273,14 @@ async function loadBeaconDevices() {
 async function loadOutdoorBeacons() {
   try { outdoorBeaconDevices.value = await refData.outdoorBeacons(projectId.value) }
   catch (e) { console.error('[CMM] loadOutdoorBeacons', e) }
+}
+
+async function loadLandmarks() {
+  if (!projectId.value) return
+  try {
+    const r = await api.get(`/api/projects/${projectId.value}/outdoor-building-markers`)
+    landmarkData.value = Array.isArray(r) ? r : (r.items || [])
+  } catch (e) { console.error('[CMM] loadLandmarks failed', e) }
 }
 
 function routeCountFor(cpId) {
@@ -304,7 +337,8 @@ const selectedFloorObj = computed(() => {
 const indoorActive = computed(() => !!selectedFloorId.value && !!selectedFloorObj.value)
 
 // ===== Highlight state (#4a: list click → pulse marker, no card) =====
-const highlightCpId = ref(null)
+const highlightCpId  = ref(null)
+const highlightDevId = ref(null)
 let _highlightTimer = null
 
 function setHighlight(id) {
@@ -484,6 +518,31 @@ const filteredCheckpoints = computed(() => {
   return list
 })
 
+// listRows: checkpoint rows + unassigned device rows for current view
+const listRows = computed(() => {
+  const kw = searchKw.value.trim().toLowerCase()
+  const cpRows = filteredCheckpoints.value.map(cp => ({ ...cp, _rowKind: 'checkpoint' }))
+
+  const usedDevIds = new globalThis.Set(
+    allCheckpoints.value.filter(cx => cx.source_type === 'device').map(cx => String(cx.device_id))
+  )
+  let devSource = []
+  if (!selectedAreaId.value) {
+    devSource = outdoorBeaconDevices.value.filter(d => !usedDevIds.has(String(d.id)))
+  } else if (selectedFloorId.value) {
+    const fStr = String(selectedFloorId.value)
+    devSource = beaconDevices.value.filter(d =>
+      !usedDevIds.has(String(d.id)) && String(d.floor_id) === fStr
+    )
+  }
+  const devRows = (kw
+    ? devSource.filter(d => (d.name || '').toLowerCase().includes(kw))
+    : devSource
+  ).map(d => ({ _rowKind: 'device', _devObj: d }))
+
+  return [...cpRows, ...devRows]
+})
+
 // ===== Map =====
 const mapRef = ref(null)
 let mapInst  = null
@@ -498,6 +557,46 @@ const outdoorCpMarkers = new globalThis.Map()
 const assocDevMarkers  = new globalThis.Map()
 
 let mapClickHandler  = null
+
+// Outdoor landmark markers array
+const landmarkMarkers = []
+
+// Static icon HTML helper (mirrors RealtimePositioning._staticIconHtml)
+function _staticIconHtml(iconAsset, size, fallback) {
+  const px = Math.round(size * 0.72)
+  if (iconAsset) {
+    const url = iconAsset.file_url || ''
+    if (iconAsset.file_format === 'emoji' || url.startsWith('emoji:')) {
+      const ch = url.startsWith('emoji:') ? url.slice(6) : url
+      return `<span style="font-size:${px}px;line-height:1">${ch}</span>`
+    }
+    if (url) return `<img src="${url}" width="${px}" height="${px}" style="display:block" alt="" />`
+  }
+  return `<span style="font-size:${px}px;line-height:1">${fallback}</span>`
+}
+
+function renderLandmarkMarkers() {
+  if (!mapInst) return
+  for (const mk of landmarkMarkers) { try { mapInst.remove(mk) } catch (_) {} }
+  landmarkMarkers.length = 0
+
+  for (const bm of landmarkData.value) {
+    const pos = bm.outdoor_pos
+    if (!Array.isArray(pos) || pos[0] == null || pos[1] == null) continue
+    const el = document.createElement('div')
+    el.className = 'rt-static rt-static--landmark'
+    el.title = bm.name || '标识物'
+    el.innerHTML = _staticIconHtml(bm.icon_asset, 26, '🏷️')
+    const mk = new window.AMap.Marker({
+      position: [pos[0], pos[1]],
+      content: el,
+      offset: new window.AMap.Pixel(-13, -13),
+      zIndex: 60,
+    })
+    mapInst.add(mk)
+    landmarkMarkers.push(mk)
+  }
+}
 
 // ===== Selected / detail card =====
 const selectedCpId     = ref(null)
@@ -689,6 +788,10 @@ async function onMapReady(inst) {
   // outdoorBeaconDevices may still be loading; re-render happens in onMounted after all loads
   if (outdoorBeaconDevices.value.length) renderAssocDeviceMarkers()
   _installMapClickHandler()
+
+  // Load and render outdoor landmarks
+  await loadLandmarks()
+  renderLandmarkMarkers()
 
   // Handle ?edit=<id> deep-link after areasData is available
   const editId = route.query.edit
@@ -1020,9 +1123,34 @@ function locateCheckpoint(cp) {
   }
 }
 
+// ===== Locate unassigned device from list =====
+function locateDevice(dev) {
+  if (_highlightTimer) clearTimeout(_highlightTimer)
+  highlightDevId.value = dev.id
+  _highlightTimer = setTimeout(() => { highlightDevId.value = null }, 3000)
+
+  if (!indoorActive.value) {
+    const lng = dev.longitude ?? dev.lng ?? (dev.pos ? dev.pos[0] : null)
+    const lat = dev.latitude  ?? dev.lat ?? (dev.pos ? dev.pos[1] : null)
+    if (lng != null && lat != null && mapInst) mapInst.setCenter([lng, lat])
+    const mk = assocDevMarkers.get(dev.id)
+    if (mk) {
+      const el = mk.getContent?.()
+      if (el && el.classList) {
+        el.classList.add('selected')
+        setTimeout(() => el.classList.remove('selected'), 3000)
+      }
+    }
+    _openOutdoorDeviceCard(dev)
+  } else {
+    const marker = indoorPfpMarkers.value.find(m => m._devId === dev.id)
+    if (marker) onPfpMarkerClick(marker.id)
+  }
+}
+
 // ===== Lifecycle =====
 onMounted(async () => {
-  await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices(), loadAreasData(), loadOutdoorBeacons()])
+  await Promise.all([loadCheckpoints(), loadRoutes(), loadBeaconDevices(), loadAreasData(), loadOutdoorBeacons(), loadLandmarks()])
   // After all data loaded, re-render outdoor assoc markers if map is ready
   if (mapReady && !indoorActive.value) renderAssocDeviceMarkers()
 })
@@ -1033,6 +1161,8 @@ onUnmounted(() => {
   }
   _removeTempMarker()
   if (_highlightTimer) clearTimeout(_highlightTimer)
+  for (const mk of landmarkMarkers) { try { mapInst?.remove(mk) } catch (_) {} }
+  landmarkMarkers.length = 0
 })
 </script>
 
@@ -1266,6 +1396,14 @@ onUnmounted(() => {
 .cmm-row-avatar.avatar-virtual {
   background: #8b5cf6;
   border: 2px solid rgba(139,92,246,0.4);
+}
+.cmm-row-avatar.avatar-unassoc {
+  background: #d97706;
+  border: 2px solid rgba(217,119,6,0.4);
+}
+.chip-unassoc {
+  background: rgba(148,163,184,0.10);
+  color: #64748b;
 }
 
 /* 主体两行 (仿 .plp-row-main) */

@@ -5,7 +5,7 @@ import { seed } from './seed'
 const NS = 'nf_patrol_'
 const COLLECTIONS = ['checkpoints', 'routes', 'plans', 'tasks', 'records', 'exceptions']
 const SETTINGS_KEY = NS + 'settings'
-const SEEDED_FLAG = NS + 'seeded_v2'
+const SEEDED_FLAG = NS + 'seeded_v3'
 
 function read(name) {
   try { return JSON.parse(localStorage.getItem(NS + name) || '[]') }
