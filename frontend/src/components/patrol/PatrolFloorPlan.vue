@@ -258,9 +258,10 @@ function onMarkerClick(m) {
 function onMarkerPointerDown(m, e) {
   emit('marker-pointerdown', m.id)
 
-  // Only drag non-assoc markers; skip entirely when markersDraggable=false
+  // Only drag non-assoc markers; skip entirely when markersDraggable=false or per-marker draggable===false
   if (m.kind === 'assoc') return
   if (!props.markersDraggable) return
+  if (m.draggable === false) return
 
   let dragging = false
   const startX = e.clientX

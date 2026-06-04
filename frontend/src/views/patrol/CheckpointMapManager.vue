@@ -148,10 +148,13 @@
       :visible="detailCardVisible"
       :checkpoint="detailCardCp"
       :anchor-style="detailCardStyle"
+      :mode="detailCardMode"
+      :device="detailCardDevice"
       @close="closeDetailCard"
       @edit="onEditFromCard"
       @delete="onDeleteFromCard"
       @disable="onDisableFromCard"
+      @associate="onAssociateDevice"
     />
 
     <!-- ===== EDIT DRAWER ===== -->
@@ -338,7 +341,8 @@ const indoorPfpMarkers = computed(() => {
       String(pendingPos.value.floor_id) === fStr && pendingPos.value.indoor_pos_x != null) {
     result.push({ id: '__pending__', x: pendingPos.value.indoor_pos_x,
       y: pendingPos.value.indoor_pos_y, kind: 'temp',
-      label: '新巡更点', order: null, selected: false, disabled: false })
+      label: '新巡更点', order: null, selected: false, disabled: false,
+      draggable: pendingPos.value.source_type !== 'device' })
   }
   return result
 })
@@ -347,21 +351,26 @@ function onPfpFloorClick({ x, y }) {
   if (!pickMode.value || drawerVisible.value) return
   const floorId = selectedFloorId.value
   const floorName = (selectedFloorObj.value && selectedFloorObj.value.name) || ''
-  pendingPos.value = { indoor_pos_x: x, indoor_pos_y: y, floor_id: floorId, floor_name: floorName, point_type: 'indoor' }
+  pendingPos.value = { indoor_pos_x: x, indoor_pos_y: y, floor_id: floorId, floor_name: floorName, point_type: 'indoor', source_type: 'virtual' }
   drawerCp.value = null; drawerMode.value = 'create'; drawerVisible.value = true
 }
 
 function onPfpMarkerClick(id) {
-  // assoc_ prefix: pre-fill new checkpoint drawer with device (only in pick mode)
+  // assoc_ prefix: show device info card at device position
   if (typeof id === 'string' && id.startsWith('assoc_')) {
     const marker = indoorPfpMarkers.value.find(m => m.id === id)
     if (!marker) return
     const dev = marker._devObj; if (!dev) return
-    const floorId = selectedFloorId.value
-    const floorName = (selectedFloorObj.value && selectedFloorObj.value.name) || ''
-    pendingPos.value = { indoor_pos_x: dev.indoor_pos_x, indoor_pos_y: dev.indoor_pos_y, floor_id: floorId, floor_name: floorName, point_type: 'indoor' }
-    drawerCp.value = { source_type: 'device', device_id: dev.id, beacon_uuid: dev.beacon_uuid || '', name: dev.name || '', point_type: 'indoor', map_type: 'indoor', floor_id: floorId, floor_name: floorName, indoor_pos_x: dev.indoor_pos_x, indoor_pos_y: dev.indoor_pos_y }
-    drawerMode.value = 'create'; drawerVisible.value = true
+    // Position card above device marker
+    const pt = pfpRef.value?.worldToClient(dev.indoor_pos_x, dev.indoor_pos_y)
+    detailCardStyle.value = pt
+      ? { position: 'fixed', left: pt.clientX + 'px', top: (pt.clientY - 12) + 'px', transform: 'translate(-50%, -100%)' }
+      : { position: 'fixed', left: '50%', top: '30%', transform: 'translate(-50%,-50%)' }
+    detailCardMode.value = 'device'
+    detailCardDevice.value = dev
+    detailCardCp.value = null
+    selectedCpId.value = null
+    detailCardVisible.value = true
     return
   }
 
@@ -381,6 +390,37 @@ function onPfpMarkerClick(id) {
 }
 
 function onPfpMarkerPointerDown(_id) {}
+
+// Called when user clicks 新增为巡更点 on the device info card
+function onAssociateDevice() {
+  const dev = detailCardDevice.value
+  if (!dev) return
+  closeDetailCard()
+  const floorId = selectedFloorId.value
+  const floorName = (selectedFloorObj.value && selectedFloorObj.value.name) || ''
+  pendingPos.value = {
+    indoor_pos_x: dev.indoor_pos_x,
+    indoor_pos_y: dev.indoor_pos_y,
+    floor_id: floorId,
+    floor_name: floorName,
+    point_type: 'indoor',
+    source_type: 'device',
+  }
+  drawerCp.value = {
+    source_type: 'device',
+    device_id: dev.id,
+    beacon_uuid: dev.beacon_uuid || '',
+    name: dev.name || '',
+    point_type: 'indoor',
+    map_type: 'indoor',
+    floor_id: floorId,
+    floor_name: floorName,
+    indoor_pos_x: dev.indoor_pos_x,
+    indoor_pos_y: dev.indoor_pos_y,
+  }
+  drawerMode.value = 'create'
+  drawerVisible.value = true
+}
 function onPfpMarkerDrag({ id, x, y }) {
   if (id === '__pending__' && pendingPos.value)
     pendingPos.value = Object.assign({}, pendingPos.value, { indoor_pos_x: x, indoor_pos_y: y })
@@ -433,16 +473,22 @@ const selectedCpId     = ref(null)
 const detailCardVisible = ref(false)
 const detailCardCp      = ref(null)
 const detailCardStyle   = ref({})
+const detailCardMode    = ref('checkpoint')  // 'checkpoint' | 'device'
+const detailCardDevice  = ref(null)
 
 function openDetailCard(cp) {
   detailCardCp.value = cp
   selectedCpId.value = cp.id
+  detailCardMode.value = 'checkpoint'
+  detailCardDevice.value = null
   detailCardVisible.value = true
 }
 
 function closeDetailCard() {
   detailCardVisible.value = false
   detailCardCp.value = null
+  detailCardMode.value = 'checkpoint'
+  detailCardDevice.value = null
   selectedCpId.value = null
   _refreshMarkerSelected()
 }
