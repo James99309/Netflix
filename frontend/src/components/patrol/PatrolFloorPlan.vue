@@ -37,7 +37,7 @@
       <img
            :src="`/api/floors/${floor.id}/image`"
            class="pfp-img"
-           :style="imgStyle"
+           :style="cropPath ? { ...(imgStyle || {}), clipPath: cropPath, WebkitClipPath: cropPath } : imgStyle"
            draggable="false"
            @load="onImgLoad"
            @error="onImgError"
@@ -145,6 +145,19 @@ const imgStyle = computed(() => {
     return { width: imgW.value + 'px', height: imgH.value + 'px' }
   }
   return {}
+})
+
+// ───────── crop path (clips CAD sheet to building outline) ─────────
+const cropPath = computed(() => {
+  const f = props.floor
+  if (!f?.crop_polygon || !Array.isArray(f.crop_polygon) || f.crop_polygon.length < 3) return null
+  if (!f.image_width || !f.image_height) return null
+  const pts = f.crop_polygon.map(p => {
+    const x = Array.isArray(p) ? p[0] : (p?.x ?? 0)
+    const y = Array.isArray(p) ? p[1] : (p?.y ?? 0)
+    return `${(x / f.image_width * 100).toFixed(3)}% ${(y / f.image_height * 100).toFixed(3)}%`
+  })
+  return `polygon(${pts.join(', ')})`
 })
 
 // ───────── marker positioning ─────────
@@ -342,7 +355,10 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  background: linear-gradient(135deg, #0d1424 0%, #0a0f1e 100%);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.025), rgba(255, 255, 255, 0.005));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(15, 23, 42, 0.05);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -370,7 +386,7 @@ onUnmounted(() => {
   object-fit: contain;
   user-select: none;
   pointer-events: none;
-  filter: drop-shadow(0 4px 16px rgba(0,0,0,0.5));
+  /* no filter: show CAD drawing as-is (dark lines on light) */
 }
 
 /* ── Markers layer ── */
