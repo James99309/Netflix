@@ -168,14 +168,13 @@ function markerStyle(m) {
   return {
     left: px + 'px',
     top:  py + 'px',
-    transform: `scale(${markerInvScale.value})`,
-    transformOrigin: 'center bottom',
   }
 }
 
 // ───────── wheel zoom (rAF throttled) ─────────
 let _pendingDelta = 0
 let _rafScheduled = false
+let _zoomIdleTimer = null
 function _flushZoom() {
   _rafScheduled = false
   if (_pendingDelta === 0) return
@@ -184,6 +183,9 @@ function _flushZoom() {
 }
 function onWheel(e) {
   e.preventDefault()
+  isInteracting.value = true
+  if (_zoomIdleTimer) clearTimeout(_zoomIdleTimer)
+  _zoomIdleTimer = setTimeout(() => { isInteracting.value = false }, 180)
   _pendingDelta += e.deltaY > 0 ? -0.1 : 0.1
   if (!_rafScheduled) {
     _rafScheduled = true
@@ -346,6 +348,7 @@ onUnmounted(() => {
   if (_wheelTarget) _wheelTarget.removeEventListener('wheel', onWheel)
   document.removeEventListener('mousemove', onDocMouseMove)
   document.removeEventListener('mouseup',   onDocMouseUp)
+  if (_zoomIdleTimer) clearTimeout(_zoomIdleTimer)
 })
 </script>
 
@@ -373,6 +376,7 @@ onUnmounted(() => {
   display: inline-block;
   transform-origin: center center;
   transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  will-change: transform;
 }
 .pfp-board.interacting { transition: none; }
 
@@ -402,6 +406,7 @@ onUnmounted(() => {
   overflow: visible;
   pointer-events: auto;
   cursor: pointer;
+  transform: scale(var(--inv-zoom, 1));
   transform-origin: center bottom;
 }
 .pfp-mk.disabled { opacity: 0.55; }
@@ -497,7 +502,7 @@ onUnmounted(() => {
 }
 
 /* ── Assoc device: dot style ── */
-.pfp-mk.assoc { --pfp-color: #f59e0b; transform-origin: center center; }
+.pfp-mk.assoc { --pfp-color: #f59e0b; transform-origin: center center; transform: scale(var(--inv-zoom, 1)); }
 .pfp-mk-dot-inner {
   position: absolute;
   left: 0; top: 0;
