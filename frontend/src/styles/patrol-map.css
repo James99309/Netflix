@@ -1,0 +1,226 @@
+/*
+ * patrol-map.css — 巡更点地图页面的全局 DOM 样式.
+ * 由 CheckpointMapManager.vue 顶层 import, 作用于 JS createElement 创建的地图标记 / 浮卡.
+ * 不使用 scoped, 因为 AMap.Marker.content 和 indoor marker layer 的 DOM 不受 scoped 命中.
+ */
+
+/* ================================================================
+   巡更点标记 (.pcm-marker)
+   - 零宽高锚点 (与 rt-marker--pin 一致, AMap offset 0,0 → 锚在 GPS 点)
+   - 子元素绝对定位, overflow: visible
+   ================================================================ */
+.pcm-marker {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  cursor: pointer;
+  --pcm-color: #06b6d4;  /* device: cyan */
+}
+
+/* 设备信标来源 — cyan */
+.pcm-marker.device {
+  --pcm-color: #06b6d4;
+}
+
+/* 虚拟点位 — violet */
+.pcm-marker.virtual {
+  --pcm-color: #8b5cf6;
+}
+
+/* 可关联的空闲设备 (assoc-device) — amber */
+.pcm-marker.assoc-device {
+  --pcm-color: #f59e0b;
+  cursor: pointer;
+}
+
+/* 临时拖拽标记 — sky-blue 半透明 */
+.pcm-marker.temp {
+  --pcm-color: #38bdf8;
+  opacity: 0.75;
+}
+
+/* 选中高亮 */
+.pcm-marker.selected .pcm-pin-cap {
+  box-shadow: 0 6px 20px rgba(8,15,40,0.18), 0 0 20px var(--pcm-color), 0 0 0 3px var(--pcm-color);
+}
+
+/* ---- 光晕 ---- */
+.pcm-pin-glow {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 14px;
+  height: 7px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--pcm-color) 0%, transparent 70%);
+  animation: pcm-glow-pulse 1.8s ease-in-out infinite;
+  z-index: 1;
+  pointer-events: none;
+}
+@keyframes pcm-glow-pulse {
+  0%, 100% { transform: translateX(-50%) scale(1);   opacity: 0.9; }
+  50%      { transform: translateX(-50%) scale(1.5); opacity: 0.4; }
+}
+
+/* ---- 垂线 ---- */
+.pcm-pin-line {
+  position: absolute;
+  left: 0;
+  bottom: 6px;
+  width: 1.5px;
+  height: 16px;
+  transform: translateX(-50%);
+  background: linear-gradient(to bottom, var(--pcm-color) 0%, var(--pcm-color) 70%, transparent 100%);
+  border-radius: 1px;
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* ---- 帽子 ---- */
+.pcm-pin-cap {
+  position: absolute;
+  left: 0;
+  bottom: 22px;
+  width: 32px;
+  height: 32px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.94);
+  border: 2px solid var(--pcm-color);
+  border-radius: 8px;
+  box-shadow: 0 6px 16px rgba(8,15,40,0.12), 0 0 14px var(--pcm-color);
+  color: var(--pcm-color);
+  font-size: 13px;
+  font-weight: 700;
+  z-index: 3;
+}
+
+/* ---- 名称标签 ---- */
+.pcm-pin-name {
+  position: absolute;
+  left: 0;
+  bottom: 58px;
+  transform: translateX(-50%);
+  font-size: 10px;
+  line-height: 1.4;
+  color: #1e293b;
+  background: rgba(255, 255, 255, 0.92);
+  padding: 0 5px;
+  border-radius: 6px;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(8,15,40,0.18);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 4;
+  pointer-events: none;
+}
+
+/* ---- assoc-device: 小圆点样式, 不用大头钉 ---- */
+.pcm-marker.assoc-device .pcm-dev-dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  border: 2px solid var(--pcm-color);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  color: var(--pcm-color);
+  font-weight: 700;
+}
+.pcm-marker.assoc-device .pcm-dev-name {
+  position: absolute;
+  left: 0;
+  top: -4px;
+  transform: translate(-50%, -100%);
+  font-size: 10px;
+  white-space: nowrap;
+  background: rgba(15, 20, 36, 0.88);
+  color: #e5e7eb;
+  padding: 2px 6px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* ---- indoor variant: 使用绝对像素定位在 marker-layer ---- */
+.pcm-indoor-marker {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  cursor: pointer;
+  --pcm-color: #06b6d4;
+  pointer-events: auto;
+}
+.pcm-indoor-marker.device  { --pcm-color: #06b6d4; }
+.pcm-indoor-marker.virtual { --pcm-color: #8b5cf6; }
+.pcm-indoor-marker.temp    { --pcm-color: #38bdf8; opacity: 0.75; }
+.pcm-indoor-marker.selected .pcm-pin-cap {
+  box-shadow: 0 0 0 3px var(--pcm-color), 0 6px 20px rgba(8,15,40,0.18);
+}
+
+/* ================================================================
+   停用状态: 灰色
+   ================================================================ */
+.pcm-marker.disabled,
+.pcm-indoor-marker.disabled {
+  --pcm-color: #94a3b8;
+  opacity: 0.6;
+}
+
+/* ================================================================
+   详情浮卡 (.pcm-detail-card)
+   绝对/固定定位由父组件的 anchorStyle 提供
+   ================================================================ */
+.pcm-detail-card {
+  position: fixed;
+  z-index: 1000;
+  min-width: 200px;
+  max-width: 260px;
+  background: rgba(15, 22, 40, 0.96);
+  border: 1px solid rgba(6,182,212,0.25);
+  border-radius: 10px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+  color: #e5e7eb;
+  font-size: 13px;
+  padding: 12px 14px 10px;
+  pointer-events: auto;
+}
+
+/* ================================================================
+   新增模式提示横幅 (.pcm-pick-hint)
+   ================================================================ */
+.pcm-pick-hint {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 18px;
+  background: rgba(6,182,212,0.92);
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 20px;
+  box-shadow: 0 4px 16px rgba(6,182,212,0.4);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 20;
+  animation: pcm-hint-in 0.25s ease;
+}
+@keyframes pcm-hint-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-8px); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
