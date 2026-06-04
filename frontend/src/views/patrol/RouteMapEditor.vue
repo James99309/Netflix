@@ -3,7 +3,7 @@
   左侧: 路线名称 + 区域/楼层切换 + 已选点位有序列表 (拖排/删除).
   右侧: LocationMapBase; 点击现有巡更点 toggle 进/出路线.
   室外: AMap.Polyline + AMap.PolyEditor (可重复拖拽节点/中点).
-  室内: SVG overlay polyline + 手动 draggable handles (节点+中点 — 可重复拖拽).
+  室内: PatrolFloorPlan overlay + SVG polyline + draggable shaping handles (overlay slot).
 -->
 <template>
   <PageLayout>
@@ -100,6 +100,67 @@
           @floor:change="onFloorChange"
           style="position:absolute;inset:0"
         />
+
+        <!-- PatrolFloorPlan indoor overlay (replaces old LocationMapBase indoor marker/SVG layer) -->
+        <PatrolFloorPlan
+          v-if="selectedFloorId && selectedAreaObj"
+          ref="pfpRef"
+          :floor="selectedFloorObj"
+          :markers="indoorRouteMarkers"
+          :markers-draggable="false"
+          style="z-index:10"
+          @marker-click="onPfpMarkerClick"
+        >
+          <!-- overlay slot: SVG polyline + draggable shaping handles -->
+          <template v-if="selectedFloorObj" #overlay="{ scale, zoom }">
+            <svg
+              v-if="indoorPolylinePoints.length >= 2"
+              :width="selectedFloorObj.image_width"
+              :height="selectedFloorObj.image_height"
+              style="position:absolute;inset:0;overflow:visible;pointer-events:none"
+            >
+              <!-- polyline through all path points (checkpoint anchors + shaping waypoints) -->
+              <polyline
+                :points="indoorPolylinePoints.map(p => (p.wx * scale) + ',' + (p.wy * scale)).join(' ')"
+                fill="none"
+                stroke="#06b6d4"
+                stroke-width="2.5"
+                stroke-opacity="0.85"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-dasharray="6,3"
+              />
+              <!-- vertex handles for shaping waypoints (draggable) -->
+              <template v-for="(pt, i) in indoorPolylinePoints" :key="'v'+i">
+                <circle
+                  v-if="pt.isShaping"
+                  :cx="pt.wx * scale"
+                  :cy="pt.wy * scale"
+                  :r="7 / zoom"
+                  fill="#06b6d4"
+                  stroke="#fff"
+                  :stroke-width="1.5 / zoom"
+                  style="cursor:grab;pointer-events:all"
+                  @mousedown.prevent.stop="onHandleMouseDown($event, i, false, scale)"
+                />
+              </template>
+              <!-- midpoint handles between consecutive points (insert shaping waypoint on drag) -->
+              <template v-for="(pt, i) in indoorPolylinePoints" :key="'m'+i">
+                <circle
+                  v-if="i < indoorPolylinePoints.length - 1"
+                  :cx="((indoorPolylinePoints[i].wx + indoorPolylinePoints[i+1].wx) / 2) * scale"
+                  :cy="((indoorPolylinePoints[i].wy + indoorPolylinePoints[i+1].wy) / 2) * scale"
+                  :r="5 / zoom"
+                  fill="#1e40af"
+                  stroke="#fff"
+                  :stroke-width="1.5 / zoom"
+                  style="cursor:crosshair;pointer-events:all"
+                  @mousedown.prevent.stop="onHandleMouseDown($event, i, true, scale)"
+                />
+              </template>
+            </svg>
+          </template>
+        </PatrolFloorPlan>
       </div>
     </div>
 
@@ -125,6 +186,7 @@ import NfSelect from "../../components/NfSelect.vue"
 import NfToast from "../../components/NfToast.vue"
 
 import LocationMapBase from "../location-map/components/LocationMapBase.vue"
+import PatrolFloorPlan from "../../components/patrol/PatrolFloorPlan.vue"
 import { patrolApi } from "../../api/patrol"
 
 // ===== Router / project =====
@@ -154,14 +216,14 @@ const selectedPoints = ref([])
 const polylinePath   = ref([])
 
 // ===== Area/floor selectors =====
-// selectedAreaId: "" = 室外总览, else = indoor area.id (stringified)
+// selectedAreaId: "" = outdoor, else = indoor area.id (stringified)
 const selectedAreaId  = ref("")
 const selectedFloorId = ref("")
 
 // Cached indoor areas from map (populated after map:ready + area load)
 const cachedIndoorAreas = ref([])
 
-// Area selector options: 室外总览 first, then indoor areas
+// Area selector options: outdoor first, then indoor areas
 const areaSelectOptions = computed(() => [
   { value: "", label: "室外总览" },
   ...cachedIndoorAreas.value
@@ -178,6 +240,50 @@ const floorSelectOptions = computed(() => {
   return selectedAreaObj.value.floors.map(f => ({ value: String(f.id), label: f.name }))
 })
 
+// Floor object from areas cache (carries scale/image_width/image_height for PatrolFloorPlan)
+const selectedFloorObj = computed(() => {
+  if (!selectedAreaObj.value || !selectedFloorId.value) return null
+  const floors = selectedAreaObj.value.floors || []
+  return floors.find(f => String(f.id) === String(selectedFloorId.value)) || null
+})
+
+// ===== Indoor PFP markers =====
+// ALL checkpoints on selectedFloorId; those in route -> kind 'in-route' with order
+const indoorRouteMarkers = computed(() => {
+  if (!selectedFloorId.value) return []
+  const fStr = String(selectedFloorId.value)
+  const result = []
+  for (const cp of allCheckpoints.value) {
+    if (cp.point_type !== "indoor") continue
+    if (String(cp.floor_id) !== fStr) continue
+    if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
+    const idx = selectedIndex(cp.id)
+    const inRoute = idx >= 0
+    result.push({
+      id:       cp.id,
+      x:        cp.indoor_pos_x,
+      y:        cp.indoor_pos_y,
+      kind:     inRoute ? "in-route" : (cp.source_type === "device" ? "device" : "virtual"),
+      label:    cp.name || "",
+      order:    inRoute ? idx + 1 : null,
+      selected: inRoute,
+      disabled: cp.status === "disabled",
+    })
+  }
+  return result
+})
+
+// ===== Indoor polyline shaping path =====
+// Each entry: { wx, wy, isShaping: bool, cpId?: id }
+// Checkpoint anchors have isShaping=false (fixed); inserted shaping waypoints have isShaping=true
+const indoorPolylinePath = ref([])  // [{wx,wy,isShaping,cpId?}]
+
+// Computed flattened point list for rendering (same ref, exposed for template)
+const indoorPolylinePoints = computed(() => indoorPolylinePath.value)
+
+// PFP ref for clientToWorld access
+const pfpRef = ref(null)
+
 // ===== Map state =====
 const mapRef        = ref(null)
 let   mapInst       = null
@@ -185,17 +291,12 @@ let   mapReady      = false
 const indoorAreaRef = ref(null)
 const indoorFloorId = ref(null)
 
-// Marker stores
+// Marker stores (outdoor only)
 const outdoorCpMarkers = new globalThis.Map()  // cpId -> AMap.Marker
-const indoorCpEls      = new globalThis.Map()  // cpId -> DOM el
 
 // Outdoor polyline + editor
 let outdoorPolyline = null
 let polyEditor      = null
-
-// Indoor SVG handles
-let svgOverlay         = null   // <svg> el in markerLayer
-let polylinePathIndoor = []     // [{wx,wy},...] — editable indoor waypoints
 
 // ===== Helpers =====
 function _esc(s) {
@@ -258,77 +359,11 @@ function refreshOutdoorMarkerStyles() {
   }
 }
 
-// ===== Indoor markers =====
-function renderIndoorMarkers(floorId) {
-  if (!mapRef.value) return
-  const layer = mapRef.value.getMarkerLayer()
-  if (!layer) return
-
-  for (const [, el] of indoorCpEls) { if (el.parentNode) el.parentNode.removeChild(el) }
-  indoorCpEls.clear()
-
-  if (!floorId) { _rebuildIndoorSvg(); return }
-
-  // Normalize floorId for comparison (seed stores numbers, API may use strings)
-  const fStr = String(floorId)
-
-  for (const cp of allCheckpoints.value) {
-    if (cp.point_type !== "indoor") continue
-    if (String(cp.floor_id) !== fStr) continue
-    if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
-
-    const { px, py } = mapRef.value.floorWorldToPixel(cp.indoor_pos_x, cp.indoor_pos_y)
-    const el = _makeIndoorEl(cp)
-    el.style.left = px + "px"
-    el.style.top  = py + "px"
-    layer.appendChild(el)
-    indoorCpEls.set(cp.id, el)
-  }
-  _rebuildIndoorSvg()
-}
-
-function _makeIndoorEl(cp) {
-  const inRoute = isSelected(cp.id)
-  const order   = inRoute ? selectedIndex(cp.id) + 1 : null
-  const el      = document.createElement("div")
-  el.className  = `pcm-indoor-marker ${_cpColorClass(cp)}${inRoute ? " in-route" : ""}`
-  if (cp.status === "disabled") el.classList.add("disabled")
-  el.innerHTML = `
-    <div class="pcm-pin-glow"></div>
-    <div class="pcm-pin-line"></div>
-    <div class="pcm-pin-cap">${inRoute ? order : (cp.source_type === "device" ? "B" : "P")}</div>
-    <div class="pcm-pin-name">${_esc(cp.name)}</div>
-  `
-  el.style.pointerEvents = "auto"
-  el.addEventListener("click", (e) => { e.stopPropagation(); toggleCheckpoint(cp) })
-  return el
-}
-
-function clearIndoorMarkers() {
-  for (const [, el] of indoorCpEls) { if (el.parentNode) el.parentNode.removeChild(el) }
-  indoorCpEls.clear()
-  _removeIndoorSvg()
-}
-
-function refreshIndoorMarkerStyles() {
-  const areaObj = indoorAreaRef.value
-  if (!areaObj) return
-  for (const [cpId, el] of indoorCpEls) {
-    const cp = allCheckpoints.value.find(c => c.id === cpId)
-    if (!cp) continue
-    const inRoute = isSelected(cp.id)
-    const order   = inRoute ? selectedIndex(cp.id) + 1 : null
-    el.className  = `pcm-indoor-marker ${_cpColorClass(cp)}${inRoute ? " in-route" : ""}`
-    if (cp.status === "disabled") el.classList.add("disabled")
-    el.innerHTML = `
-      <div class="pcm-pin-glow"></div>
-      <div class="pcm-pin-line"></div>
-      <div class="pcm-pin-cap">${inRoute ? order : (cp.source_type === "device" ? "B" : "P")}</div>
-      <div class="pcm-pin-name">${_esc(cp.name)}</div>
-    `
-    el.style.pointerEvents = "auto"
-    el.addEventListener("click", (e) => { e.stopPropagation(); toggleCheckpoint(cp) })
-  }
+// ===== PFP marker click -> toggle checkpoint =====
+function onPfpMarkerClick(id) {
+  const cp = allCheckpoints.value.find(c => c.id === id)
+  if (!cp) return
+  toggleCheckpoint(cp)
 }
 
 // ===== Toggle checkpoint in/out of route =====
@@ -339,10 +374,9 @@ function toggleCheckpoint(cp) {
   } else {
     selectedPoints.value.push({ checkpoint: cp })
   }
-  if (indoorAreaRef.value) {
-    refreshIndoorMarkerStyles()
-    polylinePathIndoor = []
-    _rebuildIndoorSvg()
+  if (selectedAreaId.value) {
+    // Indoor: rebuild polyline from updated selectedPoints
+    _rebuildIndoorPolylinePath()
   } else {
     refreshOutdoorMarkerStyles()
     _rebuildOutdoorPolyline()
@@ -352,10 +386,8 @@ function toggleCheckpoint(cp) {
 // ===== Remove from ordered list =====
 function removeFromRoute(idx) {
   selectedPoints.value.splice(idx, 1)
-  if (indoorAreaRef.value) {
-    refreshIndoorMarkerStyles()
-    polylinePathIndoor = []
-    _rebuildIndoorSvg()
+  if (selectedAreaId.value) {
+    _rebuildIndoorPolylinePath()
   } else {
     refreshOutdoorMarkerStyles()
     _rebuildOutdoorPolyline()
@@ -373,10 +405,8 @@ function onDrop(idx) {
   const [moved] = items.splice(dragFromIdx, 1)
   items.splice(idx, 0, moved)
   selectedPoints.value = items
-  if (indoorAreaRef.value) {
-    refreshIndoorMarkerStyles()
-    polylinePathIndoor = []
-    _rebuildIndoorSvg()
+  if (selectedAreaId.value) {
+    _rebuildIndoorPolylinePath()
   } else {
     refreshOutdoorMarkerStyles()
     _rebuildOutdoorPolyline()
@@ -439,168 +469,101 @@ function _rebuildOutdoorPolyline() {
   })
 }
 
-// ===== Indoor SVG overlay =====
-function _getIndoorCpWorldPts() {
-  if (!mapRef.value || !indoorAreaRef.value) return []
-  const areaName = indoorAreaRef.value.name || ""
-  const pts = []
+// ===== Indoor polyline path management =====
+// Build a merged path: checkpoint anchors interleaved with any existing shaping waypoints
+function _rebuildIndoorPolylinePath() {
+  const fStr = selectedFloorId.value ? String(selectedFloorId.value) : null
+  if (!fStr) { indoorPolylinePath.value = []; return }
+
+  // Collect ordered checkpoint anchors on this floor
+  const anchors = []
   for (const item of selectedPoints.value) {
     const cp = item.checkpoint
     if (cp.point_type !== "indoor") continue
-    if (cp.region && areaName && cp.region !== areaName) continue
+    if (String(cp.floor_id) !== fStr) continue
     if (cp.indoor_pos_x == null || cp.indoor_pos_y == null) continue
-    pts.push({ wx: cp.indoor_pos_x, wy: cp.indoor_pos_y })
-  }
-  return pts
-}
-
-function _removeIndoorSvg() {
-  if (svgOverlay && svgOverlay.parentNode) svgOverlay.parentNode.removeChild(svgOverlay)
-  svgOverlay = null
-}
-
-function _rebuildIndoorSvg() {
-  if (!mapRef.value) return
-  const layer = mapRef.value.getMarkerLayer()
-  if (!layer) return
-
-  const cpPts = _getIndoorCpWorldPts()
-  if (cpPts.length < 2) { _removeIndoorSvg(); polylinePath.value = []; return }
-
-  // Only snap to checkpoints if no manual edits yet
-  if (polylinePathIndoor.length === 0) {
-    polylinePathIndoor = cpPts.map(p => ({ ...p }))
-  }
-  _renderIndoorSvg(layer)
-}
-
-function _renderIndoorSvg(layer) {
-  // Remove previous SVG (re-render keeps handles live for repeat drag)
-  if (svgOverlay && svgOverlay.parentNode) svgOverlay.parentNode.removeChild(svgOverlay)
-
-  const layerW = layer.offsetWidth  || 800
-  const layerH = layer.offsetHeight || 600
-  const NS     = "http://www.w3.org/2000/svg"
-  const svg    = document.createElementNS(NS, "svg")
-  svg.setAttribute("class",  "rme-indoor-svg")
-  svg.setAttribute("width",  String(layerW))
-  svg.setAttribute("height", String(layerH))
-  svg.style.cssText = "position:absolute;left:0;top:0;overflow:visible;pointer-events:none;z-index:10"
-
-  function toPx(pt) {
-    if (!mapRef.value) return { x: 0, y: 0 }
-    const r = mapRef.value.floorWorldToPixel(pt.wx, pt.wy)
-    return { x: r.px, y: r.py }
-  }
-  const pixPts = polylinePathIndoor.map(toPx)
-
-  // Polyline segment
-  if (pixPts.length >= 2) {
-    const pl = document.createElementNS(NS, "polyline")
-    pl.setAttribute("points",          pixPts.map(p => `${p.x},${p.y}`).join(" "))
-    pl.setAttribute("fill",            "none")
-    pl.setAttribute("stroke",          "#06b6d4")
-    pl.setAttribute("stroke-width",    "2.5")
-    pl.setAttribute("stroke-opacity",  "0.85")
-    pl.setAttribute("stroke-linecap",  "round")
-    pl.setAttribute("stroke-linejoin", "round")
-    pl.setAttribute("stroke-dasharray","6,3")
-    svg.appendChild(pl)
+    anchors.push({ wx: cp.indoor_pos_x, wy: cp.indoor_pos_y, isShaping: false, cpId: cp.id })
   }
 
-  // Create a circle handle
-  function mkHandle(x, y, isMid, i) {
-    const c = document.createElementNS(NS, "circle")
-    c.setAttribute("cx",           String(x))
-    c.setAttribute("cy",           String(y))
-    c.setAttribute("r",            isMid ? "5" : "7")
-    c.setAttribute("fill",         isMid ? "#1e40af" : "#06b6d4")
-    c.setAttribute("stroke",       "#fff")
-    c.setAttribute("stroke-width", "1.5")
-    c.setAttribute("class",        isMid ? "rme-svg-mid" : "rme-svg-vtx")
-    c.setAttribute("data-i",       String(i))
-    c.setAttribute("data-mid",     isMid ? "1" : "0")
-    c.style.cssText = "cursor:grab;pointer-events:all"
-    svg.appendChild(c)
+  if (anchors.length < 2) {
+    indoorPolylinePath.value = anchors
+    polylinePath.value = anchors.map(p => [p.wx, p.wy])
+    return
   }
 
-  // Vertex handles
-  for (let i = 0; i < pixPts.length; i++) {
-    mkHandle(pixPts[i].x, pixPts[i].y, false, i)
-  }
-  // Midpoint handles (inserting new vertex on drag)
-  for (let i = 0; i < pixPts.length - 1; i++) {
-    const mx = (pixPts[i].x + pixPts[i+1].x) / 2
-    const my = (pixPts[i].y + pixPts[i+1].y) / 2
-    mkHandle(mx, my, true, i)
-  }
+  // Preserve shaping waypoints from previous path that fall between consecutive anchors
+  const old = indoorPolylinePath.value
+  const newPath = []
 
-  svgOverlay = svg
-  layer.appendChild(svg)
-
-  // Attach drag — mousedown delegation on the SVG element itself
-  _attachSvgDrag(svg, layer)
-
-  polylinePath.value = polylinePathIndoor.map(p => [p.wx, p.wy])
-}
-
-function _attachSvgDrag(svg, layer) {
-  svg.addEventListener("mousedown", (e) => {
-    const t = e.target
-    if (!t.hasAttribute("data-i")) return
-    e.preventDefault()
-    e.stopPropagation()
-
-    const isMid = t.getAttribute("data-mid") === "1"
-    const rawI  = parseInt(t.getAttribute("data-i"), 10)
-
-    // Snapshot pixel-to-world calibration once per drag gesture
-    const layerRect = layer.getBoundingClientRect()
-    let   oPx, sx, sy
-    if (mapRef.value) {
-      oPx    = mapRef.value.floorWorldToPixel(0, 0)
-      const x1 = mapRef.value.floorWorldToPixel(1, 0)
-      const y1 = mapRef.value.floorWorldToPixel(0, 1)
-      sx     = x1.px - oPx.px
-      sy     = y1.py - oPx.py
-    } else {
-      oPx = { px: 0, py: 0 }; sx = 1; sy = 1
-    }
-
-    function pxToWorld(cx, cy) {
-      return {
-        wx: (cx - layerRect.left - oPx.px) / (sx || 1),
-        wy: (cy - layerRect.top  - oPx.py) / (sy || 1),
+  for (let ai = 0; ai < anchors.length; ai++) {
+    newPath.push(anchors[ai])
+    if (ai < anchors.length - 1) {
+      // Find shaping waypoints in old path between old anchor[ai] and anchor[ai+1]
+      const curCpId  = anchors[ai].cpId
+      const nextCpId = anchors[ai + 1].cpId
+      const oldStartIdx = old.findIndex(p => !p.isShaping && p.cpId === curCpId)
+      const oldEndIdx   = old.findIndex(p => !p.isShaping && p.cpId === nextCpId)
+      if (oldStartIdx >= 0 && oldEndIdx > oldStartIdx + 1) {
+        for (let oi = oldStartIdx + 1; oi < oldEndIdx; oi++) {
+          if (old[oi].isShaping) newPath.push({ ...old[oi] })
+        }
       }
     }
+  }
 
-    // Midpoint drag: insert new vertex first, then drag it
-    let dragIdx = rawI
-    if (isMid) {
-      const mw = pxToWorld(e.clientX, e.clientY)
-      polylinePathIndoor.splice(rawI + 1, 0, { wx: mw.wx, wy: mw.wy })
-      dragIdx = rawI + 1
-    }
+  indoorPolylinePath.value = newPath
+  polylinePath.value = newPath.map(p => [p.wx, p.wy])
+}
 
-    function onMove(mv) {
-      mv.preventDefault()
-      const nw = pxToWorld(mv.clientX, mv.clientY)
-      polylinePathIndoor[dragIdx] = { wx: nw.wx, wy: nw.wy }
-      // Full re-render: replaces SVG + re-attaches handlers → handles always draggable
-      _renderIndoorSvg(layer)
+// ===== SVG overlay handle drag =====
+// Called from template @mousedown on SVG circle handles
+// index = position in indoorPolylinePath, isMid = midpoint handle (insert new vertex)
+function onHandleMouseDown(event, index, isMid, scale) {
+  event.preventDefault()
+  event.stopPropagation()
+
+  let dragIdx = index
+
+  if (isMid) {
+    // Insert new shaping waypoint at cursor position
+    const world = _clientToWorld(event.clientX, event.clientY)
+    if (!world) return
+    const path = [...indoorPolylinePath.value]
+    path.splice(index + 1, 0, { wx: world.x, wy: world.y, isShaping: true })
+    dragIdx = index + 1
+    indoorPolylinePath.value = path
+  }
+
+  function onMove(mv) {
+    mv.preventDefault()
+    const world = _clientToWorld(mv.clientX, mv.clientY)
+    if (!world) return
+    const updated = [...indoorPolylinePath.value]
+    if (updated[dragIdx]) {
+      updated[dragIdx] = { ...updated[dragIdx], wx: world.x, wy: world.y }
+      indoorPolylinePath.value = updated
     }
-    function onUp() {
-      document.removeEventListener("mousemove", onMove)
-      document.removeEventListener("mouseup",   onUp)
-      _renderIndoorSvg(layer)
-    }
-    document.addEventListener("mousemove", onMove)
-    document.addEventListener("mouseup",   onUp)
-  })
+  }
+
+  function onUp() {
+    document.removeEventListener("mousemove", onMove)
+    document.removeEventListener("mouseup",   onUp)
+    polylinePath.value = indoorPolylinePath.value.map(p => [p.wx, p.wy])
+  }
+
+  document.addEventListener("mousemove", onMove)
+  document.addEventListener("mouseup",   onUp)
+}
+
+// Convert client coords to floor world coords via PatrolFloorPlan exposed method
+function _clientToWorld(clientX, clientY) {
+  if (pfpRef.value && pfpRef.value.clientToWorld) {
+    return pfpRef.value.clientToWorld(clientX, clientY)
+  }
+  return null
 }
 
 // ===== Map event handlers =====
-// Captured loaded route (for auto-enter floor selection)
 let _loadedRoute = null
 
 async function onMapReady(inst) {
@@ -628,8 +591,9 @@ async function onMapReady(inst) {
         if (rt.polyline_path && rt.polyline_path.length > 0) {
           polylinePath.value = rt.polyline_path
           if (rt.map_type === "indoor" || rt.map_type === "indoor_outdoor") {
-            polylinePathIndoor = rt.polyline_path.map(pt =>
-              Array.isArray(pt) ? { wx: pt[0], wy: pt[1] } : pt
+            // Restore as all-shaping; _rebuildIndoorPolylinePath will snap anchors after floor enter
+            indoorPolylinePath.value = rt.polyline_path.map(pt =>
+              Array.isArray(pt) ? { wx: pt[0], wy: pt[1], isShaping: true } : { ...pt, isShaping: true }
             )
           }
         }
@@ -643,8 +607,7 @@ async function onMapReady(inst) {
 
   mapReady = true
 
-  // Poll getCachedAreas to populate the area selector options.
-  // CREATE mode: stays outdoor. EDIT mode: sets selectedAreaId from loaded route.
+  // Poll getCachedAreas to populate the area selector options
   let _retries = 0
   const pollAreas = () => {
     if (!mapRef.value) return
@@ -666,12 +629,9 @@ async function onMapReady(inst) {
         const targetArea = areas.find(a => a.name === targetName)
         if (targetArea) {
           selectedAreaId.value = String(targetArea.id)
-          // watch(selectedAreaId) fires → enterIndoor
-          // onIndoorEnter picks floor from _loadedRoute.floor_id
         }
       }
     }
-    // CREATE mode: selectedAreaId stays "" = outdoor
   }
   setTimeout(pollAreas, 100)
 }
@@ -706,26 +666,24 @@ function onIndoorEnter(area) {
 
   indoorFloorId.value = targetFloorId
   if (targetFloorId != null) selectedFloorId.value = String(targetFloorId)
-  polylinePathIndoor  = []
 
   nextTick(() => {
     if (targetFloorId && mapRef.value) mapRef.value.switchFloor?.(targetFloorId)
-    nextTick(() => renderIndoorMarkers(targetFloorId))
+    nextTick(() => _rebuildIndoorPolylinePath())
   })
 }
 
 function onIndoorExit() {
   indoorAreaRef.value = null
   indoorFloorId.value = null
-  polylinePathIndoor  = []
-  clearIndoorMarkers()
+  indoorPolylinePath.value = []
   nextTick(() => { renderOutdoorMarkers(); _rebuildOutdoorPolyline() })
 }
 
 function onFloorChange(floorId) {
   indoorFloorId.value = floorId
-  polylinePathIndoor  = []
-  nextTick(() => renderIndoorMarkers(floorId))
+  indoorPolylinePath.value = []
+  nextTick(() => _rebuildIndoorPolylinePath())
 }
 
 // ===== Area selector watcher: drives indoor enter/exit =====
@@ -733,7 +691,7 @@ watch(selectedAreaId, async (newAreaId) => {
   if (!mapReady) return
 
   if (!newAreaId) {
-    // Switching to 室外总览
+    // Switching to outdoor
     selectedFloorId.value = ""
     if (indoorAreaRef.value && mapRef.value) {
       mapRef.value.exitIndoor?.()
@@ -750,8 +708,7 @@ watch(selectedAreaId, async (newAreaId) => {
   if (!area || !mapRef.value) return
 
   mapRef.value.enterIndoor(area)
-  // onIndoorEnter will set selectedFloorId via floor selection logic
-  // For create mode: first floor; for edit mode: _loadedRoute.floor_id
+  // onIndoorEnter will set selectedFloorId
 })
 
 // ===== Floor selector watcher: handles manual floor switch from selector =====
@@ -759,15 +716,14 @@ watch(selectedFloorId, (newFloorId) => {
   if (!mapReady || !newFloorId) return
   if (!indoorAreaRef.value) return  // not yet in indoor mode
 
-  // Only act if floor changed (onIndoorEnter already calls switchFloor in nextTick)
   const curFloor = indoorFloorId.value
   if (String(newFloorId) !== String(curFloor)) {
     nextTick(() => {
       mapRef.value?.switchFloor?.(newFloorId)
       nextTick(() => {
         indoorFloorId.value = newFloorId
-        polylinePathIndoor  = []
-        renderIndoorMarkers(newFloorId)
+        indoorPolylinePath.value = []
+        _rebuildIndoorPolylinePath()
       })
     })
   }
@@ -817,7 +773,6 @@ async function saveRoute() {
 onUnmounted(() => {
   if (polyEditor)    { try { polyEditor.close() } catch (_) {} }
   if (outdoorPolyline && mapInst) { try { mapInst.remove(outdoorPolyline) } catch (_) {} }
-  _removeIndoorSvg()
 })
 </script>
 

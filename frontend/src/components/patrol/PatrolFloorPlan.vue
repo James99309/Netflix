@@ -104,9 +104,10 @@ import '../../styles/patrol-map.css'
 
 // ───────── props / emits ─────────
 const props = defineProps({
-  floor:    { type: Object,  default: null },
-  markers:  { type: Array,   default: () => [] },
-  pickMode: { type: Boolean, default: false },
+  floor:            { type: Object,  default: null },
+  markers:          { type: Array,   default: () => [] },
+  pickMode:         { type: Boolean, default: false },
+  markersDraggable: { type: Boolean, default: true },
 })
 const emit = defineEmits([
   'floor-click',
@@ -240,8 +241,9 @@ function onMarkerClick(m) {
 function onMarkerPointerDown(m, e) {
   emit('marker-pointerdown', m.id)
 
-  // Only drag non-assoc markers
+  // Only drag non-assoc markers; skip entirely when markersDraggable=false
   if (m.kind === 'assoc') return
+  if (!props.markersDraggable) return
 
   let dragging = false
   const startX = e.clientX
@@ -311,6 +313,19 @@ function _bindWheel() {
     _wheelTarget = stageEl.value
   }
 }
+
+// expose clientToWorld for parent SVG overlays
+function clientToWorld(clientX, clientY) {
+  const imgRect = imgEl.value && imgEl.value.getBoundingClientRect()
+  if (!imgRect) return { x: 0, y: 0 }
+  const natW = (imgEl.value && imgEl.value.naturalWidth)  || imgW.value || 1
+  const natH = (imgEl.value && imgEl.value.naturalHeight) || imgH.value || 1
+  const imgPx = (clientX - imgRect.left) * (natW / (imgRect.width  || 1))
+  const imgPy = (clientY - imgRect.top)  * (natH / (imgRect.height || 1))
+  return { x: imgPx / floorScale.value, y: imgPy / floorScale.value }
+}
+
+defineExpose({ clientToWorld })
 
 onMounted(() => nextTick(_bindWheel))
 
