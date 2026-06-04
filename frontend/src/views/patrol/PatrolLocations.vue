@@ -1,5 +1,5 @@
 <!-- src/views/patrol/PatrolLocations.vue -->
-<!-- Task 2.1: 点位与路线 — 双 tab 列表页（点位 + 路线） -->
+<!-- Task 2R.1: 点位与路线 — 双 tab 列表页（点位 + 路线），map-page routes wired -->
 <template>
   <PageLayout>
     <template #top>
@@ -27,13 +27,13 @@
           <button class="ctrl ctrl-secondary" @click="syncDialogVisible = true">
             ⇅ 同步设备
           </button>
-          <button class="ctrl ctrl-primary" @click="openCheckpointDrawer(null)">
-            + 新建虚拟点
+          <button class="ctrl ctrl-primary" @click="router.push('/patrol/checkpoints')">
+            巡更点管理
           </button>
         </div>
         <!-- 路线 tab 操作 -->
         <div v-if="activeTab === 'routes'" class="tabs-actions">
-          <button class="ctrl ctrl-primary" @click="openRouteEditor(null)">
+          <button class="ctrl ctrl-primary" @click="router.push('/patrol/routes/create')">
             + 新建路线
           </button>
         </div>
@@ -93,7 +93,7 @@
             <th class="col-region">区域</th>
             <th class="col-source">来源</th>
             <th class="col-type">类型</th>
-            <th class="col-device">关联设备</th>
+            <th class="col-route-count">已关联路线</th>
             <th class="col-status">状态</th>
             <th class="col-ops">操作</th>
           </tr>
@@ -116,14 +116,14 @@
                 <span v-else class="src-badge src-virtual">虚拟</span>
               </td>
               <td class="col-type">{{ cp.point_type === 'indoor' ? '室内' : '室外' }}</td>
-              <td class="col-device mono muted">{{ cp.beacon_uuid || '—' }}</td>
+              <td class="col-route-count muted">{{ routeCountFor(cp) }}</td>
               <td class="col-status">
                 <span class="status-badge" :class="cp.status">
                   {{ cp.status === 'enabled' ? '启用' : '停用' }}
                 </span>
               </td>
               <td class="col-ops">
-                <button class="action-link" @click="openCheckpointDrawer(cp)">编辑</button>
+                <button class="action-link" @click="router.push('/patrol/checkpoints?edit=' + cp.id)">编辑</button>
                 <button class="action-link danger" @click="confirmDeleteCheckpoint(cp)">删除</button>
                 <button class="action-link" @click="toggleCheckpointStatus(cp)">
                   {{ cp.status === 'enabled' ? '停用' : '启用' }}
@@ -143,7 +143,6 @@
             <th class="col-seq">#</th>
             <th class="col-rt-name">名称</th>
             <th class="col-rt-pts">点数</th>
-            <th class="col-rt-dur">预计时长</th>
             <th class="col-rt-map">地图类型</th>
             <th class="col-status">状态</th>
             <th class="col-ops">操作</th>
@@ -151,17 +150,16 @@
         </thead>
         <tbody>
           <template v-if="rtLoading">
-            <tr><td colspan="7" class="state-cell">加载中…</td></tr>
+            <tr><td colspan="6" class="state-cell">加载中…</td></tr>
           </template>
           <template v-else-if="!filteredRoutes.length">
-            <tr><td colspan="7" class="state-cell">暂无路线数据</td></tr>
+            <tr><td colspan="6" class="state-cell">暂无路线数据</td></tr>
           </template>
           <template v-else>
             <tr v-for="(rt, i) in pagedRoutes" :key="rt.id" class="row-main">
               <td class="col-seq muted">{{ (rtPage - 1) * rtPageSize + i + 1 }}</td>
               <td class="col-rt-name"><strong>{{ rt.name }}</strong></td>
               <td class="col-rt-pts muted">{{ (rt.points || []).length }}</td>
-              <td class="col-rt-dur muted">{{ rt.estimated_min }} min</td>
               <td class="col-rt-map">{{ mapTypeLabel(rt.map_type) }}</td>
               <td class="col-status">
                 <span class="status-badge" :class="rt.status">
@@ -169,7 +167,7 @@
                 </span>
               </td>
               <td class="col-ops">
-                <button class="action-link" @click="openRouteEditor(rt)">编辑</button>
+                <button class="action-link" @click="router.push('/patrol/routes/' + rt.id + '/edit')">编辑</button>
                 <button class="action-link danger" @click="confirmDeleteRoute(rt)">删除</button>
                 <button class="action-link" @click="toggleRouteStatus(rt)">
                   {{ rt.status === 'enabled' ? '停用' : '启用' }}
@@ -195,7 +193,7 @@
     </template>
   </PageLayout>
 
-  <!-- 点位编辑抽屉 -->
+  <!-- 点位编辑抽屉 (dormant — new checkpoints use map page; kept for inline edits) -->
   <Teleport to="body">
     <Transition name="fade">
       <div v-if="cpDrawerVisible" class="drawer-mask" @click="cpDrawerVisible = false" />
@@ -231,7 +229,7 @@
               <input :value="editingCheckpoint.beacon_uuid || '—'" class="form-input" disabled />
             </div>
           </template>
-          <!-- 新建点位 / 虚拟点位: 可选类型 -->
+          <!-- 虚拟点位: 可选类型 -->
           <template v-if="!editingCheckpoint || editingCheckpoint.source_type !== 'device'">
             <div class="form-row">
               <label class="form-label">类型</label>
@@ -292,12 +290,6 @@
     confirm-text="确定删除"
     @confirm="doDeleteRoute" />
 
-  <!-- 路线地图编辑器 -->
-  <PatrolMapEditor
-    v-model:visible="routeEditorVisible"
-    :route-id="editingRouteId"
-    @saved="onRouteSaved" />
-
   <!-- 同步设备 dialog -->
   <SyncDevicesDialog
     v-model:visible="syncDialogVisible"
@@ -312,15 +304,17 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import PageLayout from '../../components/PageLayout.vue'
 import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import NfPagination from '../../components/NfPagination.vue'
 import NfSelect from '../../components/NfSelect.vue'
 import NfConfirm from '../../components/NfConfirm.vue'
 import NfToast from '../../components/NfToast.vue'
-import PatrolMapEditor from '../../components/patrol/PatrolMapEditor.vue'
 import SyncDevicesDialog from '../../components/patrol/SyncDevicesDialog.vue'
 import { patrolApi } from '../../api/patrol'
+
+const router = useRouter()
 
 // ─── Toast ───────────────────────────────────────────────────────────────────
 const toast = reactive({ visible: false, message: '', type: 'success' })
@@ -344,8 +338,6 @@ async function onDevicesSynced() {
 // ─── Data ─────────────────────────────────────────────────────────────────────
 const allCheckpoints = ref([])
 const allRoutes = ref([])
-const routeEditorVisible = ref(false)
-const editingRouteId = ref(null)
 const cpLoading = ref(false)
 const rtLoading = ref(false)
 
@@ -367,6 +359,13 @@ onMounted(() => {
   loadCheckpoints()
   loadRoutes()
 })
+
+// ─── 已关联路线数 ─────────────────────────────────────────────────────────────
+function routeCountFor(cp) {
+  return allRoutes.value.filter(r =>
+    (r.points || []).some(p => p.checkpoint_id === cp.id)
+  ).length
+}
 
 // ─── 点位过滤 & 分页 ──────────────────────────────────────────────────────────
 const cpFilters = reactive({ search: '', source_type: '', region: '', status: '' })
@@ -449,7 +448,7 @@ function mapTypeLabel(t) {
   return { outdoor: '室外', indoor: '室内', indoor_outdoor: '室内外' }[t] || t || '—'
 }
 
-// ─── 点位抽屉 (新建 / 编辑) ───────────────────────────────────────────────────
+// ─── 点位抽屉 (dormant for new; kept for inline edit path if needed) ──────────
 const cpDrawerVisible = ref(false)
 const editingCheckpoint = ref(null)
 const cpSaving = ref(false)
@@ -568,18 +567,6 @@ async function toggleCheckpointStatus(cp) {
     console.error('[PatrolLocations] toggleCheckpointStatus', e)
     showToast('操作失败', 'error')
   }
-}
-
-// ─── 路线编辑器 ───────────────────────────────────────────────────────────────
-function openRouteEditor(route) {
-  editingRouteId.value = route ? route.id : null
-  routeEditorVisible.value = true
-}
-
-async function onRouteSaved() {
-  showToast('路线已保存', 'success')
-  routeEditorVisible.value = false
-  await loadRoutes()
 }
 
 // ─── 删除路线 ─────────────────────────────────────────────────────────────────
@@ -731,21 +718,20 @@ async function toggleRouteStatus(rt) {
 .loc-tbl .col-ops { white-space: nowrap; overflow: visible; }
 
 /* Column widths — checkpoints */
-.col-seq    { width: 4%; }
-.col-code   { width: 8%; }
-.col-name   { width: 16%; }
-.col-region { width: 8%; }
-.col-source { width: 8%; }
-.col-type   { width: 7%; }
-.col-device { width: 14%; }
-.col-status { width: 7%; }
-.col-ops    { width: 14%; }
+.col-seq         { width: 4%; }
+.col-code        { width: 8%; }
+.col-name        { width: 16%; }
+.col-region      { width: 8%; }
+.col-source      { width: 8%; }
+.col-type        { width: 7%; }
+.col-route-count { width: 10%; }
+.col-status      { width: 7%; }
+.col-ops         { width: 14%; }
 
 /* Column widths — routes */
-.col-rt-name { width: 22%; }
+.col-rt-name { width: 26%; }
 .col-rt-pts  { width: 7%; }
-.col-rt-dur  { width: 10%; }
-.col-rt-map  { width: 10%; }
+.col-rt-map  { width: 12%; }
 
 /* ─── Badges ──────────────────────────────────────────────────────────────── */
 .src-badge {
