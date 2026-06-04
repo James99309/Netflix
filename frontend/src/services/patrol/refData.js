@@ -11,12 +11,21 @@ export const refData = {
   personnel: () => safe(() => api.get('/api/personnel'),
     Object.entries(seed.personnelName).map(([id, name]) => ({ id, name }))),
   // 信标设备范围：蓝牙定位天线 + 蓝牙标签（设备管理 positionable 接口，真实坐标）
+  // to_dict 输出: 类型字段是 'type'（不是 'device_type'），坐标是 'indoorPos: [x, y]'（不是独立字段）
   beaconDevices: (projectId) => safe(async () => {
     const qs = projectId ? `?project_id=${projectId}` : ''
     const d = await api.get('/api/devices/positionable' + qs)
     const items = Array.isArray(d) ? d : (d.items || [])
-    return items.filter(x =>
-      ['天线', '信标'].includes(x.device_type) || /蓝牙/.test(x.name || ''))
+    return items
+      .filter(x => /蓝牙|天线|信标|标签/.test(x.type || '') || /蓝牙/.test(x.name || ''))
+      .map(x => {
+        const ip = Array.isArray(x.indoorPos) ? x.indoorPos : null
+        return {
+          ...x,
+          indoor_pos_x: x.indoor_pos_x ?? (ip ? ip[0] : null),
+          indoor_pos_y: x.indoor_pos_y ?? (ip ? ip[1] : null),
+        }
+      })
   }, seed.checkpoints.filter(c => c.source_type === 'device').map(c => ({
     id: c.device_id, name: c.name, region: c.region, beacon_uuid: c.beacon_uuid,
     floor_id: c.floor_id, indoor_pos_x: c.indoor_pos_x, indoor_pos_y: c.indoor_pos_y, area_id: c.area_id,
