@@ -161,7 +161,7 @@ import {
   LayoutDashboard, Users, MapPin, Shield, Radio as RadioIcon,
   ClipboardList, UserCog, Link, Package, CalendarClock, Route,
   Map, Building, Building2, AlertTriangle, History, SlidersHorizontal, Wrench, Mic, Briefcase,
-  LocateFixed,
+  LocateFixed, Send, BookText,
   HardDrive, Server, ShieldCheck, Network,
   MonitorPlay,  // Sprint 2: 大屏入口图标
   BarChart3,    // v0.6 告警中心: 告警分析
@@ -321,8 +321,12 @@ const menuSections = computed(() => {
           { path: '/patrol/locations',  label: '点位与路线', icon: MapPin },
           { path: '/patrol/settings',   label: '参数配置',   icon: SlidersHorizontal },
         ] },
-        { groupLabel: '服务工单' },
-        { path: '/work-orders', label: '工单列表', icon: Wrench },
+        { path: '/work-orders', label: '服务工单', icon: Wrench, children: [
+          { path: '/work-orders/dispatch',   label: '即时派单', icon: Send },
+          { path: '/work-orders/list',       label: '工单列表', icon: ClipboardList },
+          { path: '/work-orders/dictionary', label: '内容字典', icon: BookText },
+          { path: '/work-orders/analytics',  label: '统计分析', icon: BarChart3 },
+        ] },
         { groupLabel: '录音管理' },
         { path: '/call-recordings', label: '通话录音', icon: Mic },
       ],
