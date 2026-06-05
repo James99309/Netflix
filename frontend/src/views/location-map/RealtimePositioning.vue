@@ -868,22 +868,9 @@ async function locateEntity(key) {
 }
 
 function onHoverRow(key) {
-  if (!key) { hoverDevice.value = null; return }
-  const parsed = _parseRowKey(key)
-  if (parsed.kind === 'device') {
-    const d = enrichedDevices.value.find(x => x.device_id === parsed.id)
-    hoverDevice.value = d || null
-    return
-  }
-  const p = personnel.value.find(x => x.id === parsed.id)
-  if (!p) return
-  const firstBinding = (p.active_bindings || []).find(
-    b => devices.value.find(d => d.id === b.device_id && d.product_type === '对讲机')
-  )
-  if (firstBinding) {
-    const d = enrichedDevices.value.find(x => x.device_id === firstBinding.device_id)
-    hoverDevice.value = d || null
-  }
+  // 2026-06-05 用户要求: 列表悬浮不再弹地图信息框, tooltip 仅在地图对象 hover 时出现.
+  // 保留空实现以兼容 PersonnelListPanel 的 @hover-row emit (地图 marker hover 仍走 mouseenter→hoverDevice).
+  void key
 }
 
 function onHoverDevice(deviceId) {
@@ -1028,7 +1015,7 @@ function _preloadImage(url, timeoutMs = 2000) {
 // 设计原则: outdoor 地图视野从头到尾**不动** (不调 setZoomAndCenter/setPitch).
 // 进入前先 preload 默认楼层图片, 避免 IndoorView mount 后 <img> progressive 半图.
 // 2026-06-01: 公共进入体. dive=true → 镜头拉近俯冲 (#1 双击 / #2 缩放); dive=false → 雾化淡入 (#3 卡片选 / 室内按钮)
-async function _doEnterIndoor(areaId, { dive = false } = {}) {
+async function _doEnterIndoor(areaId, { dive = false, targetFloorId = null } = {}) {
   if (transitionInFlight.value) return
   if (!areaId) return
   const area = areas.value.find(a => a.id === areaId)
@@ -1056,16 +1043,19 @@ async function _doEnterIndoor(areaId, { dive = false } = {}) {
     const floors = fullArea.floors || []
     const basis = floors.find(f => f.is_basis)
     const sortedPositive = floors.filter(f => (f.floor_num ?? 0) >= 1).sort((x, y) => (x.floor_num || 0) - (y.floor_num || 0))
-    const defaultFloor = basis || sortedPositive[0] || floors[0]
+    // 定位带目标楼层时预加载该层图 (而非基准层), 避免进入后再换层闪图
+    const targetFloor = targetFloorId != null ? floors.find(f => f.id === targetFloorId) : null
+    const defaultFloor = targetFloor || basis || sortedPositive[0] || floors[0]
     if (defaultFloor?.id) {
       preloadPromise = _preloadImage(`/api/floors/${defaultFloor.id}/image`, 3000)
     }
   }
 
   const enterMidpoint = async () => {
-    // mount IndoorViewEmbedded (mode='indoor' 触发 v-if); currentFloorId=null → IndoorView 自选基准层
+    // mount IndoorViewEmbedded (mode='indoor' 触发 v-if).
+    // targetFloorId 有值(定位进入) → 落该层; 无值(双击/滚轮/室内按钮) → null 让 IndoorView 自选基准层.
     await preloadPromise            // 动画跑完后确保室内图已加载再挂载
-    currentFloorId.value = null
+    currentFloorId.value = targetFloorId ?? null
     mode.value = 'indoor'
     await nextTick()
   }
@@ -1091,9 +1081,10 @@ async function _doEnterIndoor(areaId, { dive = false } = {}) {
   }
 }
 
-// ModeCapsule 的 [室内] 按钮 / #3 区域下拉 → 雾化淡入
-function onRequestEnterIndoor(areaId) {
-  _doEnterIndoor(areaId, { dive: false })
+// ModeCapsule 的 [室内] 按钮 / #3 区域下拉 → 雾化淡入 (无目标楼层 → 基准层);
+// locate 调用时带 targetFloorId → 进目标对象所在楼层
+function onRequestEnterIndoor(areaId, targetFloorId = null) {
+  _doEnterIndoor(areaId, { dive: false, targetFloorId })
 }
 
 // ===== #1: 放大到 20x 顶格后"继续放大"(滚轮再上推) → 进入区域 (单区域直接进, 多区域弹窗) =====

@@ -4,90 +4,49 @@
       <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '服务工单' }, { label: '统计分析' }]" />
     </template>
 
-    <!-- 概览卡 -->
-    <div class="wo-kpi-row">
-      <div class="wo-kpi"><div class="wo-kv">{{ ov.total }}</div><div class="wo-kl">总工单</div></div>
-      <div class="wo-kpi"><div class="wo-kv accent">{{ ov.active }}</div><div class="wo-kl">进行中</div></div>
-      <div class="wo-kpi"><div class="wo-kv ok">{{ ov.completed }}</div><div class="wo-kl">已完成</div></div>
-      <div class="wo-kpi"><div class="wo-kv bad">{{ ov.overdue }}</div><div class="wo-kl">已逾期</div></div>
-      <div class="wo-kpi"><div class="wo-kv">{{ ov.rate }}%</div><div class="wo-kl">完成率</div></div>
-    </div>
-
-    <div class="wa-grid">
-      <!-- 按人 -->
-      <div class="wo-card wa-wide">
-        <div class="wo-card-h">按人排行</div>
-        <div class="wo-card-b">
-          <table class="wo-tbl">
-            <thead><tr><th>姓名</th><th>部门</th><th class="r">参与</th><th class="r">完成</th><th class="r">平均响应</th><th class="r">超时</th><th>完成量</th></tr></thead>
-            <tbody>
-              <tr v-for="r in byPerson" :key="r.id">
-                <td>{{ r.name }}</td>
-                <td class="dim">{{ r.dept || '—' }}</td>
-                <td class="r">{{ r.participated }}</td>
-                <td class="r">{{ r.completed }}</td>
-                <td class="r">{{ r.avgRespText }}</td>
-                <td class="r" :class="{ bad: r.overdue > 0 }">{{ r.overdue }}</td>
-                <td><div class="wo-bar"><div class="wo-bar-fill" :style="{ width: pct(r.completed, maxPersonCompleted) }"></div></div></td>
-              </tr>
-              <tr v-if="!byPerson.length"><td colspan="7" class="wo-empty">暂无数据，先在「即时派单」派几张工单。</td></tr>
-            </tbody>
-          </table>
-        </div>
+    <div class="wa-wrap">
+      <!-- 概览卡 -->
+      <div class="wo-kpi-row wa-kpi">
+        <div class="wo-kpi"><div class="wo-kv">{{ ov.total }}</div><div class="wo-kl">总工单</div></div>
+        <div class="wo-kpi"><div class="wo-kv accent">{{ ov.active }}</div><div class="wo-kl">进行中</div></div>
+        <div class="wo-kpi"><div class="wo-kv ok">{{ ov.completed }}</div><div class="wo-kl">已完成</div></div>
+        <div class="wo-kpi"><div class="wo-kv bad">{{ ov.overdue }}</div><div class="wo-kl">已逾期</div></div>
+        <div class="wo-kpi"><div class="wo-kv">{{ ov.rate }}%</div><div class="wo-kl">完成率</div></div>
       </div>
 
-      <!-- 按类别 -->
-      <div class="wo-card">
-        <div class="wo-card-h">按类别</div>
-        <div class="wo-card-b">
-          <table class="wo-tbl">
-            <thead><tr><th>类别</th><th class="r">工单</th><th class="r">完成率</th><th class="r">平均时长</th></tr></thead>
-            <tbody>
-              <tr v-for="c in byCategory" :key="c.id">
-                <td>{{ c.name }}</td>
-                <td class="r">{{ c.total }}</td>
-                <td class="r">{{ c.rate }}%</td>
-                <td class="r dim">{{ c.avgDurText }}</td>
-              </tr>
-              <tr v-if="!byCategory.length"><td colspan="4" class="wo-empty">暂无数据</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- 按部门 -->
-      <div class="wo-card">
-        <div class="wo-card-h">按部门</div>
-        <div class="wo-card-b">
-          <table class="wo-tbl">
-            <thead><tr><th>部门</th><th class="r">参与</th><th class="r">完成</th><th class="r">超时</th></tr></thead>
-            <tbody>
-              <tr v-for="d in byDept" :key="d.name">
-                <td>{{ d.name }}</td>
-                <td class="r">{{ d.participated }}</td>
-                <td class="r">{{ d.completed }}</td>
-                <td class="r" :class="{ bad: d.overdue > 0 }">{{ d.overdue }}</td>
-              </tr>
-              <tr v-if="!byDept.length"><td colspan="4" class="wo-empty">暂无数据</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- 按时间 -->
-      <div class="wo-card wa-wide">
+      <!-- 近 7 日趋势（整行） -->
+      <div class="wo-card wa-trend">
         <div class="wo-card-h">近 7 日趋势（派发 / 完成）</div>
         <div class="wo-card-b">
-          <div class="wa-trend">
-            <div v-for="d in byDay" :key="d.key" class="wa-trend-col">
-              <div class="wa-trend-bars">
-                <div class="wa-trend-bar dispatched" :style="{ height: barH(d.dispatched, maxDay) }" :title="'派发 ' + d.dispatched"></div>
-                <div class="wa-trend-bar completed" :style="{ height: barH(d.completed, maxDay) }" :title="'完成 ' + d.completed"></div>
-              </div>
-              <div class="wa-trend-label">{{ d.label }}</div>
-            </div>
+          <VChart v-if="hasData" class="wo-chart" :option="trendOption" autoresize />
+          <div v-else class="wa-empty">暂无数据，先在「即时派单」派几张工单。</div>
+        </div>
+      </div>
+
+      <!-- 按人 / 按类别 / 按部门（一行三列） -->
+      <div class="wa-row3">
+        <div class="wo-card">
+          <div class="wo-card-h">按人完成 / 参与（Top {{ topPersons.length }}）</div>
+          <div class="wo-card-b">
+            <VChart v-if="topPersons.length" class="wo-chart" :option="personOption" autoresize />
+            <div v-else class="wa-empty">暂无数据</div>
           </div>
-          <div class="wa-legend"><span class="dot dispatched"></span>派发<span class="dot completed"></span>完成</div>
+        </div>
+
+        <div class="wo-card">
+          <div class="wo-card-h">按类别分布</div>
+          <div class="wo-card-b">
+            <VChart v-if="byCategory.length" class="wo-chart" :option="categoryOption" autoresize />
+            <div v-else class="wa-empty">暂无数据</div>
+          </div>
+        </div>
+
+        <div class="wo-card">
+          <div class="wo-card-h">按部门</div>
+          <div class="wo-card-b">
+            <VChart v-if="byDept.length" class="wo-chart" :option="deptOption" autoresize />
+            <div v-else class="wa-empty">暂无数据</div>
+          </div>
         </div>
       </div>
     </div>
@@ -104,6 +63,25 @@ import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import { isOverdue } from './constants'
 import { _db, listCategories } from './mock/workOrdersMock'
 import { seedDictionaryOnce, seedOrdersOnce } from './mock/seed'
+import { use } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
+import { BarChart, PieChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
+import VChart from 'vue-echarts'
+use([CanvasRenderer, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent])
+
+// 明亮科技配色（鲜亮 tailwind 色 + 线性渐变）
+const DISP2 = ['#38bdf8', '#2563eb']   // 派发：天蓝→蓝
+const DONE2 = ['#34d399', '#10b981']   // 完成：薄荷→翠绿
+const PART2 = ['#c4b5fd', '#8b5cf6']   // 参与：淡紫→紫
+const CAT_COLORS = ['#3b82f6', '#06b6d4', '#8b5cf6', '#22c55e', '#f59e0b', '#ec4899', '#14b8a6', '#6366f1']
+const AXIS_LABEL = '#94a3b8'
+const AXIS_LINE = '#e2e8f0'
+const SPLIT_LINE = '#f1f5f9'
+const NAME_COLOR = '#475569'
+
+const gradV = (c) => ({ type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [{ offset: 0, color: c[0] }, { offset: 1, color: c[1] }] })
+const gradH = (c) => ({ type: 'linear', x: 0, y: 0, x2: 1, y2: 0, colorStops: [{ offset: 0, color: c[1] }, { offset: 1, color: c[0] }] })
 
 const projectStore = useProjectStore()
 const personnelMap = ref({})   // id -> { name, department_id }
@@ -116,6 +94,7 @@ const orders = computed(() => { tick.value; return _db.orders.slice() })
 const recipients = computed(() => { tick.value; return _db.recipients.slice() })
 const events = computed(() => { tick.value; return _db.events.slice() })
 const categories = computed(() => { tick.value; return listCategories() })
+const hasData = computed(() => orders.value.length > 0)
 
 const ov = computed(() => {
   const all = orders.value
@@ -127,7 +106,6 @@ const ov = computed(() => {
   return { total, active, completed, overdue, rate }
 })
 
-// 工单 -> 是否逾期 映射
 const orderById = computed(() => { const m = {}; orders.value.forEach(o => m[o.id] = o); return m })
 
 const byPerson = computed(() => {
@@ -136,21 +114,15 @@ const byPerson = computed(() => {
     if (!acc[pid]) acc[pid] = { id: pid, participated: 0, completed: 0, overdue: 0, respSum: 0, respN: 0 }
     return acc[pid]
   }
-  // 参与 + 响应时长 + 超时
   recipients.value.forEach(r => {
     const a = ensure(r.personnel_id)
     a.participated++
-    if (r.delivered_at && r.read_at) {
-      a.respSum += (new Date(r.read_at) - new Date(r.delivered_at)); a.respN++
-    }
+    if (r.delivered_at && r.read_at) { a.respSum += (new Date(r.read_at) - new Date(r.delivered_at)); a.respN++ }
     const o = orderById.value[r.order_id]
     if (o && isOverdue(o)) a.overdue++
   })
-  // 完成归因：complete 事件的 actor
   events.value.forEach(e => {
-    if (e.action === 'complete' && e.actor_type === 'personnel') {
-      ensure(e.actor_id).completed++
-    }
+    if (e.action === 'complete' && e.actor_type === 'personnel') ensure(e.actor_id).completed++
   })
   return Object.values(acc).map(a => {
     const pm = personnelMap.value[a.id] || {}
@@ -158,23 +130,15 @@ const byPerson = computed(() => {
       ...a,
       name: pm.name || ('#' + a.id),
       dept: pm.department_id ? (deptMap.value[pm.department_id] || '') : '',
-      avgRespText: a.respN ? fmtDur(a.respSum / a.respN) : '—',
     }
   }).sort((x, y) => y.completed - x.completed || y.participated - x.participated)
 })
-const maxPersonCompleted = computed(() => Math.max(1, ...byPerson.value.map(r => r.completed)))
+const topPersons = computed(() => byPerson.value.slice(0, 10))
 
 const byCategory = computed(() => {
   return categories.value.map(c => {
     const list = orders.value.filter(o => o.category_id === c.id)
-    const done = list.filter(o => o.status === 'completed')
-    const durs = done.filter(o => o.finished_at && o.dispatched_at).map(o => new Date(o.finished_at) - new Date(o.dispatched_at))
-    const avg = durs.length ? durs.reduce((a, b) => a + b, 0) / durs.length : null
-    return {
-      id: c.id, name: c.name, total: list.length,
-      rate: list.length ? Math.round(done.length / list.length * 100) : 0,
-      avgDurText: avg != null ? fmtDur(avg) : '—',
-    }
+    return { id: c.id, name: c.name, total: list.length }
   }).filter(c => c.total > 0)
 })
 
@@ -182,8 +146,7 @@ const byDept = computed(() => {
   const acc = {}
   function ensure(name) { if (!acc[name]) acc[name] = { name, participated: 0, completed: 0, overdue: 0 }; return acc[name] }
   byPerson.value.forEach(p => {
-    const name = p.dept || '未分部门'
-    const a = ensure(name)
+    const a = ensure(p.dept || '未分部门')
     a.participated += p.participated
     a.completed += p.completed
     a.overdue += p.overdue
@@ -205,16 +168,57 @@ const byDay = computed(() => {
   })
   return days
 })
-const maxDay = computed(() => Math.max(1, ...byDay.value.flatMap(d => [d.dispatched, d.completed])))
 
-function pct(v, max) { return Math.round((v / max) * 100) + '%' }
-function barH(v, max) { return Math.round((v / max) * 100) + '%' }
-function fmtDur(ms) {
-  const min = Math.round(ms / 60000)
-  if (min < 60) return min + ' 分'
-  const h = Math.floor(min / 60), m = min % 60
-  return m ? `${h} 时 ${m} 分` : `${h} 时`
-}
+// ---- echarts options ----
+const trendOption = computed(() => ({
+  grid: { left: 36, right: 16, top: 28, bottom: 22 },
+  tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+  legend: { top: 0, right: 2, itemWidth: 12, itemHeight: 12, textStyle: { color: NAME_COLOR, fontSize: 11 } },
+  xAxis: { type: 'category', data: byDay.value.map(d => d.label), axisLabel: { color: AXIS_LABEL }, axisLine: { lineStyle: { color: AXIS_LINE } } },
+  yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: SPLIT_LINE } }, axisLabel: { color: AXIS_LABEL } },
+  series: [
+    { name: '派发', type: 'bar', data: byDay.value.map(d => d.dispatched), barWidth: '30%', barGap: '20%', itemStyle: { color: gradV(DISP2), borderRadius: [4, 4, 0, 0] } },
+    { name: '完成', type: 'bar', data: byDay.value.map(d => d.completed), barWidth: '30%', itemStyle: { color: gradV(DONE2), borderRadius: [4, 4, 0, 0] } },
+  ],
+}))
+
+const personOption = computed(() => ({
+  grid: { left: 66, right: 22, top: 28, bottom: 10 },
+  tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+  legend: { top: 0, right: 2, itemWidth: 12, itemHeight: 12, textStyle: { color: NAME_COLOR, fontSize: 11 } },
+  xAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: SPLIT_LINE } }, axisLabel: { color: AXIS_LABEL } },
+  yAxis: { type: 'category', inverse: true, data: topPersons.value.map(r => r.name), axisLabel: { color: NAME_COLOR }, axisLine: { lineStyle: { color: AXIS_LINE } }, axisTick: { show: false } },
+  series: [
+    { name: '完成', type: 'bar', data: topPersons.value.map(r => r.completed), barWidth: 8, itemStyle: { color: gradH(DONE2), borderRadius: [0, 4, 4, 0] } },
+    { name: '参与', type: 'bar', data: topPersons.value.map(r => r.participated), barWidth: 8, itemStyle: { color: gradH(PART2), borderRadius: [0, 4, 4, 0] } },
+  ],
+}))
+
+const categoryOption = computed(() => {
+  const data = byCategory.value.map((c, i) => ({ name: c.name, value: c.total, itemStyle: { color: CAT_COLORS[i % CAT_COLORS.length] } }))
+  return {
+    tooltip: { trigger: 'item', formatter: '{b}: {c} 单 ({d}%)' },
+    legend: { bottom: 0, itemWidth: 10, itemHeight: 10, textStyle: { color: NAME_COLOR, fontSize: 11 } },
+    series: [{
+      type: 'pie', radius: ['44%', '66%'], center: ['50%', '42%'], data,
+      itemStyle: { borderColor: '#fff', borderWidth: 2 },
+      label: { color: NAME_COLOR, fontSize: 11, formatter: '{b}\n{c} 单' },
+      labelLine: { length: 6, length2: 6 },
+    }],
+  }
+})
+
+const deptOption = computed(() => ({
+  grid: { left: 40, right: 16, top: 28, bottom: 22 },
+  tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+  legend: { top: 0, right: 2, itemWidth: 12, itemHeight: 12, textStyle: { color: NAME_COLOR, fontSize: 11 } },
+  xAxis: { type: 'category', data: byDept.value.map(d => d.name), axisLabel: { color: AXIS_LABEL, interval: 0 }, axisLine: { lineStyle: { color: AXIS_LINE } } },
+  yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: SPLIT_LINE } }, axisLabel: { color: AXIS_LABEL } },
+  series: [
+    { name: '完成', type: 'bar', data: byDept.value.map(d => d.completed), barWidth: '26%', itemStyle: { color: gradV(DONE2), borderRadius: [4, 4, 0, 0] } },
+    { name: '参与', type: 'bar', data: byDept.value.map(d => d.participated), barWidth: '26%', itemStyle: { color: gradV(PART2), borderRadius: [4, 4, 0, 0] } },
+  ],
+}))
 
 async function loadMeta() {
   const pid = projectStore.currentProjectId
@@ -241,20 +245,27 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-/* 页面专属布局(仅排版，颜色全走 tokens / wo-skin) */
-.wa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.wa-wide { grid-column: 1 / -1; }
+/* 整页填满 PageLayout 滚动区, 图表 flex 自适应剩余高度 → 不产生垂直滚动条 */
+.wa-wrap { display: flex; flex-direction: column; height: 100%; gap: 14px; min-height: 0; }
 
-/* 近 7 日趋势柱状(颜色用 tokens) */
-.wa-trend { display: flex; align-items: flex-end; gap: 14px; height: 140px; padding: 8px 4px 0; }
-.wa-trend-col { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; }
-.wa-trend-bars { flex: 1; display: flex; align-items: flex-end; gap: 4px; width: 100%; justify-content: center; }
-.wa-trend-bar { width: 22%; min-height: 2px; border-radius: 3px 3px 0 0; }
-.wa-trend-bar.dispatched { background: #3b82f6; }
-.wa-trend-bar.completed { background: var(--success); }
-.wa-trend-label { font-size: 11px; color: var(--text-3); margin-top: 6px; font-family: var(--font-num); }
-.wa-legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); margin-top: 10px; }
-.wa-legend .dot { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-.wa-legend .dot.dispatched { background: #3b82f6; margin-left: 8px; }
-.wa-legend .dot.completed { background: var(--success); margin-left: 8px; }
+/* 概览卡: 固定高, 去掉 wo-skin 自带的 margin-bottom(gap 已负责间距) */
+.wa-kpi { flex-shrink: 0; margin-bottom: 0; }
+.wa-kpi .wo-kpi { padding: 12px; }
+
+/* 卡片改为 flex 列, 让 card-b 撑满剩余高度; 去掉 margin / border(按需求归 0) */
+.wa-wrap .wo-card { margin: 0; border: 0; display: flex; flex-direction: column; min-height: 0; }
+.wa-trend { flex: 1 1 36%; }
+.wa-row3 { flex: 1 1 64%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; min-height: 0; }
+.wa-row3 .wo-card { min-height: 0; }
+
+/* card-b 压缩内边距并撑满 */
+.wa-wrap .wo-card-b { flex: 1; min-height: 0; padding: 8px 12px; }
+.wo-chart { height: 100%; width: 100%; box-sizing: border-box; }
+.wa-empty { height: 100%; display: flex; align-items: center; justify-content: center; color: var(--text-3); font-size: 13px; }
+
+@media (max-width: 1100px) {
+  .wa-wrap { height: auto; }
+  .wa-row3 { grid-template-columns: 1fr; }
+  .wa-trend, .wa-row3 .wo-card { min-height: 280px; }
+}
 </style>

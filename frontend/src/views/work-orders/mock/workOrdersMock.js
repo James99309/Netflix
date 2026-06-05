@@ -3,7 +3,7 @@
 // 结构严格对齐未来后端表；localStorage 持久化。
 import { ACTION_TO_STATUS, ALLOWED_ACTIONS } from '../constants'
 
-const LS_KEY = 'netflex_wo_mock_v1'
+const LS_KEY = 'netflex_wo_mock_v2'   // v2: 扩充示例数据(5类别/5状态/近7日分布), 弃用 v1 旧种子
 let _id = 1
 const nextId = () => _id++
 
@@ -139,6 +139,26 @@ export function applyAction(orderId, action, { actorType, actorId, loc = {}, not
   addEvent(orderId, { actorType, actorId, action, loc, note })
   persist(); return order
 }
+
+// ---- 从工单移除某参与人; 若是唯一参与人 → 撤销整单; 否则仅移除该参与人 ----
+export function removeRecipientFromOrder(orderId, personnelId, { actorType = 'admin', actorId = 0 } = {}) {
+  const order = db.orders.find(o => o.id === orderId)
+  if (!order) return { result: 'not_found' }
+  const recs = db.recipients.filter(r => r.order_id === orderId)
+  if (recs.length <= 1) {
+    if (order.status !== 'completed' && order.status !== 'cancelled') {
+      applyAction(orderId, 'cancel', { actorType, actorId, note: '移除唯一参与人，撤销工单' })
+    }
+    return { result: 'order_cancelled' }
+  }
+  db.recipients = db.recipients.filter(r => !(r.order_id === orderId && r.personnel_id === personnelId))
+  addEvent(orderId, { actorType, actorId, action: 'remove_recipient', note: '从工单移除参与人 #' + personnelId })
+  persist()
+  return { result: 'recipient_removed' }
+}
+
+// 供 seed 回写后强制持久化（直接改 order 时间戳后调用）
+export function _persist() { persist() }
 
 export function _resetAll() {
   db.orders = []; db.recipients = []; db.events = []

@@ -618,6 +618,10 @@ const props = defineProps({
   floatingLayout: { type: Boolean, default: false },
   // 2026-06-01: 左侧人员列表折叠态 → 楼栋缩略条 left 定位跟随
   personnelListCollapsed: { type: Boolean, default: false },
+  // 2026-06-05: 图层强制覆盖 (派单页用 { device:false } 屏蔽设备/天线, 保留人员/标识物).
+  //   默认 null → 完全不改变 RTP 行为 (indoorLayers 初值/持久化均与原来一致).
+  //   非 null 时: 覆盖键被强制为给定值且不可被开关改回, 且不写入共享 localStorage (不污染 RTP 偏好).
+  layerOverrides: { type: Object, default: null },
 })
 const emit = defineEmits(['exit'])
 
@@ -1300,7 +1304,22 @@ const INDOOR_LAYERS = [
 ]
 const indoorLayers = ref({ device: true, person: true, landmark: true, cluster: true })
 try { const _lv = localStorage.getItem('lmg.indoor.layers'); if (_lv) Object.assign(indoorLayers.value, JSON.parse(_lv)) } catch (_) {}
-watch(indoorLayers, (v) => { try { localStorage.setItem('lmg.indoor.layers', JSON.stringify(v)) } catch (_) {} }, { deep: true })
+// 2026-06-05: 强制图层覆盖 (派单页 device:false). 默认 null → 不改变任何行为.
+if (props.layerOverrides && typeof props.layerOverrides === 'object') {
+  Object.assign(indoorLayers.value, props.layerOverrides)
+}
+watch(indoorLayers, (v) => {
+  // 强制覆盖键: 持续钳制, 防开关改回 (RTP 无 overrides → 不进此分支)
+  if (props.layerOverrides && typeof props.layerOverrides === 'object') {
+    let _patched = false
+    for (const k in props.layerOverrides) {
+      if (v[k] !== props.layerOverrides[k]) { v[k] = props.layerOverrides[k]; _patched = true }
+    }
+    if (_patched) return   // 钳制写回会再次触发本 watch, 跳过持久化
+    return                 // overrides 模式下不写入共享 localStorage, 不污染 RTP 偏好
+  }
+  try { localStorage.setItem('lmg.indoor.layers', JSON.stringify(v)) } catch (_) {}
+}, { deep: true })
 // 聚合 layer 关 → 强制不聚合 (不改共享 store, 用只读代理叠加本地开关)
 const clusterSettingsForView = reactive({
   get enabled() { return clusterStore.enabled && indoorLayers.value.cluster },

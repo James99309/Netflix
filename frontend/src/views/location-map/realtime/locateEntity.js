@@ -97,7 +97,8 @@ export async function locateEntity(key, ctx) {
     selectedAreaId.value = pos.indoor.area_id
     currentFloorId.value = pos.indoor.floor_id
     if (mode.value !== 'indoor') {
-      await onRequestEnterIndoor(pos.indoor.area_id)
+      // 透传目标楼层: 定位进室内要落在目标对象所在楼层, 而非默认基准层
+      await onRequestEnterIndoor(pos.indoor.area_id, pos.indoor.floor_id)
     }
     // IndoorViewEmbedded 渲染基于真实 backend devices (不含 mock).
     // mock 对讲机 indoor 时 querySelector 找不到 marker, fallback toast 显示位置.

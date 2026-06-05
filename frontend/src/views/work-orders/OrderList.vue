@@ -21,15 +21,6 @@
       </div>
     </template>
 
-    <!-- 统计卡 -->
-    <div class="wo-kpi-row">
-      <div class="wo-kpi"><div class="wo-kv">{{ stats.total }}</div><div class="wo-kl">总工单</div></div>
-      <div class="wo-kpi"><div class="wo-kv accent">{{ stats.active }}</div><div class="wo-kl">进行中</div></div>
-      <div class="wo-kpi"><div class="wo-kv ok">{{ stats.completed }}</div><div class="wo-kl">已完成</div></div>
-      <div class="wo-kpi"><div class="wo-kv bad">{{ stats.overdue }}</div><div class="wo-kl">已逾期</div></div>
-      <div class="wo-kpi"><div class="wo-kv">{{ stats.rate }}%</div><div class="wo-kl">完成率</div></div>
-    </div>
-
     <!-- 表格 -->
     <div class="wo-card">
       <table class="wo-tbl">
@@ -123,16 +114,6 @@ const pagedRows = computed(() => {
   const start = (page.value - 1) * pageSize.value
   return filteredRows.value.slice(start, start + pageSize.value)
 })
-const stats = computed(() => {
-  const all = allOrders.value
-  const total = all.length
-  const active = all.filter(o => o.status === 'in_progress' || o.status === 'paused' || o.status === 'dispatched').length
-  const completed = all.filter(o => o.status === 'completed').length
-  const overdue = all.filter(o => isOverdue(o)).length
-  const rate = total ? Math.round(completed / total * 100) : 0
-  return { total, active, completed, overdue, rate }
-})
-
 watch([filterStatus, filterCategory, filterKeyword], () => { page.value = 1 })
 
 function catName(id) { const c = categories.value.find(x => x.id === id); return c ? c.name : '—' }

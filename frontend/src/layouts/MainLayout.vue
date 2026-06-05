@@ -322,10 +322,10 @@ const menuSections = computed(() => {
           { path: '/patrol/settings',   label: '参数配置',   icon: SlidersHorizontal },
         ] },
         { path: '/work-orders', label: '服务工单', icon: Wrench, children: [
+          { path: '/work-orders/analytics',  label: '统计分析', icon: BarChart3 },
           { path: '/work-orders/dispatch',   label: '即时派单', icon: Send },
           { path: '/work-orders/list',       label: '工单列表', icon: ClipboardList },
           { path: '/work-orders/dictionary', label: '内容字典', icon: BookText },
-          { path: '/work-orders/analytics',  label: '统计分析', icon: BarChart3 },
         ] },
         { groupLabel: '录音管理' },
         { path: '/call-recordings', label: '通话录音', icon: Mic },

@@ -26,6 +26,7 @@ export const ACTION_LABEL = {
   dispatched: '派发', delivered: '已送达', read: '已阅读',
   start: '开始执行', pause: '暂停', resume: '继续',
   complete: '完成', cancel: '取消',
+  remove_recipient: '移除参与人',
 }
 // 合法流转：当前状态 -> 允许动作（任一参与人或管理员均可触发）
 export const ALLOWED_ACTIONS = {
