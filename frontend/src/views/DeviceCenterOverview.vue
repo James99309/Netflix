@@ -16,9 +16,11 @@
 <template>
   <PageLayout>
     <template #top>
-      <div class="dc-ovw-top">
-        <NfBreadcrumb :items="[{ label: '设备中心' }, { label: '概览' }]" />
-        <button class="btn-refresh" :disabled="loading" @click="reloadAll">
+      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '设备中心' }, { label: '设备概览' }]" />
+      <div class="dc-head">
+        <span class="page-title">设备概览</span>
+        <span class="spacer"></span>
+        <button class="ctrl" :disabled="loading" @click="reloadAll">
           <RefreshCw :size="14" :class="{ spinning: loading }" /> 刷新
         </button>
       </div>
@@ -28,7 +30,7 @@
       <SystemSegmented v-model="systemId" @update:modelValue="onSystemChange" />
 
       <div class="kpi-row">
-        <div v-for="k in kpis" :key="k.key" class="kpi" :class="k.cls"
+        <div v-for="k in kpis" :key="k.key" class="kpi card" :class="k.cls"
              :style="k.clickable ? 'cursor: pointer;' : ''"
              @click="k.onClick && k.onClick()">
           <div class="kpi-lbl">{{ k.label }}</div>
@@ -39,17 +41,17 @@
 
       <div class="row row-2">
         <div class="card trend-card">
-          <div class="card-head"><TrendingUp :size="14" /> 24 小时在线率趋势</div>
+          <div class="card-h"><TrendingUp :size="14" /> 24 小时在线率趋势</div>
           <VChart v-if="trendOption" class="chart-area" :option="trendOption" autoresize />
           <div v-else class="loading-tip">加载中…</div>
         </div>
         <div class="card pie-card">
-          <div class="card-head"><PieChart :size="14" /> 设备类型分布</div>
+          <div class="card-h"><PieChart :size="14" /> 设备类型分布</div>
           <VChart v-if="pieOption" class="chart-area" :option="pieOption" autoresize />
           <div v-else class="loading-tip">加载中…</div>
         </div>
         <div class="card by-type-alarm-card">
-          <div class="card-head"><AlertCircle :size="14" /> 按设备类型告警 (7d)</div>
+          <div class="card-h"><AlertCircle :size="14" /> 按设备类型告警 (7d)</div>
           <VChart v-if="byTypeAlarmOption" class="chart-area" :option="byTypeAlarmOption" autoresize />
           <div v-else class="loading-tip">加载中…</div>
         </div>
@@ -57,8 +59,15 @@
 
       <div class="row row-3">
         <div class="card top-fault-card">
-          <div class="card-head"><AlertCircle :size="14" /> Top 故障设备 (7d)</div>
+          <div class="card-h"><AlertCircle :size="14" /> Top 故障设备 (7d)</div>
           <table class="top-tbl" v-if="topFault.length">
+            <thead>
+              <tr class="tbl-head-row">
+                <th class="rank">#</th>
+                <th>设备名称</th>
+                <th class="cnt">告警次数</th>
+              </tr>
+            </thead>
             <tbody>
               <tr v-for="(item, i) in topFault" :key="item.device_id" @click="onTopFaultClick(item)">
                 <td class="rank">{{ i + 1 }}</td>
@@ -70,7 +79,7 @@
           <div v-else class="loading-tip">暂无</div>
         </div>
         <div class="card by-sys-card">
-          <div class="card-head"><BarChart3 :size="14" /> 按系统对比</div>
+          <div class="card-h"><BarChart3 :size="14" /> 按系统对比</div>
           <VChart v-if="bySysOption" class="chart-area" :option="bySysOption" autoresize />
           <div v-else class="loading-tip">加载中…</div>
         </div>
@@ -131,20 +140,23 @@ function deltaSub() {
 
 const trendOption = computed(() => trend.value.length ? {
   xAxis: { type: 'category', data: trend.value.map(p => (p.ts || '').slice(11, 16)),
-           axisLabel: { fontSize: 10 } },
-  yAxis: { type: 'value', max: 1, axisLabel: { formatter: v => (v * 100).toFixed(0) + '%' } },
+           axisLabel: { fontSize: 10, color: '#94a3b8' },
+           axisLine: { lineStyle: { color: '#e2e8f0' } } },
+  yAxis: { type: 'value', max: 1, axisLabel: { formatter: v => (v * 100).toFixed(0) + '%', color: '#94a3b8' },
+           axisLine: { lineStyle: { color: '#e2e8f0' } } },
   tooltip: { trigger: 'axis', formatter: ps =>
     ps.map(p => `${p.axisValue}: ${(p.value * 100).toFixed(1)}%`).join('<br/>') },
   series: [{ type: 'line', smooth: true, showSymbol: false,
              data: trend.value.map(p => p.online_rate),
-             areaStyle: { opacity: 0.15 }, lineStyle: { width: 2, color: '#3b82f6' },
-             itemStyle: { color: '#3b82f6' } }],
+             areaStyle: { color: 'rgba(6,182,212,0.12)' }, lineStyle: { width: 2, color: '#06b6d4' },
+             itemStyle: { color: '#06b6d4' } }],
   grid: { left: 50, right: 20, top: 20, bottom: 30 },
 } : null)
 
 const pieOption = computed(() => byType.value.length ? {
   tooltip: { trigger: 'item' },
   legend: { type: 'scroll', orient: 'horizontal', bottom: 0 },
+  color: ['#06b6d4','#f59e0b','#10b981','#8b5cf6','#ef4444','#3b82f6'],
   series: [{ type: 'pie', radius: ['40%', '70%'],
     data: byType.value.map(x => ({ name: x.product_type, value: x.count })) }],
 } : null)
@@ -163,17 +175,18 @@ const byTypeAlarmOption = computed(() => {
       },
     },
     grid: { left: 80, right: 20, top: 10, bottom: 30 },
-    xAxis: { type: 'value', minInterval: 1 },
+    xAxis: { type: 'value', minInterval: 1, axisLabel: { color: '#94a3b8' }, axisLine: { lineStyle: { color: '#e2e8f0' } } },
     yAxis: {
       type: 'category', inverse: true,
       data: items.map(x => x.device_type),
-      axisLabel: { fontSize: 11 },
+      axisLabel: { fontSize: 11, color: '#94a3b8' },
+      axisLine: { lineStyle: { color: '#e2e8f0' } },
     },
     series: [{
       type: 'bar',
       data: items.map(x => ({
         value: x.alarm_count,
-        itemStyle: { color: x.alarm_count > 0 ? '#ef4444' : '#d1d5db' },
+        itemStyle: { color: x.alarm_count > 0 ? '#f59e0b' : '#d1d5db' },
       })),
       label: { show: true, position: 'right', fontSize: 11, formatter: '{c}' },
       barMaxWidth: 18,
@@ -186,8 +199,9 @@ const bySysOption = computed(() => bySystem.value.length ? {
   legend: { data: ['在线', '离线', '故障'], bottom: 0, fontSize: 12 },
   xAxis: { type: 'category',
            data: bySystem.value.map(x => x.system_name),
-           axisLabel: { fontSize: 11, interval: 0, rotate: bySystem.value.length > 4 ? 30 : 0 } },
-  yAxis: { type: 'value' },
+           axisLabel: { fontSize: 11, interval: 0, rotate: bySystem.value.length > 4 ? 30 : 0, color: '#94a3b8' },
+           axisLine: { lineStyle: { color: '#e2e8f0' } } },
+  yAxis: { type: 'value', axisLabel: { color: '#94a3b8' }, axisLine: { lineStyle: { color: '#e2e8f0' } } },
   series: [
     { name: '在线', type: 'bar', stack: 's', itemStyle: { color: '#10b981' },
       emphasis: { focus: 'series' },
@@ -249,10 +263,21 @@ onMounted(reloadAll)
 /* 强制本页 pg-scroll 不滚动 (默认是 auto), 让 dc-ovw 填满后内容自适应 */
 :deep(.pg-scroll) { overflow: hidden !important; padding: 12px 16px !important; }
 
-.dc-ovw-top { display: flex; justify-content: space-between; align-items: center; }
+/* ── 巡更范式 ── */
+.dc-head { display:flex; align-items:center; gap:8px; padding:8px 0 12px; font-family:var(--font-cn); }
+.page-title { font-size:15px; font-weight:600; color:var(--text); font-family:var(--font-cn); }
+.spacer { flex:1; }
+.ctrl { display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--white); color:var(--text); font-size:13px; font-family:var(--font-cn); cursor:pointer; }
+.ctrl:hover { background:var(--surface); }
+.ctrl:disabled { opacity:.5; cursor:not-allowed; }
+.card { background:var(--white); border:1px solid var(--border-light); border-radius:var(--radius); overflow:hidden; font-family:var(--font-cn); display:flex; flex-direction:column; min-height:0; }
+.card-h { padding:12px 16px; font-size:13px; font-weight:600; color:var(--text); border-bottom:1px solid var(--border-light); background:var(--surface); display:flex; align-items:center; gap:6px; flex-shrink:0; }
+
+/* ── 布局 ── */
 .dc-ovw {
   height: 100%;
   display: grid;
+  font-family: var(--font-cn);
   /* KPI auto + segmented auto + 两行 chart 1fr 1fr 等分剩余 */
   grid-template-rows: auto auto 1fr 1fr;
   gap: 8px;
@@ -260,8 +285,10 @@ onMounted(reloadAll)
   min-height: 0;
 }
 
+/* ── KPI 行 ── */
 .kpi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
-.kpi { background: var(--card-bg, #fff); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border, #e5e7eb); display: flex; flex-direction: column; justify-content: center; min-height: 0; }
+/* .kpi extends .card; override padding and layout for compact KPI style */
+.kpi { padding: 8px 12px; justify-content: center; min-width: 0; }
 .kpi:hover { transform: translateY(-1px); }
 .kpi-lbl { font-size: 11px; color: var(--text-muted, #6b7280); }
 .kpi-num { font-size: 20px; font-weight: 700; margin: 1px 0; color: var(--text, #111827); line-height: 1.15; }
@@ -270,23 +297,25 @@ onMounted(reloadAll)
 .kpi-red   .kpi-num { color: #ef4444; }
 .kpi-sub { font-size: 10px; color: var(--text-muted, #6b7280); min-height: 12px; line-height: 1.2; }
 
+/* ── 图表行 ── */
 .row { display: grid; gap: 8px; min-height: 0; }
 .row-2 { grid-template-columns: 1.2fr 1fr 1fr; }
 .row-3 { grid-template-columns: 2fr 1fr; }
-.card { background: var(--card-bg, #fff); border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
-.card-head { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; margin-bottom: 4px; color: var(--text, #111827); flex-shrink: 0; }
-.chart-area { flex: 1; min-height: 0; }
+.chart-area { flex: 1; min-height: 0; padding: 8px; }
 .loading-tip { color: var(--text-muted, #6b7280); padding: 16px 0; text-align: center; flex: 1; display: flex; align-items: center; justify-content: center; font-size: 12px; }
 
-.top-tbl { width: 100%; font-size: 12px; border-collapse: collapse; flex: 1; overflow-y: auto; display: block; }
-.top-tbl tr { cursor: pointer; }
-.top-tbl tr:hover { background: var(--bg-hover, #f9fafb); }
-.top-tbl td { padding: 4px 8px; border-bottom: 1px solid var(--border, #e5e7eb); }
+/* ── Top 故障表 (loc-tbl 风格) ── */
+.top-tbl { width: 100%; font-size: 12px; border-collapse: collapse; flex: 1; overflow-y: auto; display: block; font-family: var(--font-cn); }
+.top-tbl .tbl-head-row { background: var(--surface); }
+.top-tbl th { padding: 5px 8px; text-align: left; font-size: 11px; font-weight: 600; color: var(--text-muted, #6b7280); border-bottom: 1px solid var(--border-light); white-space: nowrap; }
+.top-tbl th.rank { width: 22px; }
+.top-tbl th.cnt { text-align: right; width: 60px; }
+.top-tbl tbody tr { cursor: pointer; }
+.top-tbl tbody tr:hover { background: var(--bg-hover, #f9fafb); }
+.top-tbl td { padding: 4px 8px; border-bottom: 1px solid var(--border-light, #e5e7eb); }
 .top-tbl td.rank { width: 22px; color: var(--text-muted, #6b7280); font-weight: 600; }
 .top-tbl td.cnt { text-align: right; color: #ef4444; font-weight: 600; white-space: nowrap; width: 60px; }
 
-.btn-refresh { padding: 4px 10px; border: 1px solid var(--border, #d1d5db); background: var(--card-bg, #fff); border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
-.btn-refresh:disabled { opacity: 0.5; cursor: not-allowed; }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 

@@ -5,7 +5,8 @@
 <template>
   <PageLayout>
     <template #top>
-      <NfBreadcrumb :items="[{ label: '设备中心', to: '/device-center/overview' }, { label: '系统拓扑' }]" />
+      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '设备中心' }, { label: '系统拓扑' }]" />
+      <div class="dc-head"><span class="page-title">系统拓扑</span></div>
     </template>
     <div class="topo-wrap">
       <div v-if="!projectId" class="muted center" style="padding:60px">
@@ -46,11 +47,14 @@ const projectId = computed(() => currentProjectId.value)
   width: 100%;
   height: calc(100vh - 140px);
   min-height: 480px;
-  background: var(--white, #ffffff);
-  border: 1px solid var(--border-light, #e2e8f0);
-  border-radius: var(--radius-sm, 8px);
+  background: var(--white);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
   overflow: hidden;
+  font-family: var(--font-cn);
 }
 .muted { color: var(--text-3, #94a3b8); }
 .center { text-align: center; }
+.dc-head { display:flex; align-items:center; gap:8px; padding:8px 0 12px; font-family:var(--font-cn); }
+.page-title { font-size:15px; font-weight:600; color:var(--text); font-family:var(--font-cn); }
 </style>

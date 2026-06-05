@@ -19,40 +19,39 @@
 <template>
   <PageLayout>
     <template #top>
-      <NfBreadcrumb :items="[{ label: '设备中心' }, { label: '列表' }]" />
-    </template>
+      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '设备中心' }, { label: '设备列表' }]" />
+      <div class="dc-head"><span class="page-title">设备列表</span></div>
 
-    <div class="dc-list">
       <!-- 设备类型 Tabs -->
-      <div class="type-tabs">
+      <div class="tabs-bar">
         <button v-for="t in typeTabs" :key="t.key"
-                class="type-tab"
+                class="tab-btn"
                 :class="{ active: activeType === t.key }"
                 @click="onSelectType(t.key)">
           <span class="t-name">{{ t.label }}</span>
-          <span class="t-cnt">{{ t.count }}</span>
+          <span class="tab-num">{{ t.count }}</span>
         </button>
         <div v-if="!typeTabs.length" class="no-types">暂无设备</div>
       </div>
 
       <!-- 每 Tab 内独立筛选 -->
       <div class="filters">
-        <input v-model="search" placeholder="🔍 搜索名称 / IP / 型号" class="f-input" />
-        <select v-model="systemFilter" class="f-select" @change="resetPage">
+        <input v-model="search" placeholder="🔍 搜索名称 / IP / 型号" class="ctrl" />
+        <select v-model="systemFilter" class="ctrl" @change="resetPage">
           <option :value="null">系统: 全部</option>
           <option v-for="s in systems" :key="s.id" :value="s.id">{{ s.name }}</option>
         </select>
-        <select v-model="statusFilter" class="f-select" @change="resetPage">
+        <select v-model="statusFilter" class="ctrl" @change="resetPage">
           <option value="">状态: 全部</option>
           <option value="online">在线</option>
           <option value="offline">离线</option>
           <option value="fault">故障</option>
         </select>
-        <select v-model="areaFilter" class="f-select" @change="onAreaChange">
+        <select v-model="areaFilter" class="ctrl" @change="onAreaChange">
           <option :value="null">区域: 全部</option>
           <option v-for="a in areas" :key="a.id" :value="a.id">{{ a.name }}</option>
         </select>
-        <select v-model="floorFilter" class="f-select"
+        <select v-model="floorFilter" class="ctrl"
                 :disabled="!areaFilter || !floorsOfArea.length"
                 @change="resetPage">
           <option :value="null">楼层: {{ areaFilter ? '全部' : '(先选区域)' }}</option>
@@ -60,10 +59,11 @@
         </select>
         <span class="f-count">{{ filteredDevices.length }} 条结果</span>
       </div>
+    </template>
 
-      <!-- 表格 -->
-      <div class="tbl-wrap">
-        <table class="dev-tbl">
+    <!-- 表格 (tbl-wrap 直接做滚动容器, 表头 sticky 相对它锁定; 同通话录音 verified 结构) -->
+    <div class="tbl-wrap">
+      <table class="loc-tbl">
           <thead>
             <tr>
               <th class="th-idx">#</th>
@@ -87,25 +87,23 @@
               <td class="td-mono">{{ d.device_ip || '—' }}</td>
               <td>{{ systemName(d.system_id) }}</td>
               <td>
-                <span class="status-dot" :class="`s-${d.status}`"></span>
-                <span class="status-text">{{ statusLabel(d.status) }}</span>
+                <span class="status-badge" :class="d.status">{{ statusLabel(d.status) }}</span>
               </td>
               <td>{{ locationAreaFloor(d) }}</td>
               <td class="td-desc">{{ d.location_desc || d.location || '—' }}</td>
               <td class="td-mono">{{ formatTime(d.last_seen_at) }}</td>
               <td class="td-act">
-                <button class="btn-icon" @click="openLocation(d)" title="查看位置">
-                  <MapPin :size="14" />
+                <button class="action-link" @click="openLocation(d)" title="查看位置">
+                  <MapPin :size="13" />
                 </button>
-                <button class="btn-link" @click="openDetail(d)">详情</button>
+                <button class="action-link" @click="openDetail(d)">详情</button>
               </td>
             </tr>
             <tr v-if="!pagedDevices.length">
               <td colspan="10" class="empty-tip">该类型下暂无匹配设备</td>
             </tr>
           </tbody>
-        </table>
-      </div>
+      </table>
     </div>
 
     <template #bottom>
@@ -412,114 +410,63 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.dc-list { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; }
-:deep(.pg-scroll) { padding: 12px 16px !important; background: #f9fafb; }
+/* === 根容器 === */
+.dc-list { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; font-family: var(--font-cn); }
+:deep(.pg-scroll) { padding: 12px 16px !important; background: var(--surface, #f9fafb); }
 
-/* === 设备类型 Tabs === */
-.type-tabs {
-  display: flex; gap: 4px;
-  border-bottom: 1px solid #e5e7eb;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  padding: 4px 0 0 0;
-  flex-shrink: 0;
-}
-.type-tab {
-  padding: 6px 14px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 6px 6px 0 0;
-  cursor: pointer;
-  color: #6b7280;
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 13px;
-}
-.type-tab:hover:not(.active) { background: #f3f4f6; }
-.type-tab.active {
-  background: #fff;
-  color: #111827;
-  font-weight: 600;
-  border-color: #e5e7eb;
-  border-bottom: 2px solid var(--primary, #3b82f6);
-  margin-bottom: -1px;
-}
-.t-cnt {
-  font-size: 11px;
-  padding: 1px 8px;
-  background: #fef3e7;       /* 浅橙 badge - 参考用户截图 */
-  border-radius: 10px;
-  color: #d97706;
-  font-weight: 600;
-  min-width: 18px;
-  text-align: center;
-}
-.type-tab.active .t-cnt { background: #fde68a; color: #b45309; }
-.no-types { padding: 12px; color: #9ca3af; font-style: italic; }
+/* === 标题行 === */
+.dc-head { display:flex; align-items:center; gap:8px; padding:8px 0 12px; font-family:var(--font-cn); }
+.page-title { font-size:15px; font-weight:600; color:var(--text); font-family:var(--font-cn); }
+
+/* === 类型 Tabs === */
+.tabs-bar { display:flex; gap:4px; align-items:center; border-bottom:1px solid var(--border-light); margin:0 0 12px; flex-wrap:wrap; }
+.tab-btn { display:inline-flex; align-items:center; gap:6px; padding:10px 16px; border:none; background:transparent; font-size:13px; color:var(--text-3); cursor:pointer; border-bottom:2px solid transparent; margin-bottom:-1px; font-family:var(--font-cn); }
+.tab-btn.active { color:var(--text); font-weight:600; border-bottom-color:var(--accent); }
+.tab-num { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 6px; border-radius:9px; background:var(--surface); font-size:11px; color:var(--text-3); }
+.tab-btn.active .tab-num { background:var(--accent-bg, rgba(6,182,212,.12)); color:var(--accent); }
+.no-types { padding: 12px; color: var(--text-3); font-style: italic; }
 
 /* === 筛选行 === */
-.filters {
-  display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
-  flex-shrink: 0;
-}
-.f-input {
-  padding: 6px 10px; border: 1px solid #e5e7eb; border-radius: 4px;
-  background: #fff; font-size: 13px; min-width: 220px;
-}
-.f-select {
-  padding: 6px 10px; border: 1px solid #e5e7eb; border-radius: 4px;
-  background: #fff; font-size: 13px; cursor: pointer;
-}
-.f-count { font-size: 12px; color: #6b7280; margin-left: auto; }
+.filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; flex-shrink: 0; }
+.ctrl { display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--white); color:var(--text); font-size:13px; font-family:var(--font-cn); cursor:pointer; }
+.ctrl:hover { background:var(--surface); }
+input.ctrl { min-width: 220px; }
+.f-count { font-size: 12px; color: var(--text-3); margin-left: auto; }
 
-/* === 表格 (白色背景) === */
+/* === 表格 === */
 .tbl-wrap {
-  flex: 1; min-height: 0; overflow: auto;
-  background: #fff;
-  border: 1px solid #e5e7eb;
+  height: 100%; overflow: auto;
+  border: 1px solid var(--border-light);
   border-radius: 8px;
+  font-family: var(--font-cn);
 }
-.dev-tbl { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; }
-.dev-tbl thead { position: sticky; top: 0; background: #f9fafb; z-index: 1; }
-.dev-tbl th, .dev-tbl td {
-  padding: 8px 12px; text-align: left;
-  border-bottom: 1px solid #f3f4f6; white-space: nowrap;
-  background: inherit;
-}
-.dev-tbl th { font-weight: 600; color: #111827; font-size: 12px; background: #f9fafb; }
-.dev-tbl tbody tr { background: #fff; }
-.dev-tbl tbody tr:hover { background: #f9fafb; }
-.dev-tbl tr.highlight { background: rgba(59, 130, 246, 0.06) !important; }
-.dev-tbl tr.highlight:hover { background: rgba(59, 130, 246, 0.1) !important; }
-.th-idx, .td-idx { width: 1%; color: #9ca3af; font-weight: 500; text-align: center; }
+.loc-tbl { width:100%; border-collapse:separate; border-spacing:0; font-size:13px; font-family:var(--font-cn); background:var(--white); min-width: 900px; }
+.loc-tbl thead th { position:sticky; top:0; z-index:1; background:var(--surface); text-align:left; font-weight:600; font-size:12px; color:var(--text-3); padding:10px; border-bottom:1px solid var(--border-light); white-space:nowrap; }
+.loc-tbl tbody td { padding:10px; border-bottom:1px solid var(--border-light); color:var(--text); background:var(--white); white-space:nowrap; }
+.loc-tbl tbody tr:hover td { background:var(--surface-hover, var(--surface)); }
+.loc-tbl tr.highlight td { background: rgba(6,182,212,.06) !important; }
+.loc-tbl tr.highlight:hover td { background: rgba(6,182,212,.11) !important; }
+.th-idx, .td-idx { width: 1%; color: var(--text-3); font-weight: 500; text-align: center; }
 .th-act { width: 1%; }
 .td-name { font-weight: 500; }
-.td-mono { font-family: ui-monospace, monospace; font-size: 12px; color: #6b7280; }
+.td-mono { font-family: ui-monospace, monospace; font-size: 12px; color: var(--text-3); }
 .td-desc { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .td-act { display: flex; gap: 4px; align-items: center; }
 
-.status-dot {
-  display: inline-block; width: 8px; height: 8px;
-  border-radius: 50%; margin-right: 6px; vertical-align: middle;
-}
-.s-online { background: #10b981; }
-.s-offline { background: #9ca3af; }
-.s-fault { background: #ef4444; }
-.status-text { vertical-align: middle; }
+/* === 状态胶囊 === */
+.status-badge { display:inline-flex; align-items:center; gap:5px; padding:2px 9px; border-radius:12px; font-size:11.5px; font-weight:550; white-space:nowrap; }
+.status-badge::before { content:''; width:6px; height:6px; border-radius:50%; }
+.status-badge.online { background:var(--success-bg); color:var(--success); }
+.status-badge.online::before { background:var(--success); }
+.status-badge.fault { background:#fef2f2; color:#b91c1c; }
+.status-badge.fault::before { background:#ef4444; }
+.status-badge.offline { background:var(--surface); color:var(--text-3); }
+.status-badge.offline::before { background:var(--text-3); }
 
-.btn-icon {
-  width: 26px; height: 26px;
-  border: 1px solid #e5e7eb; background: #fff;
-  border-radius: 4px; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center;
-  color: #6b7280;
-}
-.btn-icon:hover { background: #f9fafb; color: var(--primary, #3b82f6); }
-.btn-link {
-  background: transparent; border: none; color: var(--primary, #3b82f6);
-  cursor: pointer; font-size: 13px; padding: 4px 6px;
-}
-.btn-link:hover { text-decoration: underline; }
+/* === 行操作按钮 === */
+.action-link { font-size:12.5px; font-weight:500; color:var(--accent); cursor:pointer; padding:4px 8px; border-radius:4px; background:none; border:none; font-family:var(--font-cn); display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.td-act { flex-wrap: nowrap; }
+.action-link:hover { background:var(--surface); }
 
-.empty-tip { text-align: center; color: #9ca3af; padding: 40px 0 !important; }
+.empty-tip { text-align: center; color: var(--text-3); padding: 40px 0 !important; }
 </style>

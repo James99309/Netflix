@@ -21,9 +21,11 @@
   <PageLayout>
     <template #top>
       <div class="dc-dash-top">
-        <NfBreadcrumb :items="[{ label: '设备中心' }, { label: '实时看板' }]" />
-        <div class="top-actions">
-          <button class="btn-primary"
+        <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '设备中心' }, { label: '实时看板' }]" />
+        <div class="dc-head">
+          <span class="page-title">实时看板</span>
+          <span class="spacer"></span>
+          <button class="ctrl-primary"
                   @click="addDrawerVisible = true"
                   :disabled="!store.active.value">
             <Plus :size="14" /> 添加设备
@@ -32,7 +34,7 @@
       </div>
     </template>
 
-    <div class="dc-dash">
+    <div class="dc-dash" style="font-family:var(--font-cn)">
       <DashboardTabs
         :dashboards="store.dashboards.value"
         :active-id="store.activeId.value"
@@ -212,15 +214,18 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.dc-dash-top { display: flex; justify-content: space-between; align-items: center; }
-.top-actions { display: flex; gap: 8px; align-items: center; }
-.btn-primary {
-  padding: 6px 14px; background: var(--primary, #3b82f6); color: white;
-  border: none; border-radius: 4px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 4px; font-size: 13px;
-}
-.btn-primary:hover:not(:disabled) { opacity: 0.9; }
-.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+.dc-dash-top { display: flex; flex-direction: column; }
+
+/* 巡更范式头部 */
+.dc-head { display:flex; align-items:center; gap:8px; padding:8px 0 12px; font-family:var(--font-cn); }
+.page-title { font-size:15px; font-weight:600; color:var(--text); font-family:var(--font-cn); }
+.spacer { flex:1; }
+.ctrl { display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px; border-radius:var(--radius-sm); border:1px solid var(--border); background:var(--white); color:var(--text); font-size:13px; font-family:var(--font-cn); cursor:pointer; }
+.ctrl:hover { background:var(--surface); }
+.ctrl.sm { height:28px; padding:0 10px; font-size:12px; }
+.ctrl-primary { display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 12px; border-radius:var(--radius-sm); background:var(--black); color:var(--bg); border:1px solid var(--black); font-weight:600; font-size:13px; font-family:var(--font-cn); cursor:pointer; }
+.ctrl-primary:hover { opacity:.85; background:var(--black); }
+.ctrl-primary:disabled { opacity:.4; cursor:not-allowed; }
 
 .dc-dash {
   display: flex; flex-direction: column; gap: 12px;
