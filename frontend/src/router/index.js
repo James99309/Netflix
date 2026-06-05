@@ -69,7 +69,11 @@ const routes = [
       { path: 'work-orders/:id', name: 'WorkOrderDetail', component: () => import('../views/work-orders/OrderDetail.vue'), meta: { title: '工单详情' } },
       { path: 'health-rules', name: 'HealthRules', component: () => import('../views/HealthRules.vue'), meta: { title: '健康度规则', role: 'admin' } },
       { path: 'alarm-rule-templates', name: 'AlarmRuleTemplates', component: () => import('../views/AlarmRuleTemplates.vue'), meta: { title: '告警规则', role: 'admin' } },
-      { path: 'call-recordings', name: 'CallRecordings', component: () => import('../views/CallRecordings.vue'), meta: { title: '通话录音' } },
+      { path: 'call-recordings', component: () => import('../views/CallRecordings.vue'), meta: { title: '通话录音' }, children: [
+        { path: '', redirect: '/call-recordings/analysis' },
+        { path: 'analysis', name: 'CallRecordingsAnalysis', component: () => import('../views/CallRecordingsAnalysis.vue'), meta: { title: '数据分析' } },
+        { path: 'list',     name: 'CallRecordingsList',     component: () => import('../views/CallRecordingsList.vue'),     meta: { title: '通话列表' } },
+      ]},
       { path: 'product-types', name: 'ProductTypes', component: () => import('../views/ProductTypes.vue'), meta: { title: '产品类型库', role: 'admin' } },
       // 2026-05-22 原 /my-project/:tab 聚合页拆为 4 个独立一级菜单
       { path: 'project-overview', name: 'ProjectOverview', component: () => import('../views/ProjectOverview.vue'), meta: { title: '项目总览' } },

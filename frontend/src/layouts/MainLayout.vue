@@ -77,10 +77,9 @@
         <a class="nav-bigscreen"
            :href="bigScreenUrl"
            target="NetflexOverview" rel="noopener"
-           :title="sidebarCollapsed ? '项目总览(新)' : ''">
+           :title="sidebarCollapsed ? '项目可视化' : ''">
           <MonitorPlay :size="18" />
-          <span class="nav-label" v-show="!sidebarCollapsed">项目总览(新)</span>
-          <span class="new-badge" v-show="!sidebarCollapsed">NEW</span>
+          <span class="nav-label" v-show="!sidebarCollapsed">项目可视化</span>
         </a>
         <div v-for="sec in menuSections" :key="sec.key" class="nav-section">
           <div v-if="!sidebarCollapsed" class="nav-section-head"
@@ -327,8 +326,10 @@ const menuSections = computed(() => {
           { path: '/work-orders/list',       label: '工单列表', icon: ClipboardList },
           { path: '/work-orders/dictionary', label: '内容字典', icon: BookText },
         ] },
-        { groupLabel: '录音管理' },
-        { path: '/call-recordings', label: '通话录音', icon: Mic },
+        { path: '/call-recordings', label: '通话录音', icon: Mic, children: [
+          { path: '/call-recordings/analysis', label: '数据分析', icon: BarChart3 },
+          { path: '/call-recordings/list',     label: '通话列表', icon: List },
+        ] },
       ],
     },
   ]
@@ -344,8 +345,6 @@ const menuSections = computed(() => {
         { path: '/drivers', label: '驱动仓库', icon: HardDrive },
         { path: '/devices', label: '设备管理', icon: RadioIcon },
         { path: '/device-map', label: '设备地图', icon: LocateFixed },
-        { groupLabel: '场地与组织' },
-        { path: '/trajectory', label: '历史轨迹', icon: Route },
         { groupLabel: '规则' },
         { path: '/health-rules', label: '健康度规则', icon: SlidersHorizontal },
         { path: '/alarm-rule-templates', label: '告警规则', icon: SlidersHorizontal },
@@ -583,6 +582,15 @@ onUnmounted(() => {
   transition: width var(--duration) var(--ease);
   z-index: 90;
   overflow-x: hidden;
+  /* 需求: 内容超长可垂直滚动, 但隐藏滚动条 */
+  overflow-y: auto;
+  scrollbar-width: none;          /* Firefox */
+  -ms-overflow-style: none;       /* 旧 Edge/IE */
+}
+.sidebar::-webkit-scrollbar {     /* Chrome/Edge/Safari */
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .sidebar.collapsed {
@@ -605,10 +613,6 @@ onUnmounted(() => {
 }
 .sidebar.collapsed .nav-bigscreen {
   justify-content: center; padding: 10px 0; margin: 8px 8px;
-}
-.new-badge {
-  margin-left: auto; padding: 1px 6px; font-size: 9px; font-weight: 700;
-  background: #f59e0b; color: white; border-radius: 4px; letter-spacing: 0.5px;
 }
 
 .sidebar-nav {
