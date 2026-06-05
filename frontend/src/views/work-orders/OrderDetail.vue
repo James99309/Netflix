@@ -5,73 +5,76 @@
         多数 mock event 无坐标 → 优雅提示「暂无带定位的事件节点」, 不报错。
 -->
 <template>
-  <div class="od">
-    <header class="od__head">
-      <div>
-        <h2>工单详情</h2>
-        <p class="od__sub">快递式跟踪：时间轴 + 执行轨迹 + 设备回执。</p>
-      </div>
-      <button class="od__btn" @click="goBack">返回列表</button>
-    </header>
+  <div class="od wo-page">
+    <div class="wo-head">
+      <h2 class="wo-page-title">工单详情</h2>
+      <p class="wo-page-sub">快递式跟踪：时间轴 + 执行轨迹 + 设备回执。</p>
+      <span class="wo-spacer"></span>
+      <button class="ctrl" @click="goBack">返回列表</button>
+    </div>
 
-    <div v-if="notFound" class="od__missing">工单不存在或已被删除。</div>
+    <div v-if="notFound" class="od__missing wo-card">工单不存在或已被删除。</div>
 
     <template v-else-if="order">
       <!-- 信息卡 -->
-      <section class="od__info">
-        <div class="od__info-main">
-          <div class="od__info-row">
-            <span class="od__cat">{{ catName(order.category_id) }}</span>
-            <span class="od__no">{{ order.order_no }}</span>
-            <span class="od__badge" :style="{ background: STATUS_COLOR[order.status] + '22', color: STATUS_COLOR[order.status] }">
-              {{ STATUS_LABEL[order.status] }}
-            </span>
+      <section class="od__info wo-card">
+        <div class="wo-card-b od__info-b">
+          <div class="od__info-main">
+            <div class="od__info-row">
+              <span class="od__cat">{{ catName(order.category_id) }}</span>
+              <span class="od__no wo-num">{{ order.order_no }}</span>
+              <span :class="['wo-badge', 'st-' + order.status]">{{ STATUS_LABEL[order.status] }}</span>
+            </div>
+            <h3 class="od__title">{{ order.title }}</h3>
+            <p v-if="order.content" class="od__content">{{ order.content }}</p>
           </div>
-          <h3 class="od__title">{{ order.title }}</h3>
-          <p v-if="order.content" class="od__content">{{ order.content }}</p>
-        </div>
-        <div class="od__info-meta">
-          <div class="od__meta-item">
-            <span class="od__meta-label">时效</span>
-            <span :class="{ 'od__overdue': overdue }">
-              {{ fmtTime(order.deadline_at) || '无' }}
-              <span v-if="overdue" class="od__overdue-tag">逾期</span>
-            </span>
-          </div>
-          <div class="od__meta-item">
-            <span class="od__meta-label">创建时间</span>
-            <span>{{ fmtTime(order.dispatched_at) }}</span>
+          <div class="od__info-meta">
+            <div class="od__meta-item">
+              <span class="od__meta-label">时效</span>
+              <span :class="{ 'wo-overdue': overdue }">
+                {{ fmtTime(order.deadline_at) || '无' }}
+                <span v-if="overdue" class="wo-overdue-tag">逾期</span>
+              </span>
+            </div>
+            <div class="od__meta-item">
+              <span class="od__meta-label">创建时间</span>
+              <span>{{ fmtTime(order.dispatched_at) }}</span>
+            </div>
           </div>
         </div>
       </section>
 
       <!-- 参与人横条 -->
-      <section class="od__recips">
-        <span class="od__recips-label">参与人 ({{ recipients.length }})</span>
-        <div class="od__recips-list">
-          <div v-for="r in recipients" :key="r.personnel_id" class="od__recip">
-            <span class="od__recip-dot"></span>
-            <span class="od__recip-name">{{ nameOf(r.personnel_id) }}</span>
-            <span :class="['od__recip-ack', { on: !!r.delivered_at }]" title="送达">已送达{{ r.delivered_at ? '✓' : '' }}</span>
-            <span :class="['od__recip-ack', { on: !!r.read_at }]" title="已阅">已阅{{ r.read_at ? '✓' : '' }}</span>
+      <section class="od__recips wo-card">
+        <div class="wo-card-b od__recips-b">
+          <span class="od__recips-label">参与人 ({{ recipients.length }})</span>
+          <div class="od__recips-list">
+            <div v-for="r in recipients" :key="r.personnel_id" class="od__recip">
+              <span class="od__recip-dot"></span>
+              <span class="od__recip-name">{{ nameOf(r.personnel_id) }}</span>
+              <span :class="['od__recip-ack', { on: !!r.delivered_at }]" title="送达">已送达{{ r.delivered_at ? '✓' : '' }}</span>
+              <span :class="['od__recip-ack', { on: !!r.read_at }]" title="已阅">已阅{{ r.read_at ? '✓' : '' }}</span>
+            </div>
+            <span v-if="!recipients.length" class="od__recips-empty">无参与人</span>
           </div>
-          <span v-if="!recipients.length" class="od__recips-empty">无参与人</span>
         </div>
       </section>
 
       <!-- 主体两栏 -->
       <section class="od__body">
-        <div class="od__pane od__pane--timeline">
-          <div class="od__pane-title">事件时间轴</div>
-          <OrderTimeline
-            :events="events"
-            :personnelMap="personnelMap"
-            :activeEventId="activeEventId"
-            @hover-event="activeEventId = $event"
-          />
+        <div class="od__pane od__pane--timeline wo-card">
+          <div class="wo-card-h">事件时间轴</div>
+          <div class="od__pane-b">
+            <OrderTimeline
+              :events="events"
+              :personnelMap="personnelMap"
+              :activeEventId="activeEventId"
+              @hover-event="activeEventId = $event"
+            />
+          </div>
         </div>
-        <div class="od__pane od__pane--map">
-          <div class="od__pane-title">执行轨迹</div>
+        <div class="od__pane od__pane--map wo-card">
+          <div class="wo-card-h">执行轨迹</div>
           <div class="od__map">
             <LocationMapBase
               v-if="projectId"
@@ -89,7 +92,7 @@
       <!-- 操作区 -->
       <section class="od__ops">
         <button
-          class="od__btn od__btn--danger"
+          class="ctrl ctrl-danger"
           :disabled="!canCancel"
           @click="cancelOrder"
         >取消工单</button>
@@ -116,6 +119,7 @@ import OrderTimeline from './components/OrderTimeline.vue'
 import SimulateDevicePanel from './components/SimulateDevicePanel.vue'
 import { STATUS_LABEL, STATUS_COLOR, isOverdue } from './constants'
 import { getOrder, applyAction, listCategories } from './mock/workOrdersMock'
+import './wo-skin.css'
 
 const route = useRoute()
 const router = useRouter()
@@ -168,8 +172,8 @@ function reload() {
 
 // ===== map markers / track =====
 function markerContent(active) {
-  const fill = active ? '#06b6d4' : '#0ea5b7'
-  const ring = active ? '#67e8f9' : 'rgba(255,255,255,0.85)'
+  const fill = active ? 'var(--accent)' : 'var(--text-2)'
+  const ring = active ? 'var(--accent)' : 'var(--white)'
   const scale = active ? 1.25 : 1
   return `<div class="od-mk" style="transform:scale(${scale});background:${fill};border-color:${ring};"></div>`
 }
@@ -204,7 +208,7 @@ function buildMarkers() {
   }
   if (path.length > 1) {
     trackLine = new window.AMap.Polyline({
-      path, strokeColor: '#06b6d4', strokeWeight: 3, strokeOpacity: 0.8, zIndex: 70,
+      path, strokeColor: '#d97757', strokeWeight: 3, strokeOpacity: 0.8, zIndex: 70,
     })
     mapInst.add(trackLine)
   }
@@ -259,56 +263,44 @@ onBeforeUnmount(() => { clearMarkers() })
 </script>
 
 <style scoped>
-.od { padding: 22px 26px; color: var(--text-primary, #e2e8f0); display: flex; flex-direction: column; gap: 16px; }
-.od__head { display: flex; align-items: flex-start; justify-content: space-between; }
-.od__head h2 { margin: 0 0 4px; font-size: 20px; }
-.od__sub { margin: 0; color: var(--text-secondary, #94a3b8); font-size: 13px; }
-.od__btn { background: var(--input-bg, #0f172a); border: 1px solid var(--border-color, #334155); color: var(--text-primary, #e2e8f0); border-radius: 6px; padding: 7px 14px; font-size: 13px; cursor: pointer; transition: all .15s; }
-.od__btn:hover { border-color: #06b6d4; }
-.od__btn--danger { border-color: rgba(239,68,68,0.5); color: #fca5a5; }
-.od__btn--danger:hover:not(:disabled) { border-color: #ef4444; background: rgba(239,68,68,0.12); }
-.od__btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.od { display: flex; flex-direction: column; gap: 16px; }
 
-.od__missing { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; padding: 40px; text-align: center; color: var(--text-secondary, #94a3b8); }
+.od__missing { padding: 40px; text-align: center; color: var(--text-3); }
 
-.od__info { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; padding: 18px 20px; display: flex; gap: 24px; justify-content: space-between; }
+.od__info-b { display: flex; gap: 24px; justify-content: space-between; }
 .od__info-main { min-width: 0; flex: 1; }
 .od__info-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.od__cat { font-size: 12px; background: rgba(6,182,212,0.14); color: #67e8f9; border-radius: 6px; padding: 2px 8px; }
-.od__no { font-size: 12px; font-family: ui-monospace, monospace; color: var(--text-secondary, #94a3b8); }
-.od__badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; }
-.od__title { margin: 10px 0 6px; font-size: 17px; }
-.od__content { margin: 0; font-size: 13px; color: #cbd5e1; line-height: 1.6; }
+.od__cat { font-size: 12px; background: var(--accent-bg); color: var(--accent); border-radius: var(--ctrl-radius, 6px); padding: 2px 8px; }
+.od__no { font-size: 12px; color: var(--text-3); }
+.od__title { margin: 10px 0 6px; font-size: 17px; color: var(--text); }
+.od__content { margin: 0; font-size: 13px; color: var(--text-2); line-height: 1.6; }
 .od__info-meta { display: flex; flex-direction: column; gap: 12px; flex: 0 0 auto; }
 .od__meta-item { display: flex; flex-direction: column; gap: 3px; }
-.od__meta-label { font-size: 11px; color: var(--text-secondary, #94a3b8); }
-.od__overdue { color: #ef4444; }
-.od__overdue-tag { margin-left: 6px; font-size: 11px; border: 1px solid #ef4444; border-radius: 4px; padding: 0 4px; }
+.od__meta-label { font-size: 11px; color: var(--text-3); }
 
-.od__recips { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; padding: 12px 18px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.od__recips-label { font-size: 12px; color: var(--text-secondary, #94a3b8); flex: 0 0 auto; }
+.od__recips-b { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.od__recips-label { font-size: 12px; color: var(--text-3); flex: 0 0 auto; }
 .od__recips-list { display: flex; gap: 10px; flex-wrap: wrap; }
-.od__recips-empty { font-size: 13px; color: var(--text-secondary, #94a3b8); }
-.od__recip { display: flex; align-items: center; gap: 8px; background: var(--input-bg, #0f172a); border: 1px solid var(--border-color, #334155); border-radius: 20px; padding: 5px 12px; }
-.od__recip-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; }
-.od__recip-name { font-size: 13px; }
-.od__recip-ack { font-size: 11px; color: var(--text-secondary, #94a3b8); border: 1px solid var(--border-color, #334155); border-radius: 4px; padding: 0 5px; }
-.od__recip-ack.on { color: #22c55e; border-color: rgba(34,197,94,0.5); }
+.od__recips-empty { font-size: 13px; color: var(--text-3); }
+.od__recip { display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--border-light); border-radius: 20px; padding: 5px 12px; }
+.od__recip-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+.od__recip-name { font-size: 13px; color: var(--text); }
+.od__recip-ack { font-size: 11px; color: var(--text-3); border: 1px solid var(--border-light); border-radius: 4px; padding: 0 5px; }
+.od__recip-ack.on { color: var(--success); border-color: var(--success); }
 
 .od__body { display: grid; grid-template-columns: minmax(320px, 420px) 1fr; gap: 16px; align-items: stretch; min-height: 440px; }
-.od__pane { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; min-height: 0; }
-.od__pane-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; flex: 0 0 auto; }
-.od__pane--timeline { overflow-y: auto; }
-.od__pane--map { padding: 14px 14px 14px; }
-.od__map { position: relative; flex: 1; border-radius: 10px; overflow: hidden; min-height: 380px; }
-.od__map-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-secondary, #94a3b8); font-size: 14px; }
-.od__map-note { position: absolute; left: 12px; bottom: 12px; z-index: 9; font-size: 11px; color: #cbd5e1; background: rgba(15,20,36,0.78); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; padding: 5px 10px; pointer-events: none; }
+.od__pane { display: flex; flex-direction: column; min-height: 0; }
+.od__pane-b { padding: 14px 16px; overflow-y: auto; flex: 1; min-height: 0; }
+.od__pane--map .od__map { margin: 14px; }
+.od__map { position: relative; flex: 1; border-radius: var(--radius-sm, 10px); overflow: hidden; min-height: 380px; }
+.od__map-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-3); font-size: 14px; }
+.od__map-note { position: absolute; left: 12px; bottom: 12px; z-index: 9; font-size: 11px; color: var(--text-3); background: var(--surface); border: 1px solid var(--border-light); border-radius: var(--radius-sm, 8px); padding: 5px 10px; pointer-events: none; }
 
 .od__ops { display: flex; align-items: center; gap: 12px; }
-.od__op-err { font-size: 12px; color: #ef4444; }
+.od__op-err { font-size: 12px; color: var(--danger); }
 </style>
 
 <!-- 非 scoped: AMap.Marker.content 里的 HTML 不受 scoped 影响 (memory: LocationMapBase 同款做法) -->
 <style>
-.od-mk { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.85); box-shadow: 0 2px 8px rgba(0,0,0,0.4); transition: transform .12s ease; }
+.od-mk { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--white); box-shadow: 0 2px 8px rgba(0,0,0,0.18); transition: transform .12s ease; }
 </style>

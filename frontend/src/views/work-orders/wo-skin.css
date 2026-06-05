@@ -1,0 +1,93 @@
+/* wo-skin.css — 服务工单模块共享皮肤，对齐巡更/全局 tokens.css 设计语言。
+   全部用全局 CSS 变量(浅色默认 + 自动适配 html.dark)，类名前缀 wo- 防全局冲突。
+   由各页 <script setup> `import './wo-skin.css'` 引入(vite 打成全局)。 */
+
+/* ---- 页面骨架(用于不走 PageLayout 的全屏页: 派单/详情) ---- */
+.wo-page { padding: 16px 24px; color: var(--text); font-family: var(--font-cn); }
+.wo-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.wo-page-title { font-size: 15px; font-weight: 600; color: var(--text); font-family: var(--font-cn); }
+.wo-page-sub { font-size: 12px; color: var(--text-3); }
+.wo-spacer { flex: 1; }
+.wo-muted { color: var(--text-3); }
+.wo-num { font-family: var(--font-num); }
+
+/* ---- 标签页(状态 tab，对齐 .tabs-bar/.tab-btn) ---- */
+.wo-tabs { display: flex; gap: 4px; align-items: center; border-bottom: 1px solid var(--border-light); margin: 0 0 12px; flex-wrap: wrap; }
+.wo-tab { display: inline-flex; align-items: center; gap: 6px; padding: 10px 16px; border: none; background: transparent; font-size: 13px; color: var(--text-3); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; font-family: var(--font-cn); }
+.wo-tab:hover { color: var(--text-2); }
+.wo-tab.active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+.wo-tab-num { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--surface); font-size: 11px; color: var(--text-3); font-family: var(--font-num); }
+
+/* ---- 筛选栏 ---- */
+.wo-toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+.wo-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wo-unit { font-size: 12px; color: var(--text-3); }
+
+/* ---- 卡片(对齐 .card/.card-h) ---- */
+.wo-card { background: var(--white); border: 1px solid var(--border-light); border-radius: var(--radius-md, 12px); overflow: hidden; font-family: var(--font-cn); }
+.wo-card + .wo-card { margin-top: 16px; }
+.wo-card-h { display: flex; align-items: center; gap: 8px; padding: 12px 16px; font-size: 13px; font-weight: 600; color: var(--text); background: var(--surface); border-bottom: 1px solid var(--border-light); }
+.wo-card-b { padding: 14px 16px; }
+
+/* ---- 表格(对齐 .loc-tbl) ---- */
+.wo-tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; font-family: var(--font-cn); background: var(--white); }
+.wo-tbl thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); text-align: left; font-weight: 600; font-size: 12px; color: var(--text-3); padding: 10px 12px; border-bottom: 1px solid var(--border-light); white-space: nowrap; }
+.wo-tbl thead th.r { text-align: right; }
+.wo-tbl tbody td { padding: 10px 12px; border-bottom: 1px solid var(--border-light); color: var(--text); vertical-align: middle; }
+.wo-tbl tbody td.r { text-align: right; }
+.wo-tbl tbody td.dim { color: var(--text-3); }
+.wo-tbl tbody td.bad { color: var(--danger); }
+.wo-tbl tbody tr.wo-row { cursor: pointer; }
+.wo-tbl tbody tr.wo-row:hover td { background: var(--surface-hover); }
+.wo-tbl-mono { font-family: var(--font-num); color: var(--text-3); }
+.wo-empty { text-align: center; color: var(--text-3); font-size: 12.5px; padding: 28px 0; }
+
+/* ---- KPI 统计卡(对齐 .kpi-row/.kpi/.kv/.kl) ---- */
+.wo-kpi-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 16px; }
+.wo-kpi { background: var(--white); border: 1px solid var(--border-light); border-radius: var(--radius-md, 12px); padding: 18px; text-align: center; }
+.wo-kv { font-size: 26px; font-weight: 700; color: var(--text); font-family: var(--font-num); line-height: 1.1; }
+.wo-kv.ok { color: var(--success); }
+.wo-kv.warn { color: var(--warning); }
+.wo-kv.bad { color: var(--danger); }
+.wo-kv.accent { color: var(--accent); }
+.wo-kl { font-size: 12px; color: var(--text-3); margin-top: 6px; }
+
+/* ---- 状态徽章(对齐 .status-badge，5 个工单状态映射到 tokens 语义色) ---- */
+.wo-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 12px; font-size: 11.5px; font-weight: 550; white-space: nowrap; }
+.wo-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; }
+.wo-badge.st-dispatched { background: #eff6ff; color: #1d4ed8; }
+.wo-badge.st-dispatched::before { background: #3b82f6; }
+.wo-badge.st-in_progress { background: var(--accent-bg); color: var(--accent); }
+.wo-badge.st-in_progress::before { background: var(--accent); }
+.wo-badge.st-paused { background: var(--warning-bg); color: var(--warning); }
+.wo-badge.st-paused::before { background: var(--warning); }
+.wo-badge.st-completed { background: var(--success-bg); color: var(--success); }
+.wo-badge.st-completed::before { background: var(--success); }
+.wo-badge.st-cancelled { background: var(--surface); color: var(--text-3); }
+.wo-badge.st-cancelled::before { background: var(--text-3); }
+.wo-overdue-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 8px; font-size: 11px; background: var(--danger-bg); color: var(--danger); margin-left: 6px; }
+.wo-overdue { color: var(--danger); }
+
+/* ---- 可点击列表行(对齐 .row-clk) ---- */
+.wo-row-clk { display: flex; align-items: center; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--border-light); cursor: pointer; }
+.wo-row-clk:last-child { border-bottom: none; }
+.wo-row-clk:hover { background: var(--surface-hover); }
+
+/* ---- 输入: 文本域(tokens 的 input.ctrl 不含 textarea，这里补) ---- */
+textarea.wo-ta { width: 100%; box-sizing: border-box; min-height: 64px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--ctrl-radius, 6px); background: var(--white); color: var(--text); font-size: 13px; font-family: var(--font-cn); resize: vertical; }
+textarea.wo-ta:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+
+/* ---- chip(已选参与人) ---- */
+.wo-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.wo-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 12px; background: var(--surface); color: var(--text); font-size: 12px; border: 1px solid var(--border-light); }
+.wo-chip-x { cursor: pointer; color: var(--text-3); border: none; background: none; font-size: 13px; padding: 0; line-height: 1; }
+.wo-chip-x:hover { color: var(--danger); }
+.wo-chips-empty { font-size: 12px; color: var(--text-3); }
+
+/* ---- 条形(分析) ---- */
+.wo-bar { width: 100%; height: 8px; background: var(--surface); border-radius: 4px; overflow: hidden; }
+.wo-bar-fill { height: 100%; background: var(--accent); border-radius: 4px; }
+
+/* ---- 字段(表单 label) ---- */
+.wo-field { display: flex; flex-direction: column; gap: 5px; }
+.wo-label { font-size: 12px; color: var(--text-2); }

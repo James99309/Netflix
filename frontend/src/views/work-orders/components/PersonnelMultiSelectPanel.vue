@@ -22,7 +22,7 @@
     </header>
 
     <div class="pms__toolbar">
-      <input class="pms__search" v-model="keyword" placeholder="搜索姓名 / 工号 / 部门" />
+      <input class="ctrl pms__search" v-model="keyword" placeholder="搜索姓名 / 工号 / 部门" />
       <label class="pms__online">
         <input type="checkbox" v-model="onlineOnly" />
         <span>仅在线</span>
@@ -36,7 +36,7 @@
         <div class="pms__group-head">
           <span class="pms__group-label">{{ g.label }}</span>
           <span class="pms__group-meta">{{ g.rows.length }} 人</span>
-          <button class="pms__group-all" @click="selectGroupOnline(g)">全选本组在线</button>
+          <button class="ctrl sm pms__group-all" @click="selectGroupOnline(g)">全选本组在线</button>
         </div>
 
         <div
@@ -71,6 +71,7 @@ import {
   derivePersonRows,
   groupRowsByDepartment,
 } from '../../location-map/realtime/personnelRows'
+import '../wo-skin.css'
 
 const props = defineProps({
   personnel: { type: Array, default: () => [] },
@@ -130,63 +131,52 @@ function selectGroupOnline(g) {
 <style scoped>
 .pms {
   display: flex; flex-direction: column; height: 100%;
-  background: var(--card-bg, #1e293b);
-  border: 1px solid var(--border-color, #334155);
-  border-radius: 12px; overflow: hidden;
-  color: var(--text-primary, #e2e8f0);
+  background: var(--white);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md, 12px); overflow: hidden;
+  color: var(--text); font-family: var(--font-cn);
 }
 .pms__head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 14px 16px 10px;
-  border-bottom: 1px solid var(--border-color, #334155);
+  border-bottom: 1px solid var(--border-light);
+  background: var(--surface);
 }
-.pms__title { font-size: 15px; font-weight: 600; }
-.pms__count { font-size: 12px; color: var(--text-secondary, #94a3b8); }
-.pms__count b { color: #06b6d4; font-size: 14px; }
+.pms__title { font-size: 13px; font-weight: 600; color: var(--text); }
+.pms__count { font-size: 12px; color: var(--text-3); }
+.pms__count b { color: var(--accent); font-size: 14px; font-family: var(--font-num); }
 
 .pms__toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
-.pms__search {
-  flex: 1; background: var(--input-bg, #0f172a);
-  border: 1px solid var(--border-color, #334155);
-  color: var(--text-primary, #e2e8f0);
-  border-radius: 6px; padding: 7px 10px; font-size: 13px;
-}
-.pms__search:focus { outline: none; border-color: #06b6d4; }
-.pms__online { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary, #94a3b8); cursor: pointer; white-space: nowrap; }
-.pms__online input { accent-color: #06b6d4; }
+.pms__search { flex: 1; }
+.pms__online { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); cursor: pointer; white-space: nowrap; }
+.pms__online input { accent-color: var(--accent); }
 
 .pms__body { flex: 1; overflow-y: auto; padding: 6px 8px 12px; }
-.pms__empty { text-align: center; color: var(--text-secondary, #94a3b8); padding: 26px 0; font-size: 13px; }
+.pms__empty { text-align: center; color: var(--text-3); padding: 26px 0; font-size: 13px; }
 
 .pms__group { margin-bottom: 8px; }
 .pms__group-head {
   display: flex; align-items: center; gap: 8px;
   padding: 7px 8px; position: sticky; top: 0;
-  background: var(--card-bg, #1e293b); z-index: 1;
+  background: var(--surface); z-index: 1; border-radius: var(--ctrl-radius, 6px);
 }
-.pms__group-label { font-size: 12px; font-weight: 600; color: #67e8f9; }
-.pms__group-meta { font-size: 11px; color: var(--text-secondary, #94a3b8); }
-.pms__group-all {
-  margin-left: auto; background: transparent;
-  border: 1px solid var(--border-color, #334155);
-  color: var(--text-secondary, #94a3b8);
-  border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer;
-}
-.pms__group-all:hover { border-color: #06b6d4; color: #06b6d4; }
+.pms__group-label { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.pms__group-meta { font-size: 11px; color: var(--text-3); }
+.pms__group-all { margin-left: auto; }
 
 .pms__row {
   display: flex; align-items: center; gap: 8px;
-  padding: 7px 8px; border-radius: 7px; cursor: pointer;
-  transition: background .12s;
+  padding: 7px 8px; border-radius: var(--ctrl-radius, 6px); cursor: pointer;
+  transition: background .12s; border-left: 2px solid transparent;
 }
-.pms__row:hover { background: var(--hover-bg, #243044); }
-.pms__row.is-checked { background: rgba(6, 182, 212, 0.12); }
+.pms__row:hover { background: var(--surface-hover); }
+.pms__row.is-checked { background: var(--accent-bg); border-left-color: var(--accent); }
 .pms__row.is-offline { opacity: 0.6; }
-.pms__cb { accent-color: #06b6d4; cursor: pointer; }
-.pms__dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: 0 0 auto; }
-.pms__dot.on { background: #22c55e; box-shadow: 0 0 6px rgba(34,197,94,0.6); }
-.pms__name { font-size: 13px; font-weight: 500; }
-.pms__emp { font-size: 11px; color: var(--text-secondary, #94a3b8); font-family: ui-monospace, monospace; }
+.pms__cb { accent-color: var(--accent); cursor: pointer; }
+.pms__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); flex: 0 0 auto; }
+.pms__dot.on { background: var(--success); box-shadow: 0 0 6px var(--success-bg); }
+.pms__name { font-size: 13px; font-weight: 500; color: var(--text); }
+.pms__emp { font-size: 11px; color: var(--text-3); font-family: var(--font-num); }
 .pms__spacer { flex: 1; }
-.pms__role { font-size: 11px; color: var(--text-secondary, #94a3b8); }
+.pms__role { font-size: 11px; color: var(--text-3); }
 </style>

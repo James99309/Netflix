@@ -1,70 +1,77 @@
 <template>
-  <div class="wo-list">
-    <header class="wo-list__head">
-      <div>
-        <h2>工单列表</h2>
-        <p class="wo-list__sub">即时派发工单台账，点击行查看快递式跟踪详情。</p>
-      </div>
-      <button class="wo-btn wo-btn--primary" @click="goDispatch">+ 即时派单</button>
-    </header>
+  <PageLayout>
+    <template #top>
+      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '服务工单' }, { label: '工单列表' }]" />
 
-    <!-- 统计卡 -->
-    <section class="wo-stats">
-      <div class="wo-stat"><span class="wo-stat__n">{{ stats.total }}</span><span class="wo-stat__l">总工单</span></div>
-      <div class="wo-stat"><span class="wo-stat__n" style="color:#06b6d4">{{ stats.active }}</span><span class="wo-stat__l">进行中</span></div>
-      <div class="wo-stat"><span class="wo-stat__n" style="color:#22c55e">{{ stats.completed }}</span><span class="wo-stat__l">已完成</span></div>
-      <div class="wo-stat"><span class="wo-stat__n" style="color:#ef4444">{{ stats.overdue }}</span><span class="wo-stat__l">已逾期</span></div>
-      <div class="wo-stat"><span class="wo-stat__n">{{ stats.rate }}%</span><span class="wo-stat__l">完成率</span></div>
-    </section>
-
-    <!-- 筛选 -->
-    <section class="wo-filter">
+      <!-- 状态 tab + 即时派单 -->
       <div class="wo-tabs">
         <button v-for="t in statusTabs" :key="t.value"
-          :class="['wo-tab', { 'wo-tab--on': filterStatus === t.value }]"
+          :class="['wo-tab', { active: filterStatus === t.value }]"
           @click="filterStatus = t.value">{{ t.label }}</button>
+        <div class="wo-list-spacer"></div>
+        <button class="ctrl ctrl-primary sm" @click="goDispatch">+ 即时派单</button>
       </div>
-      <select class="wo-input wo-input--sm" v-model="filterCategory">
-        <option :value="''">全部类别</option>
-        <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
-      </select>
-      <input class="wo-input wo-input--sm" v-model="filterKeyword" placeholder="搜索标题 / 编号" />
-    </section>
+
+      <!-- 筛选 -->
+      <div class="wo-toolbar">
+        <div class="wo-filters">
+          <NfSelect v-model="filterCategory" :options="categoryOptions" placeholder="全部类别" compact />
+          <input class="ctrl sm" v-model="filterKeyword" placeholder="搜索标题 / 编号" />
+        </div>
+      </div>
+    </template>
+
+    <!-- 统计卡 -->
+    <div class="wo-kpi-row">
+      <div class="wo-kpi"><div class="wo-kv">{{ stats.total }}</div><div class="wo-kl">总工单</div></div>
+      <div class="wo-kpi"><div class="wo-kv accent">{{ stats.active }}</div><div class="wo-kl">进行中</div></div>
+      <div class="wo-kpi"><div class="wo-kv ok">{{ stats.completed }}</div><div class="wo-kl">已完成</div></div>
+      <div class="wo-kpi"><div class="wo-kv bad">{{ stats.overdue }}</div><div class="wo-kl">已逾期</div></div>
+      <div class="wo-kpi"><div class="wo-kv">{{ stats.rate }}%</div><div class="wo-kl">完成率</div></div>
+    </div>
 
     <!-- 表格 -->
-    <section class="wo-card">
-      <table class="wo-table">
+    <div class="wo-card">
+      <table class="wo-tbl">
         <thead>
           <tr><th>编号</th><th>类别</th><th>标题</th><th>状态</th><th>参与人</th><th>时效</th><th>派发时间</th><th></th></tr>
         </thead>
         <tbody>
           <tr v-for="o in pagedRows" :key="o.id" class="wo-row" @click="openDetail(o.id)">
-            <td class="wo-mono">{{ o.order_no }}</td>
+            <td class="wo-tbl-mono">{{ o.order_no }}</td>
             <td>{{ catName(o.category_id) }}</td>
-            <td class="wo-title">{{ o.title }}</td>
-            <td><span class="wo-badge" :style="{ background: STATUS_COLOR[o.status] + '22', color: STATUS_COLOR[o.status] }">{{ STATUS_LABEL[o.status] }}</span></td>
-            <td>{{ recipientNames(o.id) }}</td>
+            <td>{{ o.title }}</td>
+            <td><span :class="['wo-badge', 'st-' + o.status]">{{ STATUS_LABEL[o.status] }}</span></td>
+            <td class="dim">{{ recipientNames(o.id) }}</td>
             <td>
               <span :class="{ 'wo-overdue': isOverdue(o) }">{{ fmtDeadline(o.deadline_at) }}</span>
               <span v-if="isOverdue(o)" class="wo-overdue-tag">逾期</span>
             </td>
-            <td class="wo-dim">{{ fmtTime(o.dispatched_at) }}</td>
-            <td><button class="wo-btn wo-btn--sm" @click.stop="openDetail(o.id)">查看</button></td>
+            <td class="dim">{{ fmtTime(o.dispatched_at) }}</td>
+            <td><button class="ctrl sm" @click.stop="openDetail(o.id)">查看</button></td>
           </tr>
           <tr v-if="!filteredRows.length"><td colspan="8" class="wo-empty">暂无工单。点右上「即时派单」创建。</td></tr>
         </tbody>
       </table>
+    </div>
+
+    <template #bottom>
       <NfPagination v-if="filteredRows.length" :total="filteredRows.length" :page="page" :pageSize="pageSize"
+        :pageSizes="[10, 15, 30, 50]"
         @update:page="page = $event" @update:pageSize="pageSize = $event; page = 1" />
-    </section>
-  </div>
+    </template>
+  </PageLayout>
 </template>
 
 <script setup>
+import './wo-skin.css'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import { useProjectStore } from '../../stores/project'
+import PageLayout from '../../components/PageLayout.vue'
+import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
+import NfSelect from '../../components/NfSelect.vue'
 import NfPagination from '../../components/NfPagination.vue'
 import { STATUS_LABEL, STATUS_COLOR, isOverdue } from './constants'
 import { listOrders, listCategories, listRecipients } from './mock/workOrdersMock'
@@ -91,6 +98,11 @@ const statusTabs = [
   { value: 'completed', label: '已完成' },
   { value: 'cancelled', label: '已取消' },
 ]
+
+const categoryOptions = computed(() => [
+  { value: '', label: '全部类别' },
+  ...categories.value.map(c => ({ value: c.id, label: c.name })),
+])
 
 function reload() {
   allOrders.value = listOrders()
@@ -155,40 +167,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.wo-list { padding: 24px 28px; color: var(--text-primary, #e2e8f0); }
-.wo-list__head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
-.wo-list__head h2 { margin: 0 0 4px; font-size: 20px; }
-.wo-list__sub { margin: 0; color: var(--text-secondary, #94a3b8); font-size: 13px; }
-
-.wo-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 16px; }
-.wo-stat { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
-.wo-stat__n { font-size: 24px; font-weight: 700; }
-.wo-stat__l { font-size: 12px; color: var(--text-secondary, #94a3b8); }
-
-.wo-filter { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
-.wo-tabs { display: inline-flex; gap: 4px; background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 8px; padding: 3px; }
-.wo-tab { background: transparent; border: none; color: var(--text-secondary, #94a3b8); padding: 6px 14px; border-radius: 6px; font-size: 13px; cursor: pointer; }
-.wo-tab--on { background: #06b6d4; color: #0f172a; font-weight: 600; }
-
-.wo-card { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; padding: 8px 12px 12px; }
-.wo-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.wo-table th { text-align: left; color: var(--text-secondary, #94a3b8); font-weight: 500; padding: 10px; border-bottom: 1px solid var(--border-color, #334155); }
-.wo-table td { padding: 10px; border-bottom: 1px solid var(--border-color-soft, #2a3a4f); }
-.wo-row { cursor: pointer; transition: background .12s; }
-.wo-row:hover { background: var(--hover-bg, #243044); }
-.wo-mono { font-family: ui-monospace, monospace; color: var(--text-secondary, #94a3b8); }
-.wo-title { font-weight: 500; }
-.wo-dim { color: var(--text-secondary, #94a3b8); }
-.wo-empty { text-align: center; color: var(--text-secondary, #94a3b8); padding: 22px 0; }
-.wo-badge { padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; }
-.wo-overdue { color: #ef4444; }
-.wo-overdue-tag { margin-left: 6px; font-size: 11px; color: #ef4444; border: 1px solid #ef4444; border-radius: 4px; padding: 0 4px; }
-
-.wo-input { background: var(--input-bg, #0f172a); border: 1px solid var(--border-color, #334155); color: var(--text-primary, #e2e8f0); border-radius: 6px; padding: 7px 10px; font-size: 13px; }
-.wo-input--sm { min-width: 140px; }
-.wo-btn { background: var(--input-bg, #0f172a); border: 1px solid var(--border-color, #334155); color: var(--text-primary, #e2e8f0); border-radius: 6px; padding: 7px 14px; font-size: 13px; cursor: pointer; transition: all .15s; }
-.wo-btn:hover { border-color: #06b6d4; }
-.wo-btn--sm { padding: 4px 10px; font-size: 12px; }
-.wo-btn--primary { background: #06b6d4; border-color: #06b6d4; color: #0f172a; font-weight: 600; }
-.wo-btn--primary:hover { background: #0891b2; }
+/* 页面专属布局(仅排版，颜色全走 tokens / wo-skin) */
+.wo-list-spacer { flex: 1; }
+.wo-tabs .ctrl { margin-bottom: 6px; }
 </style>

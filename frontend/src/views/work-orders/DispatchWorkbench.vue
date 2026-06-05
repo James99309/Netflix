@@ -8,14 +8,13 @@
   简单可靠). 人员室外坐标 = 其绑定对讲机的 device.pos:[lng,lat]; 无室外坐标者不在图上但左栏可选.
 -->
 <template>
-  <div class="dw">
-    <header class="dw__head">
-      <div>
-        <h2>即时派单</h2>
-        <p class="dw__sub">左侧勾选 / 地图点选参与人，右侧填写任务并派发。</p>
-      </div>
-      <button class="dw__btn" @click="goBack">返回列表</button>
-    </header>
+  <div class="dw wo-page">
+    <div class="wo-head">
+      <h2 class="wo-page-title">即时派单</h2>
+      <p class="wo-page-sub">左侧勾选 / 地图点选参与人，右侧填写任务并派发。</p>
+      <span class="wo-spacer"></span>
+      <button class="ctrl" @click="goBack">返回列表</button>
+    </div>
 
     <div class="dw__grid">
       <!-- 左: 多选人员 -->
@@ -31,7 +30,7 @@
       </aside>
 
       <!-- 中: 地图 -->
-      <section class="dw__col dw__col--map">
+      <section class="dw__col dw__col--map wo-card">
         <LocationMapBase
           v-if="projectId"
           :project-id="projectId"
@@ -45,54 +44,56 @@
 
       <!-- 右: 任务设定 -->
       <aside class="dw__col dw__col--form">
-        <div class="dw__form-card">
-          <div class="dw__form-title">任务设定</div>
+        <div class="dw__form-card wo-card">
+          <div class="wo-card-h">任务设定</div>
+          <div class="dw__form-body">
 
-          <label class="dw__field">
-            <span class="dw__label">任务类别 *</span>
-            <select class="dw__input" v-model="categoryId">
+          <label class="wo-field">
+            <span class="wo-label">任务类别 *</span>
+            <select class="ctrl" v-model="categoryId">
               <option :value="null">请选择类别</option>
               <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
           </label>
 
-          <label class="dw__field">
-            <span class="dw__label">预设内容</span>
-            <select class="dw__input" v-model="templateId" :disabled="!filteredTemplates.length">
+          <label class="wo-field">
+            <span class="wo-label">预设内容</span>
+            <select class="ctrl" v-model="templateId" :disabled="!filteredTemplates.length">
               <option :value="null">{{ filteredTemplates.length ? '选择模板回填' : '该类别暂无模板' }}</option>
               <option v-for="t in filteredTemplates" :key="t.id" :value="t.id">{{ t.title }}</option>
             </select>
           </label>
 
-          <label class="dw__field">
-            <span class="dw__label">标题 *</span>
-            <input class="dw__input" v-model="title" placeholder="如：一号楼大厅巡查" />
+          <label class="wo-field">
+            <span class="wo-label">标题 *</span>
+            <input class="ctrl" v-model="title" placeholder="如：一号楼大厅巡查" />
           </label>
 
-          <label class="dw__field">
-            <span class="dw__label">内容</span>
-            <textarea class="dw__input dw__textarea" v-model="content" rows="3" placeholder="任务说明…"></textarea>
+          <label class="wo-field">
+            <span class="wo-label">内容</span>
+            <textarea class="wo-ta" v-model="content" rows="3" placeholder="任务说明…"></textarea>
           </label>
 
-          <label class="dw__field">
-            <span class="dw__label">截止时间</span>
-            <input class="dw__input" type="datetime-local" v-model="deadlineLocal" />
+          <label class="wo-field">
+            <span class="wo-label">截止时间</span>
+            <input class="ctrl" type="datetime-local" v-model="deadlineLocal" />
           </label>
 
-          <div class="dw__field">
-            <span class="dw__label">已选参与人 ({{ selectedIds.size }})</span>
-            <div class="dw__chips">
-              <span v-if="!selectedChips.length" class="dw__chips-empty">尚未选择参与人</span>
-              <span v-for="c in selectedChips" :key="c.id" class="dw__chip">
+          <div class="wo-field">
+            <span class="wo-label">已选参与人 ({{ selectedIds.size }})</span>
+            <div class="wo-chips dw__chips">
+              <span v-if="!selectedChips.length" class="wo-chips-empty">尚未选择参与人</span>
+              <span v-for="c in selectedChips" :key="c.id" class="wo-chip">
                 {{ c.name }}
-                <button class="dw__chip-x" @click="removeChip(c.id)">×</button>
+                <button class="wo-chip-x" @click="removeChip(c.id)">×</button>
               </span>
             </div>
           </div>
 
-          <button class="dw__dispatch" :disabled="!canDispatch || dispatching" @click="dispatch">
+          <button class="ctrl ctrl-primary dw__dispatch" :disabled="!canDispatch || dispatching" @click="dispatch">
             {{ dispatching ? '派发中…' : `派发（${selectedIds.size} 人）` }}
           </button>
+          </div>
         </div>
       </aside>
     </div>
@@ -108,6 +109,7 @@ import LocationMapBase from '../location-map/components/LocationMapBase.vue'
 import PersonnelMultiSelectPanel from './components/PersonnelMultiSelectPanel.vue'
 import { listCategories, listTemplates, createOrder, markDelivered, markRead } from './mock/workOrdersMock'
 import { seedDictionaryOnce } from './mock/seed'
+import './wo-skin.css'
 
 const router = useRouter()
 const projectStore = useProjectStore()
@@ -177,8 +179,8 @@ function personOutdoorPos(p) {
 }
 
 function markerContent(p, selected, hovered) {
-  const ring = selected ? '#06b6d4' : (hovered ? '#67e8f9' : 'rgba(255,255,255,0.85)')
-  const fill = selected ? '#06b6d4' : '#0ea5b7'
+  const ring = selected ? 'var(--accent)' : (hovered ? 'var(--accent)' : 'var(--white)')
+  const fill = selected ? 'var(--accent)' : 'var(--text-2)'
   const scale = (selected || hovered) ? 1.18 : 1
   const name = (p.name || '').replace(/</g, '&lt;')
   return `
@@ -319,44 +321,27 @@ onBeforeUnmount(() => { clearMarkers() })
 </script>
 
 <style scoped>
-.dw { padding: 20px 24px; color: var(--text-primary, #e2e8f0); height: 100%; display: flex; flex-direction: column; box-sizing: border-box; }
-.dw__head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 14px; flex: 0 0 auto; }
-.dw__head h2 { margin: 0 0 4px; font-size: 20px; }
-.dw__sub { margin: 0; color: var(--text-secondary, #94a3b8); font-size: 13px; }
-.dw__btn { background: var(--input-bg, #0f172a); border: 1px solid var(--border-color, #334155); color: var(--text-primary, #e2e8f0); border-radius: 6px; padding: 7px 14px; font-size: 13px; cursor: pointer; }
-.dw__btn:hover { border-color: #06b6d4; }
+.dw { height: 100%; display: flex; flex-direction: column; box-sizing: border-box; }
 
 .dw__grid { flex: 1; display: grid; grid-template-columns: 320px 1fr 340px; gap: 14px; min-height: 0; }
 .dw__col { min-height: 0; min-width: 0; }
 .dw__col--left { overflow: hidden; }
-.dw__col--map { position: relative; background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; overflow: hidden; }
-.dw__map-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-secondary, #94a3b8); font-size: 14px; }
-.dw__map-note { position: absolute; left: 12px; bottom: 12px; z-index: 9; font-size: 11px; color: #cbd5e1; background: rgba(15, 20, 36, 0.78); border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; padding: 5px 10px; pointer-events: none; }
+.dw__col--map { position: relative; }
+.dw__map-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--text-3); font-size: 14px; }
+.dw__map-note { position: absolute; left: 12px; bottom: 12px; z-index: 9; font-size: 11px; color: var(--text-3); background: var(--surface); border: 1px solid var(--border-light); border-radius: var(--radius-sm, 8px); padding: 5px 10px; pointer-events: none; }
 
 .dw__col--form { overflow: hidden; }
-.dw__form-card { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; padding: 16px; height: 100%; overflow-y: auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; }
-.dw__form-title { font-size: 15px; font-weight: 600; }
-.dw__field { display: flex; flex-direction: column; gap: 5px; }
-.dw__label { font-size: 12px; color: var(--text-secondary, #94a3b8); }
-.dw__input { background: var(--input-bg, #0f172a); border: 1px solid var(--border-color, #334155); color: var(--text-primary, #e2e8f0); border-radius: 6px; padding: 8px 10px; font-size: 13px; width: 100%; box-sizing: border-box; }
-.dw__input:focus { outline: none; border-color: #06b6d4; }
-.dw__input:disabled { opacity: 0.55; }
-.dw__textarea { resize: vertical; min-height: 60px; font-family: inherit; }
+.dw__form-card { height: 100%; display: flex; flex-direction: column; box-sizing: border-box; }
+.dw__form-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
 
-.dw__chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; align-content: flex-start; }
-.dw__chips-empty { font-size: 12px; color: var(--text-secondary, #94a3b8); }
-.dw__chip { display: inline-flex; align-items: center; gap: 4px; background: rgba(6,182,212,0.14); border: 1px solid rgba(6,182,212,0.4); color: #67e8f9; border-radius: 14px; padding: 3px 6px 3px 10px; font-size: 12px; }
-.dw__chip-x { background: transparent; border: none; color: #67e8f9; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; }
-.dw__chip-x:hover { color: #fff; }
+.dw__chips { min-height: 28px; align-content: flex-start; }
 
-.dw__dispatch { margin-top: auto; background: #06b6d4; border: 1px solid #06b6d4; color: #0f172a; font-weight: 600; border-radius: 8px; padding: 11px; font-size: 14px; cursor: pointer; transition: all .15s; }
-.dw__dispatch:hover:not(:disabled) { background: #0891b2; }
-.dw__dispatch:disabled { opacity: 0.45; cursor: not-allowed; }
+.dw__dispatch { margin-top: auto; width: 100%; }
 </style>
 
 <!-- 非 scoped: AMap.Marker.content 里的 HTML 不受 scoped 影响, 必须放外层 (memory: LocationMapBase 同款做法) -->
 <style>
 .dw-mk { display: flex; flex-direction: column; align-items: center; transition: transform .12s ease; pointer-events: auto; cursor: pointer; }
-.dw-mk__dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.85); box-shadow: 0 2px 8px rgba(0,0,0,0.4); }
-.dw-mk__label { margin-top: 3px; font-size: 11px; color: #e5e7eb; background: rgba(15, 20, 36, 0.85); border-radius: 8px; padding: 1px 6px; white-space: nowrap; }
+.dw-mk__dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--white); box-shadow: 0 2px 8px rgba(0,0,0,0.18); }
+.dw-mk__label { margin-top: 3px; font-size: 11px; color: var(--text); background: var(--white); border: 1px solid var(--border-light); border-radius: var(--radius-sm, 8px); padding: 1px 6px; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,0.12); }
 </style>

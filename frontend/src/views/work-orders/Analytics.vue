@@ -1,98 +1,106 @@
 <template>
-  <div class="wa">
-    <header class="wa__head">
-      <div>
-        <h2>统计分析</h2>
-        <p class="wa__sub">按人归因的工单完成情况分析（数据来源：参与人 + 事件时间线）。</p>
-      </div>
-    </header>
+  <PageLayout>
+    <template #top>
+      <NfBreadcrumb :items="[{ label: 'NetFlex', to: '/' }, { label: '服务工单' }, { label: '统计分析' }]" />
+    </template>
 
     <!-- 概览卡 -->
-    <section class="wa__stats">
-      <div class="wa__stat"><span class="wa__n">{{ ov.total }}</span><span class="wa__l">总工单</span></div>
-      <div class="wa__stat"><span class="wa__n" style="color:#06b6d4">{{ ov.active }}</span><span class="wa__l">进行中</span></div>
-      <div class="wa__stat"><span class="wa__n" style="color:#22c55e">{{ ov.completed }}</span><span class="wa__l">已完成</span></div>
-      <div class="wa__stat"><span class="wa__n" style="color:#ef4444">{{ ov.overdue }}</span><span class="wa__l">已逾期</span></div>
-      <div class="wa__stat"><span class="wa__n">{{ ov.rate }}%</span><span class="wa__l">完成率</span></div>
-    </section>
+    <div class="wo-kpi-row">
+      <div class="wo-kpi"><div class="wo-kv">{{ ov.total }}</div><div class="wo-kl">总工单</div></div>
+      <div class="wo-kpi"><div class="wo-kv accent">{{ ov.active }}</div><div class="wo-kl">进行中</div></div>
+      <div class="wo-kpi"><div class="wo-kv ok">{{ ov.completed }}</div><div class="wo-kl">已完成</div></div>
+      <div class="wo-kpi"><div class="wo-kv bad">{{ ov.overdue }}</div><div class="wo-kl">已逾期</div></div>
+      <div class="wo-kpi"><div class="wo-kv">{{ ov.rate }}%</div><div class="wo-kl">完成率</div></div>
+    </div>
 
-    <div class="wa__grid">
+    <div class="wa-grid">
       <!-- 按人 -->
-      <section class="wa__card wa__card--wide">
-        <div class="wa__card-title">按人排行</div>
-        <table class="wa__table">
-          <thead><tr><th>姓名</th><th>部门</th><th class="r">参与</th><th class="r">完成</th><th class="r">平均响应</th><th class="r">超时</th><th>完成量</th></tr></thead>
-          <tbody>
-            <tr v-for="r in byPerson" :key="r.id">
-              <td>{{ r.name }}</td>
-              <td class="dim">{{ r.dept || '—' }}</td>
-              <td class="r">{{ r.participated }}</td>
-              <td class="r">{{ r.completed }}</td>
-              <td class="r">{{ r.avgRespText }}</td>
-              <td class="r" :class="{ bad: r.overdue > 0 }">{{ r.overdue }}</td>
-              <td><div class="wa__bar"><div class="wa__bar-fill" :style="{ width: pct(r.completed, maxPersonCompleted) }"></div></div></td>
-            </tr>
-            <tr v-if="!byPerson.length"><td colspan="7" class="empty">暂无数据，先在「即时派单」派几张工单。</td></tr>
-          </tbody>
-        </table>
-      </section>
+      <div class="wo-card wa-wide">
+        <div class="wo-card-h">按人排行</div>
+        <div class="wo-card-b">
+          <table class="wo-tbl">
+            <thead><tr><th>姓名</th><th>部门</th><th class="r">参与</th><th class="r">完成</th><th class="r">平均响应</th><th class="r">超时</th><th>完成量</th></tr></thead>
+            <tbody>
+              <tr v-for="r in byPerson" :key="r.id">
+                <td>{{ r.name }}</td>
+                <td class="dim">{{ r.dept || '—' }}</td>
+                <td class="r">{{ r.participated }}</td>
+                <td class="r">{{ r.completed }}</td>
+                <td class="r">{{ r.avgRespText }}</td>
+                <td class="r" :class="{ bad: r.overdue > 0 }">{{ r.overdue }}</td>
+                <td><div class="wo-bar"><div class="wo-bar-fill" :style="{ width: pct(r.completed, maxPersonCompleted) }"></div></div></td>
+              </tr>
+              <tr v-if="!byPerson.length"><td colspan="7" class="wo-empty">暂无数据，先在「即时派单」派几张工单。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       <!-- 按类别 -->
-      <section class="wa__card">
-        <div class="wa__card-title">按类别</div>
-        <table class="wa__table">
-          <thead><tr><th>类别</th><th class="r">工单</th><th class="r">完成率</th><th class="r">平均时长</th></tr></thead>
-          <tbody>
-            <tr v-for="c in byCategory" :key="c.id">
-              <td>{{ c.name }}</td>
-              <td class="r">{{ c.total }}</td>
-              <td class="r">{{ c.rate }}%</td>
-              <td class="r dim">{{ c.avgDurText }}</td>
-            </tr>
-            <tr v-if="!byCategory.length"><td colspan="4" class="empty">暂无数据</td></tr>
-          </tbody>
-        </table>
-      </section>
+      <div class="wo-card">
+        <div class="wo-card-h">按类别</div>
+        <div class="wo-card-b">
+          <table class="wo-tbl">
+            <thead><tr><th>类别</th><th class="r">工单</th><th class="r">完成率</th><th class="r">平均时长</th></tr></thead>
+            <tbody>
+              <tr v-for="c in byCategory" :key="c.id">
+                <td>{{ c.name }}</td>
+                <td class="r">{{ c.total }}</td>
+                <td class="r">{{ c.rate }}%</td>
+                <td class="r dim">{{ c.avgDurText }}</td>
+              </tr>
+              <tr v-if="!byCategory.length"><td colspan="4" class="wo-empty">暂无数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       <!-- 按部门 -->
-      <section class="wa__card">
-        <div class="wa__card-title">按部门</div>
-        <table class="wa__table">
-          <thead><tr><th>部门</th><th class="r">参与</th><th class="r">完成</th><th class="r">超时</th></tr></thead>
-          <tbody>
-            <tr v-for="d in byDept" :key="d.name">
-              <td>{{ d.name }}</td>
-              <td class="r">{{ d.participated }}</td>
-              <td class="r">{{ d.completed }}</td>
-              <td class="r" :class="{ bad: d.overdue > 0 }">{{ d.overdue }}</td>
-            </tr>
-            <tr v-if="!byDept.length"><td colspan="4" class="empty">暂无数据</td></tr>
-          </tbody>
-        </table>
-      </section>
+      <div class="wo-card">
+        <div class="wo-card-h">按部门</div>
+        <div class="wo-card-b">
+          <table class="wo-tbl">
+            <thead><tr><th>部门</th><th class="r">参与</th><th class="r">完成</th><th class="r">超时</th></tr></thead>
+            <tbody>
+              <tr v-for="d in byDept" :key="d.name">
+                <td>{{ d.name }}</td>
+                <td class="r">{{ d.participated }}</td>
+                <td class="r">{{ d.completed }}</td>
+                <td class="r" :class="{ bad: d.overdue > 0 }">{{ d.overdue }}</td>
+              </tr>
+              <tr v-if="!byDept.length"><td colspan="4" class="wo-empty">暂无数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       <!-- 按时间 -->
-      <section class="wa__card wa__card--wide">
-        <div class="wa__card-title">近 7 日趋势（派发 / 完成）</div>
-        <div class="wa__trend">
-          <div v-for="d in byDay" :key="d.key" class="wa__trend-col">
-            <div class="wa__trend-bars">
-              <div class="wa__trend-bar dispatched" :style="{ height: barH(d.dispatched, maxDay) }" :title="'派发 ' + d.dispatched"></div>
-              <div class="wa__trend-bar completed" :style="{ height: barH(d.completed, maxDay) }" :title="'完成 ' + d.completed"></div>
+      <div class="wo-card wa-wide">
+        <div class="wo-card-h">近 7 日趋势（派发 / 完成）</div>
+        <div class="wo-card-b">
+          <div class="wa-trend">
+            <div v-for="d in byDay" :key="d.key" class="wa-trend-col">
+              <div class="wa-trend-bars">
+                <div class="wa-trend-bar dispatched" :style="{ height: barH(d.dispatched, maxDay) }" :title="'派发 ' + d.dispatched"></div>
+                <div class="wa-trend-bar completed" :style="{ height: barH(d.completed, maxDay) }" :title="'完成 ' + d.completed"></div>
+              </div>
+              <div class="wa-trend-label">{{ d.label }}</div>
             </div>
-            <div class="wa__trend-label">{{ d.label }}</div>
           </div>
+          <div class="wa-legend"><span class="dot dispatched"></span>派发<span class="dot completed"></span>完成</div>
         </div>
-        <div class="wa__legend"><span class="dot dispatched"></span>派发<span class="dot completed"></span>完成</div>
-      </section>
+      </div>
     </div>
-  </div>
+  </PageLayout>
 </template>
 
 <script setup>
+import './wo-skin.css'
 import { ref, computed, onMounted } from 'vue'
 import { api } from '../../api'
 import { useProjectStore } from '../../stores/project'
+import PageLayout from '../../components/PageLayout.vue'
+import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import { isOverdue } from './constants'
 import { _db, listCategories } from './mock/workOrdersMock'
 import { seedDictionaryOnce, seedOrdersOnce } from './mock/seed'
@@ -233,41 +241,20 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.wa { padding: 24px 28px; color: var(--text-primary, #e2e8f0); }
-.wa__head { margin-bottom: 16px; }
-.wa__head h2 { margin: 0 0 4px; font-size: 20px; }
-.wa__sub { margin: 0; color: var(--text-secondary, #94a3b8); font-size: 13px; }
+/* 页面专属布局(仅排版，颜色全走 tokens / wo-skin) */
+.wa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.wa-wide { grid-column: 1 / -1; }
 
-.wa__stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 18px; }
-.wa__stat { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
-.wa__n { font-size: 24px; font-weight: 700; }
-.wa__l { font-size: 12px; color: var(--text-secondary, #94a3b8); }
-
-.wa__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.wa__card { background: var(--card-bg, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 12px; padding: 14px 16px; }
-.wa__card--wide { grid-column: 1 / -1; }
-.wa__card-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
-
-.wa__table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.wa__table th { text-align: left; color: var(--text-secondary, #94a3b8); font-weight: 500; padding: 8px 10px; border-bottom: 1px solid var(--border-color, #334155); }
-.wa__table td { padding: 8px 10px; border-bottom: 1px solid var(--border-color-soft, #2a3a4f); }
-.wa__table th.r, .wa__table td.r { text-align: right; }
-.wa__table .dim { color: var(--text-secondary, #94a3b8); }
-.wa__table .bad { color: #ef4444; }
-.wa__table .empty { text-align: center; color: var(--text-secondary, #94a3b8); padding: 20px 0; }
-
-.wa__bar { width: 100%; height: 8px; background: var(--input-bg, #0f172a); border-radius: 4px; overflow: hidden; }
-.wa__bar-fill { height: 100%; background: #22c55e; border-radius: 4px; }
-
-.wa__trend { display: flex; align-items: flex-end; gap: 14px; height: 140px; padding: 8px 4px 0; }
-.wa__trend-col { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; }
-.wa__trend-bars { flex: 1; display: flex; align-items: flex-end; gap: 4px; width: 100%; justify-content: center; }
-.wa__trend-bar { width: 22%; min-height: 2px; border-radius: 3px 3px 0 0; }
-.wa__trend-bar.dispatched { background: #3b82f6; }
-.wa__trend-bar.completed { background: #22c55e; }
-.wa__trend-label { font-size: 11px; color: var(--text-secondary, #94a3b8); margin-top: 6px; }
-.wa__legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary, #94a3b8); margin-top: 10px; }
-.wa__legend .dot { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-.wa__legend .dot.dispatched { background: #3b82f6; margin-left: 8px; }
-.wa__legend .dot.completed { background: #22c55e; margin-left: 8px; }
+/* 近 7 日趋势柱状(颜色用 tokens) */
+.wa-trend { display: flex; align-items: flex-end; gap: 14px; height: 140px; padding: 8px 4px 0; }
+.wa-trend-col { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; }
+.wa-trend-bars { flex: 1; display: flex; align-items: flex-end; gap: 4px; width: 100%; justify-content: center; }
+.wa-trend-bar { width: 22%; min-height: 2px; border-radius: 3px 3px 0 0; }
+.wa-trend-bar.dispatched { background: #3b82f6; }
+.wa-trend-bar.completed { background: var(--success); }
+.wa-trend-label { font-size: 11px; color: var(--text-3); margin-top: 6px; font-family: var(--font-num); }
+.wa-legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); margin-top: 10px; }
+.wa-legend .dot { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.wa-legend .dot.dispatched { background: #3b82f6; margin-left: 8px; }
+.wa-legend .dot.completed { background: var(--success); margin-left: 8px; }
 </style>
