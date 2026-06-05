@@ -30,20 +30,26 @@
       <div class="card">
         <div class="card-h">打卡明细</div>
         <table class="mini-tbl">
-          <thead><tr><th>顺序</th><th>巡更点</th><th>预期到点</th><th>实际打卡</th><th>状态</th><th>RSSI</th><th>备注</th></tr></thead>
+          <thead><tr><th>顺序</th><th>巡更点</th><th>预期到点</th><th>实际打卡</th><th>状态</th><th>打卡方式</th><th>信号 / 精度</th><th>备注</th></tr></thead>
           <tbody>
-            <tr v-if="!detailRows.length"><td colspan="7" class="state-cell sm">无路线点位信息</td></tr>
+            <tr v-if="!detailRows.length"><td colspan="8" class="state-cell sm">无路线点位信息</td></tr>
             <tr v-for="(r, i) in detailRows" :key="i">
               <td class="muted">{{ i + 1 }}</td>
               <td><strong>{{ r.name }}</strong></td>
               <td class="muted">{{ r.expected_time || '—' }}</td>
               <td :class="{ muted: !r.check_time }">{{ r.check_time || '未打卡' }}</td>
               <td><span class="rec-badge" :class="r.recClass">{{ r.recLabel }}</span></td>
-              <td class="muted">{{ r.beacon_rssi != null ? r.beacon_rssi : '—' }}</td>
+              <td><span class="method" :class="r.method">{{ r.method === 'gps' ? 'GPS打卡' : '蓝牙打卡' }}</span></td>
+              <td class="muted">{{ r.signalText }}<span v-if="r.accLabel !== '—'" class="acc" :class="r.accClass">{{ r.accLabel }}</span></td>
               <td class="muted">{{ r.remark || '—' }}</td>
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div class="card">
+        <div class="card-h">巡更轨迹（计划 vs 实走）</div>
+        <PatrolRouteMap :routes="taskRoutes" :records="records" :task-status="task?.status" :staff-position="task?.current_pos || null" @exception-click="onTrajException" />
       </div>
 
       <div class="card">
@@ -78,6 +84,7 @@ import PageLayout from '../../components/PageLayout.vue'
 import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import NfToast from '../../components/NfToast.vue'
 import { patrolApi } from '../../api/patrol'
+import PatrolRouteMap from '../../components/patrol/PatrolRouteMap.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -126,13 +133,31 @@ const orderedPoints = computed(() => {
 const detailRows = computed(() => {
   return orderedPoints.value.map(pt => {
     const rec = records.value.find(r => r.checkpoint_id === pt.checkpoint_id)
+    const cp = checkpointMap.value[pt.checkpoint_id]
+    const isOutdoor = cp && cp.point_type === 'outdoor'
+    const method = isOutdoor ? 'gps' : 'beacon'
+    let signalText = '—', accLabel = '—', accClass = ''
+    if (rec) {
+      if (isOutdoor) { const a = rec.gps_accuracy; if (a != null) { signalText = '±' + a + 'm'; accLabel = a <= 10 ? '高' : a <= 30 ? '中' : '弱'; accClass = a <= 10 ? 'acc-ok' : a <= 30 ? 'acc-mid' : 'acc-low' } }
+      else { const r = rec.beacon_rssi; if (r != null) { signalText = r + 'dBm'; accLabel = r >= -70 ? '高' : r >= -80 ? '中' : '弱'; accClass = r >= -70 ? 'acc-ok' : r >= -80 ? 'acc-mid' : 'acc-low' } }
+    }
     let recLabel = '未打卡', recClass = 'pending'
     if (rec) { if (rec.status === 'exception') { recLabel = '异常'; recClass = 'err' } else { recLabel = '正常'; recClass = 'ok' } }
-    return { name: pt.name, expected_time: rec?.expected_time, check_time: rec?.check_time, recLabel, recClass, beacon_rssi: rec?.beacon_rssi, remark: rec?.remark }
+    return { name: pt.name, expected_time: rec?.expected_time, check_time: rec?.check_time, recLabel, recClass, method, signalText, accLabel, accClass, remark: rec?.remark }
   })
 })
 const taskExceptions = computed(() => exceptions.value.filter(e => e.task_id === taskId.value))
+function onTrajException(cpId) {
+  const ex = exceptions.value.find(e => e.task_id === taskId.value && e.checkpoint_id === cpId)
+  router.push('/patrol/exceptions' + (ex ? '?open=' + ex.id : ''))
+}
 
+const taskRoutes = computed(() => {
+  if (!task.value) return []
+  let ids = task.value.route_ids
+  if ((!ids || !ids.length) && task.value.plan_id) { const pl = plansMap.value[task.value.plan_id]; ids = pl ? (pl.exec_order && pl.exec_order.length ? pl.exec_order : pl.route_ids) : [] }
+  return (ids || []).map(id => routeMap.value[id]).filter(Boolean)
+})
 async function load() {
   loading.value = true
   try {
@@ -188,6 +213,13 @@ onMounted(load)
 .rec-badge.ok { background: var(--success-bg); color: var(--success); }
 .rec-badge.err { background: #fef2f2; color: #b91c1c; }
 .rec-badge.pending { background: var(--surface); color: var(--text-3); }
+.method { display: inline-flex; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 550; }
+.method.gps { background: #eff6ff; color: #1d4ed8; }
+.method.beacon { background: #ecfeff; color: #0e7490; }
+.acc { display: inline-flex; margin-left: 6px; padding: 1px 6px; border-radius: 8px; font-size: 10.5px; font-weight: 600; }
+.acc.acc-ok { background: #ecfdf5; color: #047857; }
+.acc.acc-mid { background: #fffbeb; color: #b45309; }
+.acc.acc-low { background: #fef2f2; color: #b91c1c; }
 
 .ex-type { display: inline-flex; padding: 2px 8px; border-radius: 10px; font-size: 11px; background: #eef2ff; color: #4338ca; }
 .sev { display: inline-flex; padding: 1px 7px; border-radius: 10px; font-size: 11px; }

@@ -56,6 +56,11 @@
       </div>
 
       <div class="card">
+        <div class="card-h">覆盖范围预览</div>
+        <PatrolRouteMap :routes="plannedRoutes" />
+      </div>
+
+      <div class="card">
         <div class="card-h">打卡参数</div>
         <div class="kv-grid">
           <div class="kv"><span class="k">点位顺序</span><span class="v">{{ plan.point_order === 'strict' ? '严格顺序' : '不限顺序' }}</span></div>
@@ -80,6 +85,7 @@ import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import NfToast from '../../components/NfToast.vue'
 import { patrolApi } from '../../api/patrol'
 import { refData } from '../../services/patrol/refData'
+import PatrolRouteMap from '../../components/patrol/PatrolRouteMap.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -107,6 +113,11 @@ const stats = computed(() => {
   return { total, completed, missed, rate: total ? Math.round(completed / total * 1000) / 10 : 0 }
 })
 
+const plannedRoutes = computed(() => {
+  if (!plan.value) return []
+  const ids = plan.value.exec_order && plan.value.exec_order.length ? plan.value.exec_order : (plan.value.route_ids || [])
+  return ids.map(id => routeMap.value[id]).filter(Boolean)
+})
 async function load() {
   loading.value = true
   try {

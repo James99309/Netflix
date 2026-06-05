@@ -314,11 +314,11 @@ const menuSections = computed(() => {
       items: [
         { path: '/patrol', label: '巡更管理', icon: Route, children: [
           { path: '/patrol/dashboard',  label: '巡更工作台', icon: LayoutDashboard },
-          { path: '/patrol/locations',  label: '点位与路线', icon: MapPin },
-          { path: '/patrol/plans',      label: '巡更计划',   icon: CalendarClock },
+          { path: '/patrol/analytics',  label: '业务分析',   icon: BarChart3 },
           { path: '/patrol/tasks',      label: '巡更任务',   icon: ClipboardList },
           { path: '/patrol/exceptions', label: '异常处置',   icon: AlertTriangle },
-          { path: '/patrol/analytics',  label: '业务分析',   icon: BarChart3 },
+          { path: '/patrol/plans',      label: '巡更计划',   icon: CalendarClock },
+          { path: '/patrol/locations',  label: '点位与路线', icon: MapPin },
           { path: '/patrol/settings',   label: '参数配置',   icon: SlidersHorizontal },
         ] },
         { groupLabel: '服务工单' },

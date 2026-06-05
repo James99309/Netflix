@@ -39,6 +39,12 @@
         </div>
       </div>
 
+      <!-- 今日覆盖 -->
+      <div class="card">
+        <div class="card-h">今日覆盖</div>
+        <PatrolRouteMap :routes="todayRoutes" height="320px" />
+      </div>
+
       <!-- 7 日趋势 -->
       <div class="card">
         <div class="card-h">近 7 天完成率趋势</div>
@@ -55,6 +61,7 @@ import dayjs from 'dayjs'
 import PageLayout from '../../components/PageLayout.vue'
 import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import { patrolApi } from '../../api/patrol'
+import PatrolRouteMap from '../../components/patrol/PatrolRouteMap.vue'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { LineChart } from 'echarts/charts'
@@ -79,6 +86,15 @@ function sevLabel(s) { return ({ high: '高', medium: '中', low: '低' })[s] ||
 
 const todayTasks = computed(() => tasks.value.filter(t => t.task_date === todayStr))
 const pendingEx = computed(() => exceptions.value.filter(e => e.status === 'pending').sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')))
+const plans = ref([]); const routes = ref([])
+const todayRoutes = computed(() => {
+  const ids = new globalThis.Set()
+  for (const t of todayTasks.value) {
+    if (t.route_ids && t.route_ids.length) t.route_ids.forEach(r => ids.add(r))
+    else if (t.plan_id) { const pl = plans.value.find(p => p.id === t.plan_id); (pl?.route_ids || []).forEach(r => ids.add(r)) }
+  }
+  return [...ids].map(id => routes.value.find(r => r.id === id)).filter(Boolean)
+})
 const kpi = computed(() => {
   const ts = todayTasks.value
   const done = ts.filter(t => ['completed', 'exception'].includes(t.status)).length
@@ -104,8 +120,8 @@ const trendOption = computed(() => {
 })
 
 onMounted(async () => {
-  const [ts, exs] = await Promise.all([patrolApi.tasks.list(), patrolApi.exceptions.list()])
-  tasks.value = ts || []; exceptions.value = exs || []
+  const [ts, exs, pls, rts] = await Promise.all([patrolApi.tasks.list(), patrolApi.exceptions.list(), patrolApi.plans.list(), patrolApi.routes.list()])
+  tasks.value = ts || []; exceptions.value = exs || []; plans.value = pls || []; routes.value = rts || []
 })
 </script>
 

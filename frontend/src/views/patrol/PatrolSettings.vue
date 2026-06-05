@@ -49,6 +49,21 @@
           </div>
         </div>
       </div>
+
+      <div class="card">
+        <div class="card-h">异常类型字典 <span class="dict-hint">定义各异常类型的名称 / 启用 / 默认级别 / 判定说明，便于理解与自行定义</span></div>
+        <table class="dict-tbl">
+          <thead><tr><th style="width:18%">类型名称</th><th style="width:10%">启用</th><th style="width:14%">默认级别</th><th>判定说明</th></tr></thead>
+          <tbody>
+            <tr v-for="t in (form.exception_types || [])" :key="t.key">
+              <td><input v-model="t.label" class="finput dict-in" /></td>
+              <td><button class="toggle sm" :class="{ on: t.enabled }" @click="t.enabled = !t.enabled"><span class="knob"></span></button></td>
+              <td><NfSelect v-model="t.default_severity" :options="sevOptions" compact /></td>
+              <td><input v-model="t.description" class="finput dict-in" /></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </PageLayout>
 
@@ -60,6 +75,7 @@ import { reactive, onMounted } from 'vue'
 import PageLayout from '../../components/PageLayout.vue'
 import NfBreadcrumb from '../../components/NfBreadcrumb.vue'
 import NfToast from '../../components/NfToast.vue'
+import NfSelect from '../../components/NfSelect.vue'
 import { patrolApi } from '../../api/patrol'
 
 const toast = reactive({ visible: false, message: '', type: 'success' })
@@ -69,8 +85,18 @@ const DEFAULTS = {
   radius_outdoor: 20, radius_indoor: 10, beacon_rssi: -75, gps_accuracy: 30, beacon_hold_sec: 3,
   default_point_order: 'strict', overtime_thr: 5, allow_early_min: 0, allow_late_signin_min: 15, double_check_default: false,
   suspicious_speed_kmh: 60, missed_retry_min: 30, auto_mark_missed: true,
+  exception_types: [
+    { key: 'missed',     label: '漏检',     enabled: true, default_severity: 'high',   description: '任务时段结束仍未在该点位完成打卡' },
+    { key: 'delayed',    label: '迟到',     enabled: true, default_severity: 'low',    description: '到点时间晚于预期到点时间' },
+    { key: 'skip',       label: '跳点',     enabled: true, default_severity: 'medium', description: '严格顺序模式下跳过了前序点位' },
+    { key: 'overtime',   label: '超时',     enabled: true, default_severity: 'low',    description: '相邻点位间隔时长超过设定阈值' },
+    { key: 'suspicious', label: '轨迹异常', enabled: true, default_severity: 'medium', description: '位移速度异常，疑似代打卡/作弊' },
+    { key: 'report',     label: '上报',     enabled: true, default_severity: 'medium', description: '巡更员现场主动上报的事件（含描述/照片）' },
+    { key: 'duplicate',  label: '重复打卡', enabled: true, default_severity: 'low',    description: '同一点位短时间内重复打卡' },
+  ],
 }
-const form = reactive({ ...DEFAULTS })
+const sevOptions = [{ value: 'high', label: '高' }, { value: 'medium', label: '中' }, { value: 'low', label: '低' }]
+const form = reactive({ ...DEFAULTS, exception_types: DEFAULTS.exception_types.map(t => ({ ...t })) })
 
 async function load() {
   try { const s = await patrolApi.settings.get(); if (s) Object.assign(form, s) }
@@ -112,4 +138,11 @@ onMounted(load)
 .toggle.on { background: var(--success); }
 .toggle .knob { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: left .15s; }
 .toggle.on .knob { left: 20px; }
+.toggle.sm { width: 34px; height: 19px; } .toggle.sm .knob { width: 15px; height: 15px; } .toggle.sm.on .knob { left: 17px; }
+.dict-hint { font-weight: 400; font-size: 11px; color: var(--text-3); margin-left: 8px; }
+.dict-tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.dict-tbl thead th { text-align: left; font-size: 12px; color: var(--text-3); font-weight: 600; padding: 9px 16px; border-bottom: 1px solid var(--border-light); }
+.dict-tbl tbody td { padding: 8px 16px; border-bottom: 1px solid var(--border-light); vertical-align: middle; }
+.dict-tbl tbody tr:last-child td { border-bottom: none; }
+.dict-in { width: 100%; box-sizing: border-box; font-family: var(--font-cn); }
 </style>

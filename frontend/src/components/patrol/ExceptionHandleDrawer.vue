@@ -31,6 +31,12 @@
             <div class="ehd-kv"><span class="k">描述</span><span class="v">{{ ex.description || '—' }}</span></div>
           </section>
 
+          <!-- 现场照片 -->
+          <section v-if="ex.photo_url" class="ehd-sec">
+            <div class="ehd-sec-h">现场照片</div>
+            <img :src="ex.photo_url" class="ehd-photo" alt="现场照片" />
+          </section>
+
           <!-- 上下文：关联任务打卡情况 -->
           <section class="ehd-sec">
             <div class="ehd-sec-h">关联任务上下文</div>
@@ -46,6 +52,12 @@
               </div>
             </template>
             <div v-else class="ehd-mini">无关联任务信息</div>
+          </section>
+
+          <!-- 异常点落图 -->
+          <section class="ehd-sec">
+            <div class="ehd-sec-h">异常点位置</div>
+            <PatrolRouteMap :focus-checkpoint-id="ex.checkpoint_id" height="220px" />
           </section>
 
           <!-- 申诉记录 -->
@@ -96,6 +108,7 @@ import { ref, reactive, computed, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 import NfToast from '../NfToast.vue'
 import { patrolApi } from '../../api/patrol'
+import PatrolRouteMap from './PatrolRouteMap.vue'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -118,7 +131,6 @@ const HANDLE_OPTIONS = [
   { value: '核查通过', label: '核查通过', tone: 'ok' },
   { value: '确认异常', label: '确认异常', tone: 'err' },
   { value: '补签', label: '补签', tone: 'info' },
-  { value: '待申诉', label: '待申诉', tone: 'warn' },
 ]
 const result = ref('')
 const remark = ref('')
@@ -166,7 +178,7 @@ function close() { emit('update:visible', false) }
 <style scoped>
 .ehd-mask { position: fixed; inset: 0; background: rgba(15,23,42,0.4); z-index: 900; }
 .ehd-panel {
-  position: fixed; top: 0; right: 0; height: 100%; width: 400px; max-width: 95vw;
+  position: fixed; top: 0; right: 0; height: 100%; width: 560px; max-width: 96vw;
   display: flex; flex-direction: column; background: #fff; border-left: 1px solid #e2e8f0;
   box-shadow: -6px 0 32px rgba(15,23,42,0.16); z-index: 901; overflow: hidden; font-family: var(--font-cn);
 }
@@ -193,6 +205,7 @@ function close() { emit('update:visible', false) }
 .ctx-chip { display: inline-flex; padding: 3px 10px; border-radius: 10px; font-size: 11.5px; font-weight: 550; }
 .ctx-chip.ok { background: #ecfdf5; color: #047857; } .ctx-chip.err { background: #fef2f2; color: #b91c1c; } .ctx-chip.miss { background: #f1f5f9; color: #64748b; }
 
+.ehd-photo { width: 100%; max-height: 220px; object-fit: cover; border-radius: 8px; border: 1px solid #e2e8f0; display: block; }
 .ehd-appeal { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
 .ap-txt { font-size: 13px; color: #334155; } .ap-time { font-size: 11px; color: #94a3b8; margin-top: 6px; }
 
