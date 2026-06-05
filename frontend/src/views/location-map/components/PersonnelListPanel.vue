@@ -202,6 +202,40 @@ const talkieIdSet = computed(() => new Set(talkieDevices.value.map(d => d.id)))
 const personRows = computed(() => derivePersonRows(props.personnel, talkieIdSet.value, props.positions))
 const orphanRows = computed(() => deriveOrphanTalkieRows(talkieDevices.value, props.personnel, props.positions))
 
+// 2026-06-05 修 #1: 跟踪 tab 显示"全部被跟踪对象".
+// personRows/orphanRows 已含的直接复用; 跟踪了但当前无对讲机绑定的人 / 已解绑的独立机 → 用
+// personnel/devices 兜底建最简 row (标记无位置), 避免徽标计数与内容不一致 (徽标 2 / 内容 0).
+const trackedRows = computed(() => {
+  const present = new globalThis.Map()
+  for (const r of personRows.value) present.set(r.key, r)
+  for (const r of orphanRows.value) present.set(r.key, r)
+  const out = []
+  for (const key of props.trackedKeys) {
+    if (present.has(key)) { out.push(present.get(key)); continue }
+    const [kind, idStr] = String(key).split(':')
+    const id = Number(idStr)
+    if (kind === 'person') {
+      const p = (props.personnel || []).find(x => x.id === id)
+      if (p) out.push({
+        kind: 'person', key, person_id: p.id, name: p.name,
+        avatar: p.avatar || null, gender: p.gender || null, title: p.title || '',
+        employee_id: p.employee_id || '', department_id: p.department_id || null,
+        department_name: p.department_name || '', is_online: !!p.online,
+        talkie_count: 0, talkie_bindings: [], primary_device_id: null,
+        position: null, _noTalkie: true,
+      })
+    } else if (kind === 'device') {
+      const d = (props.devices || []).find(x => (x.id ?? x.device_id) === id)
+      if (d) out.push({
+        kind: 'device', key, device_id: id,
+        device_code: d.device_code || '', talkie_id: d.talkie_id || null,
+        name: d.name || d.device_code || `设备 ${id}`, is_online: false, position: null,
+      })
+    }
+  }
+  return out
+})
+
 // T8: 检索 — 4 维 OR + debounce 200ms
 const searchInput = ref('')
 const searchQuery = ref('')
@@ -232,7 +266,7 @@ function _rowMatches(row, q) {
 const activeTab = ref('all')
 const TABS = computed(() => [
   { key: 'all', label: '全部', count: null, disabled: false },
-  { key: 'tracked', label: '跟踪', count: props.trackedKeys.size, disabled: false },
+  { key: 'tracked', label: '跟踪', count: trackedRows.value.length, disabled: false },
   { key: 'favorited', label: '收藏', count: props.favoriteKeys.size, disabled: false },
   { key: 'orphan', label: '未绑定', count: orphanRows.value.length, disabled: false },
 ])
@@ -255,6 +289,7 @@ const filteredPersonRows = computed(() => personRows.value.filter(r => {
   return _rowMatches(r, searchQuery.value)
 }))
 const filteredOrphanRows = computed(() => orphanRows.value.filter(r => _rowMatches(r, searchQuery.value)))
+const filteredTrackedRows = computed(() => trackedRows.value.filter(r => _rowMatches(r, searchQuery.value)))
 
 // T11.5: groups 按 activeTab 切换数据源
 // 'all' = 仅 person rows by department; 'orphan' = 仅 orphan rows; tracked/favorited S1 占位空
@@ -264,11 +299,9 @@ const groups = computed(() => {
     return [{ key: '__orphan__', label: '独立对讲机', rows: filteredOrphanRows.value }]
   }
   if (activeTab.value === 'tracked') {
-    // 跨 person+orphan 合并, 仅留已跟踪
-    const all = [...filteredPersonRows.value, ...filteredOrphanRows.value]
-      .filter(r => props.trackedKeys.has(r.key))
-    if (all.length === 0) return []
-    return [{ key: '__tracked__', label: '已跟踪', rows: all }]
+    // 2026-06-05 修 #1: 显示全部被跟踪对象 (含无对讲机绑定/无位置者), 与徽标计数同源 trackedRows
+    if (filteredTrackedRows.value.length === 0) return []
+    return [{ key: '__tracked__', label: '已跟踪', rows: filteredTrackedRows.value }]
   }
   if (activeTab.value === 'favorited') {
     const all = [...filteredPersonRows.value, ...filteredOrphanRows.value]

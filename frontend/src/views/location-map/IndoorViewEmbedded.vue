@@ -1175,8 +1175,10 @@ function _ingestLiveItem(it) {
       is_stale: !!it.is_stale,
     }
   } else {
-    // 非室内 (outdoor/unknown) — 该设备不在任何楼层, 清掉室内位置 (人员会从楼层退出)
-    if (livePosByDevice[it.device_id]) delete livePosByDevice[it.device_id]
+    // 2026-06-05 修 #5: 非室内 (outdoor/unknown) — 写"室外墓碑"而非 delete.
+    // 若 delete, floorPersons 会回退到人员静态 live_pos (初始室内坐标) 把人"复活"在楼层上,
+    // 导致左侧列表已显示其室外、室内地图 marker 却长期滞留. 墓碑让 floorPersons 明确"该设备有实时数据且不在楼层" → 不渲染.
+    livePosByDevice[it.device_id] = { area_id: null, floor_id: null, mode: it.mode || 'outdoor', is_stale: !!it.is_stale }
   }
 }
 
@@ -1250,9 +1252,10 @@ const floorPersons = computed(() => {
   const out = []
   for (const p of personnelMeta.value) {
     const live = p.bound_device_id != null ? livePosByDevice[p.bound_device_id] : null
-    if (live && live.floor_id != null) {
-      // 实时位置优先
-      if (live.floor_id !== f.id) continue
+    if (live) {
+      // 2026-06-05 修 #5: 有实时数据 (含室外墓碑 floor_id=null) → 完全以实时为准, 绝不回退静态 live_pos.
+      // 不在本楼层 / 已室外 / 无室内坐标 → 不渲染 (避免人已室外但 marker 滞留室内).
+      if (live.floor_id == null || live.floor_id !== f.id) continue
       if (live.indoor_pos_x == null || live.indoor_pos_y == null) continue
       out.push({
         ...p,

@@ -22,8 +22,9 @@
 -->
 <template>
   <div class="tracking-bar lmg-panel lmg-z-tracking">
-    <!-- 2026-06-01: 计数器反映"卡片显示成员"数 (chips), 与"取消"/下拉勾选同步增减 -->
-    <span class="tb-counter">ⓘ 跟踪 {{ chips.length }}/{{ MAX_TRACKED }}</span>
+    <!-- 2026-06-05 修 #1: 计数器反映真实跟踪集合数 (allChips), 不再被"取消"/卡片隐藏误降为 0.
+         卡片可见成员 (chips) 仍由下方 chip 渲染体现, 计数与"跟踪 tab"一致. -->
+    <span class="tb-counter">ⓘ 跟踪 {{ allChips.length }}/{{ MAX_TRACKED }}</span>
 
     <!-- 下拉触发按钮 (面板见下方 Teleport) -->
     <div class="tb-dropdown" v-if="allChips.length > 0">

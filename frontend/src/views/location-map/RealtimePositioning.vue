@@ -140,9 +140,12 @@
         />
 
         <!-- S4.3: 图层 popover — 2026-06-01 锚定到"图层"按钮正下方 (layerAnchorRect) -->
+        <!-- 2026-06-05: device 层在实时定位室外地图控制的是"人员位置点"(每个 marker 显示绑定人姓名/头像),
+             故 RTP 传自定义 layers 把标签改为"人员 marker"; key 不变, 不影响开关逻辑. -->
         <LayerPopover
           v-if="layerPopoverOpen"
           v-model="layerVisibility"
+          :layers="layerItems"
           :anchor-rect="layerAnchorRect"
           @close="layerPopoverOpen = false"
         />
@@ -235,6 +238,13 @@ try {
   if (_v) Object.assign(layerVisibility.value, JSON.parse(_v))
 } catch (_) {}
 const layerPopoverOpen = ref(false)
+// 2026-06-05: 图层项 — device 在 RTP 室外控制的是人员位置 marker, 标签改"人员 marker"
+const layerItems = [
+  { key: 'device', label: '人员 marker', hint: '关闭后地图不显示人员位置点' },
+  { key: 'cluster', label: '聚合 cluster', hint: '低 zoom 自动聚合' },
+  { key: 'landmark', label: '标识物', hint: '设备地图定义的建筑标识' },
+  { key: 'sysDevice', label: '系统设备', hint: '固定落图设备位置' },
+]
 // 2026-06-01: 图层 popover 锚定到"图层"按钮的视口矩形 (open 时由 MapToolbar 传)
 const layerAnchorRect = ref(null)
 // 2026-06-01: 卡片显示成员 — 被"取消"/下拉取消勾选而从卡片隐藏的 key (仍在跟踪集合, 不影响跟踪 tab)
@@ -408,8 +418,10 @@ watch(currentZoom, _applyZoomGatedLayers)
 const MOCK_DEVICE_META = getMockDeviceMeta()
 const ghostDevices = computed(() => {
   const realIds = new Set(devices.value.map(d => d.device_id))
-  // 只保留: positions 里出现 AND 不在 real devices 里 的 mock
-  return MOCK_DEVICE_META.filter(m => positions.value[m.device_id] && !realIds.has(m.device_id))
+  // 2026-06-05 修 #2: 与 HistoryTrajectory 一致 — 含全部不在真实库的 mock 对讲机, 不再按"当前有位置"过滤.
+  // 这样未绑定 mock 机 (101-104) 在"未绑定" tab 正确显示 = 4 (此前 RTP 位置门控导致显 0, 与历史轨迹页不一致).
+  // 地图 marker 仍按位置过滤 (refreshOutdoorMarkers 内 guard: 无 outdoor pos 跳过), 不会渲染空位 marker.
+  return MOCK_DEVICE_META.filter(m => !realIds.has(m.device_id))
 })
 
 const allDevices = computed(() => [...devices.value, ...ghostDevices.value])
@@ -649,6 +661,21 @@ function _bindAccZoom() {
   })
 }
 
+// 2026-06-05 #3: 按 device 当前实时位置把 hover tooltip 钉到 marker 上方 (viewport 像素).
+// 关键: 读 positions.value[did] (实时), 不用 marker 创建时闭包捕获的旧 d._position.
+function _pinHoverPosition(did) {
+  const lp = positions.value[did]
+  if (!map.value || !lp?.outdoor) { hoverPosition.value = null; return }
+  try {
+    const pixel = map.value.lngLatToContainer(new window.AMap.LngLat(lp.outdoor.lng, lp.outdoor.lat))
+    const mapElNode = baseRef.value?.getMapContainer?.()
+    if (mapElNode && pixel) {
+      const rect = mapElNode.getBoundingClientRect()
+      hoverPosition.value = { x: rect.left + pixel.x, y: rect.top + pixel.y }
+    }
+  } catch (_) { hoverPosition.value = null }
+}
+
 function refreshOutdoorMarkers() {
   if (!map.value || mode.value !== 'outdoor') {
     for (const [, mk] of outdoorMarkers) map.value?.remove(mk)
@@ -675,25 +702,15 @@ function refreshOutdoorMarkers() {
     const _person = personnelByDeviceId.value[d.device_id] || null
     const _dispName = (_person && _person.name) || d.name || ''
     const _initial = (_dispName || '?').trim().charAt(0).toUpperCase()
-    let mk = outdoorMarkers.get(d.device_id)
+    const did = d.device_id
+    let mk = outdoorMarkers.get(did)
     if (!mk) {
       const el = createMarkerEl({ device: d, status, selected, isPrimary, stale, suppressAlarm: true, pin: true, name: _dispName, initial: _initial, isPerson: !!_person })
-      el.addEventListener('click', () => selectDevice(d.device_id, { addToTrack: true }))
+      el.addEventListener('click', () => selectDevice(did, { addToTrack: true }))
       el.addEventListener('mouseenter', () => {
-        hoverDevice.value = d
-        // Sprint 3.3: 钉 marker 屏幕坐标 (取代旧 mouse-follow)
-        if (map.value && d._position?.outdoor) {
-          try {
-            const pixel = map.value.lngLatToContainer(
-              new window.AMap.LngLat(d._position.outdoor.lng, d._position.outdoor.lat)
-            )
-            const mapElNode = baseRef.value?.getMapContainer?.()
-            if (mapElNode && pixel) {
-              const rect = mapElNode.getBoundingClientRect()
-              hoverPosition.value = { x: rect.left + pixel.x, y: rect.top + pixel.y }
-            }
-          } catch (_) { hoverPosition.value = null }
-        }
+        // 2026-06-05 修 #3: hover 用实时数据/位置, 不用闭包旧 d (SSE 移动后 marker 已不在原处)
+        hoverDevice.value = enrichedDevices.value.find(x => x.device_id === did) || d
+        _pinHoverPosition(did)
       })
       el.addEventListener('mouseleave', () => { hoverDevice.value = null })
       mk = new window.AMap.Marker({
@@ -711,6 +728,8 @@ function refreshOutdoorMarkers() {
       updateMarkerEl(ext.el, { status, selected, isPrimary, stale, suppressAlarm: true, name: _dispName, initial: _initial, isPerson: !!_person })
       mk.setExtData({ ...ext, status })
       mk.setzIndex?.(selected ? 200 : 100)
+      // 2026-06-05 #3: 该 marker 正被 hover 且位置变了 → 同步钉位, 让 tooltip 跟随移动的 marker
+      if (hoverDevice.value && hoverDevice.value.device_id === did) _pinHoverPosition(did)
     }
     // 定位误差圈 (accuracy_m 米半径 → px, DOM radial-gradient, 与室内同款; 平移走 GPU, 仅 zoom 结束 resize)
     const acc = Number(pos.accuracy_m) > 0 ? Number(pos.accuracy_m) : null

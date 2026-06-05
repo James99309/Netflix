@@ -323,6 +323,9 @@ function initMap() {
     // 2026-06-01: 区域大头针标签按 zoom 显隐
     map.on('zoomchange', _applyAreaLabelVisibility)
     map.on('zoomend', _applyAreaLabelVisibility)
+    // 2026-06-05 修 #4: 楼层底图层按 zoom 显隐 (低 zoom 隐藏, 缓解广域卡顿)
+    map.on('zoomchange', _applyOverlayVisibility)
+    map.on('zoomend', _applyOverlayVisibility)
     emit('map:ready', map)
   })
 }
@@ -435,6 +438,8 @@ async function loadAreaOverlays() {
     } catch (err) { console.warn('[LocationMapBase] overlay 失败', area.id, err) }
   }
   if (added > 0) console.log('[LocationMapBase] 基准层图纸加载完成, 共', added, '个')
+  // 2026-06-05 修 #4: 按当前 zoom 立即应用底图显隐 (低 zoom 进来直接隐藏, 不等首次 zoom 事件)
+  _applyOverlayVisibility()
 }
 
 // ===== Area loading (双接口合并) =====
@@ -538,6 +543,19 @@ function _applyAreaLabelVisibility() {
   const z = map.getZoom?.() ?? 99
   const show = Math.round(z) > props.areaLabelMinZoom   // 跟工具栏显示的 "Nx" 一致
   for (const mk of markers) { show ? mk.show?.() : mk.hide?.() }
+}
+
+// 2026-06-05 修 #4 (卡顿): 楼层底图 AMap.ImageLayer 在 3D 俯视下逐帧重投影开销大,
+// 低 zoom 广域时所有区域底图同时可见 → 平移缩放卡顿 (实时定位/历史轨迹共有).
+// 底图只在放大进入单区域时才有意义, 故 ≤OVERLAY_MIN_ZOOM 时隐藏全部底图层, 放大后恢复.
+const OVERLAY_MIN_ZOOM = 16
+function _applyOverlayVisibility() {
+  if (!map) return
+  const z = Math.round(map.getZoom?.() ?? 99)
+  const show = z > OVERLAY_MIN_ZOOM
+  for (const { layer } of groundImages.values()) {
+    try { show ? layer.show?.() : layer.hide?.() } catch (_) {}
+  }
 }
 
 function fitMapToAreas() {
